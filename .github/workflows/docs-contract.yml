@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   docs-contract:
-    runs-on: ubuntu-24.04
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     steps:
       # Full history: the check compares the branch with its merge base.

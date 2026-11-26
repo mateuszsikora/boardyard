@@ -114,6 +114,14 @@ The workflow runs on every pull request, but merging is not blocked by it. The r
 
 **Rejected:** changing repository settings from this change, because that is the owner's decision and outside the repository's files.
 
+## CI runs on the self-hosted runner
+
+Status: decided
+
+The workflow runs on the repository's self-hosted runner (`[self-hosted, Linux, X64]`), because GitHub-hosted jobs on this account are not started ("recent account payments have failed or your spending limit needs to be increased"). The repository is private, so only its collaborators can start jobs on that machine. Before the repository becomes public, pull requests from forks must not reach this runner: either move the jobs back to GitHub-hosted runners or require approval for workflows from outside contributors.
+
+**Rejected:** GitHub-hosted `ubuntu-24.04`, because its jobs do not start on this account.
+
 ## No path-scoped agent rule file
 
 Status: postponed

@@ -26,7 +26,9 @@ GitHub Actions workflows live in `.github/workflows/`.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `docs-contract.yml` | pull requests, pushes to `main` | `docs-contract` (timeout 5 min): checks out with full history (`fetch-depth: 0`, so the merge base exists), sets up Node 24, and runs the `Documentation contract` step: `node scripts/check-docs.ts --base origin/<base branch>` on a pull request, `--base <commit before the push>` on `main`, or `HEAD~1` with a notice when that commit is not in the history (the branch was just created, or `main` was force-pushed). Then it runs the documentation tooling tests, also when the check failed. |
+| `docs-contract.yml` | pull requests, pushes to `main` | `docs-contract` (timeout 5 min, on the self-hosted runner, see below): checks out with full history (`fetch-depth: 0`, so the merge base exists), sets up Node 24, and runs the `Documentation contract` step: `node scripts/check-docs.ts --base origin/<base branch>` on a pull request, `--base <commit before the push>` on `main`, or `HEAD~1` with a notice when that commit is not in the history (the branch was just created, or `main` was force-pushed). Then it runs the documentation tooling tests, also when the check failed. |
+
+Jobs run on the repository's self-hosted runner (`runs-on: [self-hosted, Linux, X64]`, today the machine `hp600g1`), because GitHub-hosted runners are not available on this account; see [the decision](../decisions/docs.md#ci-runs-on-the-self-hosted-runner). When that runner is offline, jobs wait in the queue instead of failing. The runner needs git; `actions/setup-node` installs Node 24 into its tool cache.
 
 The documentation check is not a required status check yet; see [the decision](../decisions/docs.md#the-documentation-check-is-not-a-required-status-check-yet).
 

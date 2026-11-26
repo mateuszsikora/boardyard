@@ -1,6 +1,6 @@
 # Testing guide
 
-For anyone running or writing tests in benchyard: how to run each suite and what each test file needs.
+For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
 Today the only tests are those of the documentation tooling. The test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
 

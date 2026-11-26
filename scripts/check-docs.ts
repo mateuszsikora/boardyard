@@ -93,7 +93,7 @@ export const RULES: Rule[] = [
     id: "F9",
     src: /^packages\/server\/src\/admin\//,
     doc: /^docs\/features\/admin-cli-(user|technical)\.md$/,
-    message: "benchyard admin CLI changed: update docs/features/admin-cli-user.md (and admin-cli-technical.md)",
+    message: "boardyard admin CLI changed: update docs/features/admin-cli-user.md (and admin-cli-technical.md)",
   },
   {
     id: "F10",

@@ -1,10 +1,10 @@
 ---
 name: create-pr
-description: Opens a pull request in the benchyard repository (mateuszsikora/benchyard) following its own conventions, or rewrites the title and description of an existing one. Use when asked to open, create or ship a PR, to push work for review, or to rewrite a PR's title or description in benchyard. Prefer it over generic PR or commit-push-PR skills in this repository.
-allowed-tools: Bash(gh auth status), Bash(gh repo view *), Bash(gh pr list *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh pr checks *), Bash(gh pr create *), Bash(gh pr edit *), Bash(gh issue list *), Bash(gh issue view *), Bash(gh label list *), Bash(git status *), Bash(git fetch origin *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git rev-list *), Bash(git rev-parse *), Bash(git merge-base *), Bash(git merge-tree *), Bash(git ls-remote *), Bash(git branch --show-current), Bash(git branch -r --contains *), Bash(git branch -m feat/*), Bash(git branch -m fix/*), Bash(git branch -m perf/*), Bash(git branch -m refactor/*), Bash(git branch -m docs/*), Bash(git branch -m test/*), Bash(git branch -m build/*), Bash(git branch -m ci/*), Bash(git branch -m chore/*), Bash(git branch -m revert/*), Bash(git switch -c *), Bash(git add *), Bash(git commit *), Bash(git worktree add --detach /tmp/benchyard-pr/*), Bash(git worktree remove --force /tmp/benchyard-pr/*), Bash(git worktree prune), Bash(env -u SKIP_DOCS_CHECK node scripts/check-docs.ts*), Bash(node scripts/*), Bash(node --test *), Bash(pnpm docs:*), Bash(pnpm lint*), Bash(pnpm typecheck*), Bash(pnpm test*), Bash(pnpm build*), Bash(pnpm install --frozen-lockfile --offline), Bash(gh pr ready * --undo), Bash(actionlint .github/workflows/*), Bash(command -v actionlint), Bash(mkdir -p /tmp/benchyard-pr), Bash(mktemp -d /tmp/benchyard-pr/*), Bash(git stripspace), Bash(diff - /tmp/benchyard-pr/*), Bash(cat /tmp/benchyard-pr/*), Read, Grep, Glob, Write(//tmp/benchyard-pr/**), Write(//private/tmp/benchyard-pr/**)
+description: Opens a pull request in the boardyard repository (mateuszsikora/boardyard) following its own conventions, or rewrites the title and description of an existing one. Use when asked to open, create or ship a PR, to push work for review, or to rewrite a PR's title or description in boardyard. Prefer it over generic PR or commit-push-PR skills in this repository.
+allowed-tools: Bash(gh auth status), Bash(gh repo view *), Bash(gh pr list *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh pr checks *), Bash(gh pr create *), Bash(gh pr edit *), Bash(gh issue list *), Bash(gh issue view *), Bash(gh label list *), Bash(git status *), Bash(git fetch origin *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git rev-list *), Bash(git rev-parse *), Bash(git merge-base *), Bash(git merge-tree *), Bash(git ls-remote *), Bash(git branch --show-current), Bash(git branch -r --contains *), Bash(git branch -m feat/*), Bash(git branch -m fix/*), Bash(git branch -m perf/*), Bash(git branch -m refactor/*), Bash(git branch -m docs/*), Bash(git branch -m test/*), Bash(git branch -m build/*), Bash(git branch -m ci/*), Bash(git branch -m chore/*), Bash(git branch -m revert/*), Bash(git switch -c *), Bash(git add *), Bash(git commit *), Bash(git worktree add --detach /tmp/boardyard-pr/*), Bash(git worktree remove --force /tmp/boardyard-pr/*), Bash(git worktree prune), Bash(env -u SKIP_DOCS_CHECK node scripts/check-docs.ts*), Bash(node scripts/*), Bash(node --test *), Bash(pnpm docs:*), Bash(pnpm lint*), Bash(pnpm typecheck*), Bash(pnpm test*), Bash(pnpm build*), Bash(pnpm install --frozen-lockfile --offline), Bash(gh pr ready * --undo), Bash(actionlint .github/workflows/*), Bash(command -v actionlint), Bash(mkdir -p /tmp/boardyard-pr), Bash(mktemp -d /tmp/boardyard-pr/*), Bash(git stripspace), Bash(diff - /tmp/boardyard-pr/*), Bash(cat /tmp/boardyard-pr/*), Read, Grep, Glob, Write(//tmp/boardyard-pr/**), Write(//private/tmp/boardyard-pr/**)
 ---
 
-# Create a pull request in benchyard
+# Create a pull request in boardyard
 
 The skill lives in `.agents/skills/create-pr/`, where Codex finds it, and `.claude/skills/create-pr` is a symlink to it for Claude Code. Edit only the files under `.agents/`. `allowed-tools` in the front matter pre-approves those commands in Claude Code, so they run without a permission prompt. It forbids nothing: anything else still asks, including every `git push` (a wildcard would also match `--force`, `+<branch>` and `--delete`), a rebase, and `git switch` other than `-c`. Codex ignores it, and in Claude Code's bypass mode nothing asks at all, so the rules below hold on their own, not through a prompt.
 
@@ -22,7 +22,7 @@ This skill takes no arguments. Work out everything from the conversation, the br
 
   release-please builds the changelog and the version from those subjects. So every commit message matters, not only the title.
 - **Never** push to `main`, force-push without the user's agreement, rebase or merge `main` into the branch without agreement, create labels, or create issues.
-- **Scratch files** (commit messages, title, body, a verification worktree) go outside the working tree, so they cannot end up in a commit or in the documentation check, and into a directory of this run only, because other sessions may run this skill at the same time (parallel Conductor workspaces share one `.git`). Once, at the start: `mkdir -p /tmp/benchyard-pr`, then `mktemp -d /tmp/benchyard-pr/run.XXXXXX`. Note the path it prints: `<scratch>` below means that path. Never use another run's directory.
+- **Scratch files** (commit messages, title, body, a verification worktree) go outside the working tree, so they cannot end up in a commit or in the documentation check, and into a directory of this run only, because other sessions may run this skill at the same time (parallel Conductor workspaces share one `.git`). Once, at the start: `mkdir -p /tmp/boardyard-pr`, then `mktemp -d /tmp/boardyard-pr/run.XXXXXX`. Note the path it prints: `<scratch>` below means that path. Never use another run's directory.
 
 ## 1. Preflight
 
@@ -45,7 +45,7 @@ git diff --stat origin/main...HEAD
 gh pr list --head "$(git branch --show-current)" --state all --json number,state,isDraft,title,url
 ```
 
-- Stop if `gh` is not authenticated, or if the repository is not `mateuszsikora/benchyard` with default branch `main`.
+- Stop if `gh` is not authenticated, or if the repository is not `mateuszsikora/boardyard` with default branch `main`.
 - Stop if there is nothing to propose: no commits ahead of `origin/main` and no uncommitted changes.
 - Behind `main` (left count above 0): `git merge-tree` exits 1 and lists the conflicting files when the branch conflicts. With conflicts, tell the user and stop; never rebase or merge without agreement. Without conflicts, carry on, and say in Verification that the checks ran on a branch behind `main`.
 - An open pull request for the branch: push to it, and update its title and body (step 9) instead of opening a second one. A merged one: warn that the branch is probably stale and ask before going on. A closed one: mention it and open a new one.
@@ -183,7 +183,7 @@ Before submitting, check that:
 Write `<scratch>/title.txt` and `<scratch>/body.md` with your file-writing tool (or a quoted heredoc, `cat > … <<'EOF'`), then:
 
 ```bash
-gh pr create --repo mateuszsikora/benchyard --base main --head <branch> \
+gh pr create --repo mateuszsikora/boardyard --base main --head <branch> \
   --title "$(cat <scratch>/title.txt)" \
   --body-file <scratch>/body.md \
   [--draft] [--label <label>] [--milestone "<milestone of the issue, if it has one>"]
@@ -201,12 +201,12 @@ Labels, only from `gh label list`, never new ones:
 For an existing pull request: `gh pr edit <N> --title "$(cat <scratch>/title.txt)" --body-file <scratch>/body.md --add-label <label>`, plus `--milestone "<milestone>"` if the issue has one. If `gh pr edit` fails with "Projects (classic) is being deprecated", the whole command failed, so fall back to the REST API for each part:
 
 ```bash
-gh api -X PATCH repos/mateuszsikora/benchyard/pulls/<N> -f title="$(cat <scratch>/title.txt)" -F body=@<scratch>/body.md
-gh api -X POST repos/mateuszsikora/benchyard/issues/<N>/labels -f 'labels[]=<label>'
-gh api -X PATCH repos/mateuszsikora/benchyard/issues/<N> -F milestone=<milestone number>
+gh api -X PATCH repos/mateuszsikora/boardyard/pulls/<N> -f title="$(cat <scratch>/title.txt)" -F body=@<scratch>/body.md
+gh api -X POST repos/mateuszsikora/boardyard/issues/<N>/labels -f 'labels[]=<label>'
+gh api -X PATCH repos/mateuszsikora/boardyard/issues/<N> -F milestone=<milestone number>
 ```
 
-The milestone number comes from `gh api repos/mateuszsikora/benchyard/milestones --jq '.[] | "\(.number) \(.title)"'`.
+The milestone number comes from `gh api repos/mateuszsikora/boardyard/milestones --jq '.[] | "\(.number) \(.title)"'`.
 
 Then wait for CI: `gh pr checks <N> --watch --fail-fast`, for at most 10 minutes. Run it with the tool's longest timeout (600000 ms in Claude Code) or in the background; macOS has no `timeout` command. Right after the push the workflow may not be registered yet: "no checks reported on the '<branch>' branch" is not a failure, so wait a few seconds and run it again. Exit 8 means checks are still pending. If a check fails on a pull request opened ready, turn it into a draft with `gh pr ready <N> --undo`, and report the failure. If CI is still running after 10 minutes, report it as pending and that turning the pull request into a draft on a failure is then up to the user. Never call CI green before it has finished.
 

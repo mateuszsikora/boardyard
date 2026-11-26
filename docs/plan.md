@@ -1,5 +1,5 @@
 ---
-title: benchyard v1 - Plan
+title: boardyard v1 - Plan
 type: feat
 date: 2026-11-26
 artifact_contract: ce-unified-plan/v1
@@ -8,7 +8,7 @@ product_contract_source: ce-plan-bootstrap
 execution: code
 ---
 
-# benchyard v1 - Plan
+# boardyard v1 - Plan
 
 ## Goal Capsule
 
@@ -25,7 +25,7 @@ execution: code
 
 ### Summary
 
-This plan builds benchyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `farm` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
+This plan builds boardyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `farm` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
 
 ### Problem Frame
 
@@ -36,7 +36,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 ### Actors
 
 - A1. Agent: an AI agent or test script using the `farm` CLI, the MCP server, or the REST/WS API with an API token. Primary user.
-- A2. Owner: the single human user, using the web UI and `benchyard admin` commands on the RPi.
+- A2. Owner: the single human user, using the web UI and `boardyard admin` commands on the RPi.
 - A3. Board: a physical dev board plugged into the hub, observed through udev, serial ports, and esptool.
 
 ### Requirements
@@ -73,7 +73,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 **Auth and tokens**
 
-- R19. M1 runs without authentication as a development-only build; from M2 the owner creates the single account at first run (empty users table), after which registration is blocked on the server, and can reset the password with `benchyard admin reset-password` (spec, Auth; Release plan).
+- R19. M1 runs without authentication as a development-only build; from M2 the owner creates the single account at first run (empty users table), after which registration is blocked on the server, and can reset the password with `boardyard admin reset-password` (spec, Auth; Release plan).
 - R20. The owner manages named API tokens (optional expiry, shown once, list with last use, IP, and active leases, revocation ending leases and tickets); agent tokens have one full-agent scope and cannot reach UI-only endpoints (spec, API tokens; Security).
 
 **API and agent surfaces**
@@ -86,7 +86,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 **Web UI (M2)**
 
-- R26. The owner uses one web app at `benchyard.local`, updated live over WebSocket, with the spec's views, actions, board statuses, and a read-only serial preview that never extends a lease (spec, UI).
+- R26. The owner uses one web app at `boardyard.local`, updated live over WebSocket, with the spec's views, actions, board statuses, and a read-only serial preview that never extends a lease (spec, UI).
 - R27. The UI shows stored notifications with a counter and read state, covering board errors, taint, `unreachable` boards (with the "hold BOOT and reset" instruction), failed wake-up, board-caused lease ends, host disk and temperature, and new versions (spec, Notifications, stage 1; Firmware that takes over native USB).
 
 **Operations**
@@ -109,10 +109,10 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 - **One local connection per tunnel in v1; multi-reader tunnels come later.** Governs R11. (session-settled: user-approved — chosen over one-writer-many-readers in v1: the server-side log already serves readers)
 - **eFuse protection in v1 is detection by dump comparison plus image checks; filtering eFuse writes inside the tunnel is not built.** Governs R15. (session-settled: user-approved — chosen over best-effort tunnel frame filtering: feasibility across chips is unproven)
 - **The UI serial preview is a read-only log view, not a terminal emulator.** It keeps timestamps, search, and copy, and avoids xterm.js's focus trap; a terminal can replace it later if a real need shows up. Governs R26. (session-settled: user-directed — chosen over xterm.js from the spec's stack: the preview never sends input)
-- **M1 has no authentication at all; accounts and tokens arrive together in M2.** Nobody deploys M1, so the open API on the development network is acceptable, and there is no M1 token or placeholder account to carry into M2. Open mode starts only with an explicit `BENCHYARD_INSECURE_OPEN=1`, and M1 releases are prerelease images only, so nobody gets an open farm by accident; for the same reason M2's first run follows the spec without a one-time setup code. Governs R19, R20. (session-settled: user-directed — chosen over M1 tokens from `benchyard admin create-token` as the spec's release plan suggests: M1 is not deployed)
+- **M1 has no authentication at all; accounts and tokens arrive together in M2.** Nobody deploys M1, so the open API on the development network is acceptable, and there is no M1 token or placeholder account to carry into M2. Open mode starts only with an explicit `BOARDYARD_INSECURE_OPEN=1`, and M1 releases are prerelease images only, so nobody gets an open farm by accident; for the same reason M2's first run follows the spec without a one-time setup code. Governs R19, R20. (session-settled: user-directed — chosen over M1 tokens from `boardyard admin create-token` as the spec's release plan suggests: M1 is not deployed)
 - **Cleanup erases only the flash in use, not the whole chip.** A full `erase-flash` of 16 MB after every short `farm run` can take longer than the test and wears NOR flash (about 100k cycles per sector) for no benefit. A lease in which the agent wrote or erased flash with esptool through the tunnel still gets a full `erase-flash`, because the server cannot see what was written that way; read-only esptool use (`chip-id`, `read-mac`, `read-flash`) does not. Governs R8. (session-settled: user-directed — chosen over the spec's full `erase-flash` after every lease: cleanup time and flash wear)
 - **The farm tracks flash health and a per-board odometer, and boards can be identified physically on request.** Flash has a limited life and seven identical boards are hard to tell apart, so a worn board must be detected and found. Verify, self-test, and counters are cheap and live in M1 (U14, U15); the UI views come in M2. Governs R34, R35. (session-settled: user-directed — the user asked for wear detection, the odometer, and an on-demand blink; not in the spec)
-- **Long leases are not capped by default.** benchyard serves development, so an agent that needs a long lease gets one whenever the resources allow, and two agents get two. An optional per-chip cap stays available in settings. Governs R10. (session-settled: user-directed — chosen over the spec's default of at most half the boards per chip family: with one board per chip that default would forbid long leases entirely)
+- **Long leases are not capped by default.** boardyard serves development, so an agent that needs a long lease gets one whenever the resources allow, and two agents get two. An optional per-chip cap stays available in settings. Governs R10. (session-settled: user-directed — chosen over the spec's default of at most half the boards per chip family: with one board per chip that default would forbid long leases entirely)
 - **Milestones: M1 core without UI, M2 human v1, M3 agent v1, then 1.0.** M1 ends with `farm run --chip <chip> fw.bin --capture 10s` working from a laptop on esp32, esp32s3, esp32c3, and esp32c6. Governs R19, R26. (session-settled: user-approved — the user left the M2/M3 split to the plan)
 
 ### Acceptance Examples
@@ -175,7 +175,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
   - `Authorization: Bearer` is read by our own middleware, which calls the plugin's verification, because the plugin reads `x-api-key` by default.
   - API keys never become sessions, so Better Auth's own routes stay closed to agent tokens.
   - Last-used IP is recorded in our own column, because the plugin does not track it.
-  - The auth secret is generated on first start and kept in `/data`. Allowed hosts are built from the hostname, `benchyard.local`, the RPi's interface addresses, and an optional `BENCHYARD_EXTRA_HOSTS` setting (e.g. `benchyard.lan`), and rebuilt when interface addresses change. A rejected `Host` gets an error naming the setting to extend. Any HTTP request or WS upgrade with a `Host` outside that list is rejected (DNS-rebinding guard). An allowed `Origin` is required on every cookie-authenticated mutation and WS upgrade (`/events`, serial preview, tunnel) and on the unauthenticated login, first-run, and first-run import posts.
+  - The auth secret is generated on first start and kept in `/data`. Allowed hosts are built from the hostname, `boardyard.local`, the RPi's interface addresses, and an optional `BOARDYARD_EXTRA_HOSTS` setting (e.g. `boardyard.lan`), and rebuilt when interface addresses change. A rejected `Host` gets an error naming the setting to extend. Any HTTP request or WS upgrade with a `Host` outside that list is rejected (DNS-rebinding guard). An allowed `Origin` is required on every cookie-authenticated mutation and WS upgrade (`/events`, serial preview, tunnel) and on the unauthenticated login, first-run, and first-run import posts.
   - The client IP (rate limiting, last-used IP) is the socket's remote address. `X-Forwarded-For` is trusted only from proxies listed in a `trustedProxy` setting (the documented Caddy option), and Better Auth's IP header setting matches it.
   - Every open WebSocket (`/events`, serial preview, tunnels) is tracked by the API key or session that opened it and is closed with an auth-ended frame when that key is revoked or expires or the session is invalidated, so revocation takes effect immediately and not only through lease ends.
   - The scope middleware fails closed: an `/api` route with no registry entry is denied, apart from an explicit public list (login, first run, `/healthz`, `/api/version`).
@@ -189,7 +189,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 - KTD20. **Persisted line state and dirty flags make restarts boring.** The server persists the last baud rate and DTR/RTS state per lease and re-applies them after a tunnel resume or restart. A `needs_cleanup` flag per board is set when a lease ends and cleared only by a finished cleanup, so a restart or unplug in the middle of cleanup reruns it from the start. Cleanup's first step re-reads the fingerprint, so a board swapped during downtime is treated as replaced instead of diffed against the wrong eFuse baseline.
 - KTD21. **One version for the whole repo, released by release-please; images built on native runners.** release-please runs with a single root component and updates each package's `package.json` as an extra file (its pnpm workspace support is undocumented, so the workspace and linked-version plugins are avoided). The multi-arch image is built on native amd64 and arm64 runners and merged into one manifest, because every native dependency (serialport, better-sqlite3) ships prebuilt binaries and QEMU only slows installs down.
 - KTD22. **Per-board lease operations address a lease item.** Tunnel, flash, reset, power, and log take a `board` parameter that is optional when the lease holds one board and required otherwise, and the one-local-connection rule applies per lease item. Multi-item leases (R6) exist in the M1 data model and the API contract is public from M1, so addressing has to be in place before M3 adds the CLI surface.
-- KTD23. **`benchyard admin` talks to the running server, not to the database.** The server listens on a Unix socket under `/data` (mode 0600) for owner-scope operations from the registry, and admin board and lease commands go through it into the scheduler (KTD2). Writing rows directly would be invisible to the in-memory state until a restart and could be overwritten. Only `reset-password` (M2), which touches auth tables alone, may work while the server is down.
+- KTD23. **`boardyard admin` talks to the running server, not to the database.** The server listens on a Unix socket under `/data` (mode 0600) for owner-scope operations from the registry, and admin board and lease commands go through it into the scheduler (KTD2). Writing rows directly would be invisible to the in-memory state until a restart and could be overwritten. Only `reset-password` (M2), which touches auth tables alone, may work while the server is down.
 - KTD24. **Flash health comes from signals the farm already produces, plus a deep test only on suspicion.** Every write through esptool (cleanup and server-side flash) is verified by esptool's MD5 check; the idle firmware self-test runs on every cleanup; and the server counts erase cycles per board region from its own erase and flash operations to estimate wear against about 100k cycles. The estimate is a lower bound: writes made through the tunnel or by the agent's firmware at runtime (NVS, logs, wear-levelled filesystems) are invisible to the farm, so the UI and API label it "wear caused by the farm (lower bound)", and verify and self-test failures remain the real alarms. A deep test (write a pattern over the used region, read it back with `read-flash`, compare, erase) wears flash itself, so it runs only after a failure signal or when the owner asks, never on a schedule. The same counters form the board's odometer: they are keyed by fingerprint, so a board keeps its history when moved to another slot; boards with weak, slot-bound fingerprints (KTD4) keep it per slot, and the UI says so. The odometer is part of the backup export (R29), because it cannot be rebuilt from logs.
 
 ### High-Level Technical Design
@@ -345,7 +345,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-  E2E[e2e test runner] -->|farm CLI| Srv[benchyard server, sim boards enabled]
+  E2E[e2e test runner] -->|farm CLI| Srv[boardyard server, sim boards enabled]
   Srv --> ST[esp32sim transport]
   ST -->|WebSocket JSON: bytes, strap, reset| Sim[esp32sim --web, one process per board]
   Srv -->|esptool --port rfc2217://127.0.0.1:N| Loop[in-process RFC2217 endpoint]
@@ -576,7 +576,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 ### U4. Server skeleton, principal seam, and admin CLI
 
-**Goal:** A runnable server: configuration, Hono app with zod-openapi routes, error middleware producing the spec's error format, `/api/version`, `/healthz`, the OpenAPI document, the principal seam in open mode, operation scopes, and the `benchyard admin` command over the admin socket.
+**Goal:** A runnable server: configuration, Hono app with zod-openapi routes, error middleware producing the spec's error format, `/api/version`, `/healthz`, the OpenAPI document, the principal seam in open mode, operation scopes, and the `boardyard admin` command over the admin socket.
 
 **Requirements:** R19, R21, KTD13, KTD23
 
@@ -590,17 +590,17 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Approach:**
 - Config from environment with defaults (`/data`, port, sim boards off); no config file needed for a normal install.
-- The principal resolver (KTD13) runs on every HTTP request and WS upgrade. In M1 it is the open-mode stub: every caller is the one development principal, which has both agent and owner scope (so owner routes are reachable over HTTP in M1), and the server logs at startup that it runs without authentication. Open mode requires `BENCHYARD_INSECURE_OPEN=1`; without it the M1 server refuses to start. The README marks M1 as development-only.
-- `benchyard admin status` lists active leases, long leases, and holds, which is what the install guide's update procedure asks the owner to check before `docker compose pull` (the spec's "UI shows running leases before an update" cannot intercept a compose pull).
+- The principal resolver (KTD13) runs on every HTTP request and WS upgrade. In M1 it is the open-mode stub: every caller is the one development principal, which has both agent and owner scope (so owner routes are reachable over HTTP in M1), and the server logs at startup that it runs without authentication. Open mode requires `BOARDYARD_INSECURE_OPEN=1`; without it the M1 server refuses to start. The README marks M1 as development-only.
+- `boardyard admin status` lists active leases, long leases, and holds, which is what the install guide's update procedure asks the owner to check before `docker compose pull` (the spec's "UI shows running leases before an update" cannot intercept a compose pull).
 - Every route is registered with its operation id and scope from U2; the scope check runs in M1 too, so the registry is complete when U22 turns enforcement on.
-- The admin socket from KTD23 lives here; `benchyard admin` commands go through it as the owner principal.
+- The admin socket from KTD23 lives here; `boardyard admin` commands go through it as the owner principal.
 - Security headers and the per-principal concurrent lease limit (default 4, configurable; a multi-item lease counts once and owner holds do not count) are wired here; the limit is enforced in U9.
 - OpenAPI is generated from the route schemas and also written to the repo by a script so changes show in PRs.
 
 **Test scenarios:**
 - Happy path: `GET /api/version` returns the server version and the supported client range.
 - Happy path: in open mode, a request without any credentials reaches `/api/v1/boards`, and the startup log contains the no-authentication warning.
-- Error path: without `BENCHYARD_INSECURE_OPEN=1`, the M1 server refuses to start and says why.
+- Error path: without `BOARDYARD_INSECURE_OPEN=1`, the M1 server refuses to start and says why.
 - Error path: a route registered in the app but missing from the operation registry fails a startup check, so no unregistered route can ship.
 - Integration: two principals injected by a test get separate lease ownership through the same resolver (the seam U22 swaps).
 - Integration: an admin command sent over the admin socket is applied by the running scheduler and visible in `GET /boards` without a restart.
@@ -936,7 +936,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Error path: a flash on a board without the `flash` capability returns `capability_missing`.
 - Error path: a second operation during a flash returns 409 `board_busy_operation`.
 - Error path: esptool failure returns `flash_failed` with esptool's error message, and the lease stays active.
-- Error path: a `flasher_args.json` that references `../../data/benchyard.db` or `/data/auth-secret` is rejected before esptool runs.
+- Error path: a `flasher_args.json` that references `../../data/boardyard.db` or `/data/auth-secret` is rejected before esptool runs.
 - Error path: a request body over the upload cap is rejected with 413 before it is fully read.
 - Happy path: `POST /leases/:id/reset` with `bootloader` puts the board into download mode and returns a log cursor at the reset.
 - Happy path: `GET /leases/:id/log?format=lines&since=<cursor>` returns only lines after the cursor.
@@ -966,7 +966,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - CI builds with the official ESP-IDF container for each chip in the same workflow as the tests, cached by a hash of `firmware/`, so the e2e job and the image build (U20) use the same images without cross-workflow artifacts.
 
 **Test scenarios:**
-- Happy path: the parser reads `BENCHYARD-IDLE v1 chip=esp32c6 mac=… uptime=… flash=ok psram=8MB` into structured fields.
+- Happy path: the parser reads `BOARDYARD-IDLE v1 chip=esp32c6 mac=… uptime=… flash=ok psram=8MB` into structured fields.
 - Edge case: a heartbeat with `psram=none` parses and reports no PSRAM.
 - Happy path: the parser reads `identify=on` from a heartbeat.
 - Integration: in esp32sim (U36), `identify on 5` makes the heartbeat report `identify=on` and the configured GPIO toggle, and the heartbeat returns to `identify=off` after 5 s.
@@ -991,11 +991,11 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - The erase step is partial (Key Decision) unless the lease's `tunnel_flashed` flag is set (U12): the agent sent an esptool flash write or erase command through the tunnel. The flag is defined by content, not by how the board reached download mode, so it covers a DTR/RTS sequence, `reset --bootloader`, a 1200 baud touch, and esptool with `--before no-reset` alike. It reads the partition table the agent left at 0x8000 and erases one range from 0x0 to the end of the partition table (covering the bootloader at its chip-specific offset), every partition the table lists (apps, OTA data, NVS, PHY, data and filesystem partitions), and any region a server-side flash wrote during the lease, rounded to erase sectors. The unused tail of the flash is left alone.
 - A full `erase-flash` runs instead when `tunnel_flashed` is set, or when the partition table is missing, invalid, extends beyond the flash size, or sits at a non-default offset. The non-default offset case is intentional, not a gap to fix. Also known and accepted: flash changed without any of the four commands (a program loaded into RAM with `load-ram` that writes flash itself, or `write-mem` / `write-reg` driving the SPI controller directly) is not detected and gets the partial erase. `MEM_*` commands cannot be the signal, because esptool loads its own stub with them on every connection. This affects only test repeatability, not safety, since the eFuse diff still runs.
 - Each step has its own timeout; a failure sets the board status and stores an event for notifications.
-- Flash health (KTD24): each cleanup records the regions it erased and the esptool verify result, and reads `flash=ok|fail` from the idle heartbeat. A verify failure is retried once; a second failure, or a self-test `flash=fail`, triggers the deep test, which also covers the test partition. A self-test failure whose deep test passes is recorded as a warning on that sector, and further self-test failures trigger at most one deep test per week unless a verify failure occurs, so a weak test sector cannot cause a deep test on every cleanup. A failed deep test sets the board to `error` with reason `flash_worn`, stores a notification, and keeps the board out of the pool. An estimated wear above 80% of the rated cycles stores a warning notification but keeps the board in service. `benchyard admin board flash-test` (and the matching owner route) runs the deep test on demand.
-- Identify (R35): an owner route and `benchyard admin board identify <id> [--off] [--seconds N]` send the `identify` command to a free board running the idle firmware, with the board's LED setting, and report the state read back from the heartbeat. A board that is leased, has no idle firmware, or has `led=none` gets a clear error, and the response points to the fallback: the board's slot (hub port) and the unplug check from U25.
+- Flash health (KTD24): each cleanup records the regions it erased and the esptool verify result, and reads `flash=ok|fail` from the idle heartbeat. A verify failure is retried once; a second failure, or a self-test `flash=fail`, triggers the deep test, which also covers the test partition. A self-test failure whose deep test passes is recorded as a warning on that sector, and further self-test failures trigger at most one deep test per week unless a verify failure occurs, so a weak test sector cannot cause a deep test on every cleanup. A failed deep test sets the board to `error` with reason `flash_worn`, stores a notification, and keeps the board out of the pool. An estimated wear above 80% of the rated cycles stores a warning notification but keeps the board in service. `boardyard admin board flash-test` (and the matching owner route) runs the deep test on demand.
+- Identify (R35): an owner route and `boardyard admin board identify <id> [--off] [--seconds N]` send the `identify` command to a free board running the idle firmware, with the board's LED setting, and report the state read back from the heartbeat. A board that is leased, has no idle firmware, or has `led=none` gets a clear error, and the response points to the fallback: the board's slot (hub port) and the unplug check from U25.
 - The heartbeat's self-test result fills the `psram` tag automatically (added when PSRAM is reported, never removed by hand-set tags), as the spec allows.
 - The healthcheck listens to the free board's heartbeat without resetting it; a missing heartbeat triggers one idle re-flash, then `error`.
-- Admin commands `benchyard admin board retry|rebaseline|enable|disable|clean` give the owner a way out of `error`, `tainted`, and `unreachable` before the UI exists; they go through the admin socket (KTD23). The same operations are owner routes, which U25 surfaces as Board view actions, including the spec's manual post-lease cleanup (power cycle, erase, or idle firmware).
+- Admin commands `boardyard admin board retry|rebaseline|enable|disable|clean` give the owner a way out of `error`, `tainted`, and `unreachable` before the UI exists; they go through the admin socket (KTD23). The same operations are owner routes, which U25 surfaces as Board view actions, including the spec's manual post-lease cleanup (power cycle, erase, or idle firmware).
 
 **Test scenarios:**
 - Happy path: cleanup on a fake ESP board runs fingerprint, eFuse, erase, idle flash, and heartbeat, then marks it `free` and grants the next ticket.
@@ -1063,7 +1063,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Test: `packages/cli/test/config.test.ts`, `packages/cli/test/commands/acquire.test.ts`, `packages/cli/test/commands/run.test.ts`
 
 **Approach:**
-- Token lookup: `--token`, then `BENCHYARD_TOKEN`, then `~/.config/benchyard/config.toml` (on POSIX systems, refuse to read it if its permissions are wider than 0600, with a hint; Windows has no such check); server defaults to `benchyard.local`.
+- Token lookup: `--token`, then `BOARDYARD_TOKEN`, then `~/.config/boardyard/config.toml` (on POSIX systems, refuse to read it if its permissions are wider than 0600, with a hint; Windows has no such check); server defaults to `boardyard.local`.
 - `acquire --wait` heartbeats its ticket, listens for `ticket.granted` on `/events`, and on timeout cancels the ticket and releases a lease that was granted in the meantime (KTD11).
 - `run` performs acquire, flash with capture, and release in one, releasing on any exit path including SIGINT and SIGTERM.
 - `run --repeat N` flashes once, then performs N rounds of reset plus capture inside the same lease, and releases once at the end, so N runs cost one cleanup. Each round's capture is a separate file or a separate entry in the `--json` array, numbered by round. Only the first round is a first boot (NVS init, PHY calibration, filesystem format); later rounds are warm boots with different output, which the CLI help and agent instructions state. `--cold` erases the data partitions (NVS, PHY, filesystem) before every round so each round starts like the first.
@@ -1158,14 +1158,14 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Files:**
 - Create: `docker/Dockerfile`, `docker-compose.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`, `docs/guides/install.md` (the documentation contract's rule C2 requires it with the container files)
-- Modify: `packages/cli/package.json` (bin, npm name `@kolektiv/benchyard`, publishing disabled until the user approves)
+- Modify: `packages/cli/package.json` (bin, npm name `@kolektiv/boardyard`, publishing disabled until the user approves)
 - Test: `test/smoke/container.test.ts` (starts the built image and checks `/healthz` and `/api/version`)
 
 **Approach:**
 - Multi-stage build on native runners per architecture, merged into one manifest (KTD21). The image includes the `udev` package, because `serialport` lists ports through `udevadm`.
 - Compose: `network_mode: host`, `restart: unless-stopped`, HTTP healthcheck, `/data` volume, `/dev` and `/run/udev` read-only binds, and `device_cgroup_rules` `c 188:* rmw` (ttyUSB), `c 166:* rmw` (ttyACM), and `c 189:* rmw` (USB devices; needed once uhubctl lands, harmless before). The exact set is confirmed on the RPi (Q3).
 - The install guide warns about host services that grab new serial devices (ModemManager probing ttyACM, brltty taking CH34x adapters) and how to disable them.
-- Before 1.0, releases are prereleases only (`0.x.y-…` image tags on GHCR, no `X`, `X.Y`, or `latest`), and the M1 image refuses to start without `BENCHYARD_INSECURE_OPEN=1` (U4). From the first stable release, tags `X.Y.Z`, `X.Y`, `X`, and `latest`. CLI binaries for linux and darwin (arm64 and x64) and windows x64 are attached to the GitHub Release.
+- Before 1.0, releases are prereleases only (`0.x.y-…` image tags on GHCR, no `X`, `X.Y`, or `latest`), and the M1 image refuses to start without `BOARDYARD_INSECURE_OPEN=1` (U4). From the first stable release, tags `X.Y.Z`, `X.Y`, `X`, and `latest`. CLI binaries for linux and darwin (arm64 and x64) and windows x64 are attached to the GitHub Release.
 - The npm package is built in CI but never published without the user's explicit consent; npm is public while the repo is private (Goal Capsule stop condition).
 
 **Execution note:** This is mostly packaging; prove it with the container smoke test and a manual run on the RPi rather than unit tests.
@@ -1191,9 +1191,9 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Approach:**
 - The checklist covers: board detection on all seven UH720 sockets, chip and MAC per chip, `farm run --capture` on esp32, esp32s3, esp32c3, esp32c6, tunnel esptool from a laptop, native-USB re-enumeration during a lease, esptool through the tunnel on a native-USB board, RTS-emulated power cycle, restart during an attached session, a container restart that does not reset the application on a leased board (checked by the board's own uptime, not only by the lease surviving), cleanup to idle firmware, `ping` and `identify` on a board with only native USB, the GPIO8 identify mode on both a C3 DevKitM-1 (WS2812) and a C3 SuperMini (plain LED), and `systemctl restart systemd-timesyncd` on the host with the container still seeing the `synchronized` file. The checklist records which interface (UART or native USB) each chip's capture used, since a native-USB capture can miss early ROM output.
-- The install guide tells the owner to set the RPi host name to `benchyard` (one `hostnamectl` command), so the default Avahi on Raspberry Pi OS publishes `benchyard.local` without editing files.
+- The install guide tells the owner to set the RPi host name to `boardyard` (one `hostnamectl` command), so the default Avahi on Raspberry Pi OS publishes `boardyard.local` without editing files.
 - Host setup documents the systemd watchdog, the optional read-only root, and a recommendation to put `/data` on a USB SSD rather than the SD card (seven boards at full speed write about 650 KB/s of logs), all marked as optional. It also shows how to bind-mount the host's `/run/systemd/timesync/` directory (KTD3).
-- `docs/features/serial-logs-user.md` states that log timestamps reflect when a chunk arrives from the USB bridge (millisecond-level), not individual bytes, which matters for simulator comparisons, and the install guide documents the update procedure (`benchyard admin status`, then `docker compose pull && docker compose up -d`).
+- `docs/features/serial-logs-user.md` states that log timestamps reflect when a chunk arrives from the USB bridge (millisecond-level), not individual bytes, which matters for simulator comparisons, and the install guide documents the update procedure (`boardyard admin status`, then `docker compose pull && docker compose up -d`).
 
 **Test scenarios:**
 - Test expectation: none -- documentation; the checklist run is the verification.
@@ -1252,7 +1252,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Test: `packages/server/test/api/tokens.test.ts`
 
 **Approach:**
-- Create returns the token once together with the ready-to-paste config command, which includes the server URL the server detects (host name and LAN address), so the CLI never depends on the `benchyard.local` default.
+- Create returns the token once together with the ready-to-paste config command, which includes the server URL the server detects (host name and LAN address), so the CLI never depends on the `boardyard.local` default.
 - List shows name, created, last used, last IP, expiry, and active leases.
 - Revocation ends leases with `revoked_by_user` and cancels tickets; expiry does the same with a `token_expired` detail. Both also close every open WebSocket of that token (KTD13).
 
@@ -1289,7 +1289,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Edge case: a dropped event socket reconnects and refetches lists once.
 - Happy path: an unauthenticated visit redirects to setup when the owner needs setup, otherwise to login.
 
-**Verification:** The UI loads at `http://benchyard.local` on the RPi and shows live board changes when a board is plugged in.
+**Verification:** The UI loads at `http://boardyard.local` on the RPi and shows live board changes when a board is plugged in.
 
 ### U25. UI views
 
@@ -1540,7 +1540,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 **Dependencies:** U33
 
 **Files:**
-- Create: `docs/guides/agent-instructions.md`, `skills/benchyard/SKILL.md`, `test/e2e/parity.test.ts`
+- Create: `docs/guides/agent-instructions.md`, `skills/boardyard/SKILL.md`, `test/e2e/parity.test.ts`
 
 **Approach:**
 - The instructions cover: checking boards, always releasing, preferring `farm run` and `farm exec`, not retrying after `revoked_by_user` or `tainted`, the eFuse rule, preferring UART interfaces for captures, checking `recoverable` before flashing firmware that changes USB configuration, resuming with `list_my_leases`, and sizing `idleTimeout` or calling `renew` around long builds.
@@ -1664,7 +1664,7 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 | esptool output and flag names change between major versions | Pin esptool in the image; isolate parsing in `drivers/esp/esptool.ts` with recorded fixtures |
 | RFC2217 client quirks (pyserial, esptool, PlatformIO) | Test the terminator against pyserial and esptool in CI through the sim loopback; add fixtures for each client seen in the field |
 | Better Auth API key or hook behavior changes | Pin the version; U22 tests cover token auth, scope, and the registration block |
-| CI depends on esp32sim release binaries; once benchyard is public, outside contributors need public releases of the esp32sim build CI uses | Pin one exact release with a checksum (U36); before going public, decide with the user which esp32sim repository CI downloads from |
+| CI depends on esp32sim release binaries; once boardyard is public, outside contributors need public releases of the esp32sim build CI uses | Pin one exact release with a checksum (U36); before going public, decide with the user which esp32sim repository CI downloads from |
 | Disk fills from long or busy sessions | Disk floor in U8, retention in U30, per-lease cap in U27 |
 | Power control arrives after 1.0 and could need contract changes | Slot schema, power verdicts, and the backend interface ship in M1 (KTD14) and the fake backend exercises real power cycles in CI; hub choice stays open (Q2) |
 

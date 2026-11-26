@@ -24,7 +24,7 @@ A rule fails when a changed path matches its source regex and no changed path ma
 | F6 | `^packages\/server\/src\/power\/` | `^docs\/features\/power-(user\|technical)\.md$` | Power backends changed: update docs/features/power-technical.md (and power-user.md if users see it) |
 | F7 | `^packages\/server\/src\/auth\/` | `^docs\/features\/auth-(user\|technical)\.md$` | Authentication or scopes changed: update docs/features/auth-technical.md (and auth-user.md if users see it) |
 | F8 | `^(packages\/server\/src\/(api\|events)\/\|packages\/shared\/src\/)` | `^docs\/features\/api-(user\|technical)\.md$` | API, events or shared contracts changed (routes, schemas, error codes): update docs/features/api-technical.md (and api-user.md if users see it) |
-| F9 | `^packages\/server\/src\/admin\/` | `^docs\/features\/admin-cli-(user\|technical)\.md$` | benchyard admin CLI changed: update docs/features/admin-cli-user.md (and admin-cli-technical.md) |
+| F9 | `^packages\/server\/src\/admin\/` | `^docs\/features\/admin-cli-(user\|technical)\.md$` | boardyard admin CLI changed: update docs/features/admin-cli-user.md (and admin-cli-technical.md) |
 | F10 | `^packages\/cli\/src\/(?!mcp\/)` | `^docs\/features\/farm-cli-(user\|technical)\.md$` | farm CLI changed (commands, flags, output, exit codes): update docs/features/farm-cli-user.md (and farm-cli-technical.md) |
 | F11 | `^packages\/cli\/src\/mcp\/` | `^docs\/features\/mcp-(user\|technical)\.md$` | MCP server changed (tools, schemas, lifetime rules): update docs/features/mcp-user.md (and mcp-technical.md) |
 | F12 | `^packages\/web\/(src\/\|index\.html$\|vite\.config\.ts$)` | `^docs\/features\/web-ui-(user\|technical)\.md$` | Web UI changed: update docs/features/web-ui-user.md (and web-ui-technical.md) |
@@ -45,7 +45,7 @@ These paths need no documentation, because they describe behaviour instead of ch
 - test files: any path with a `test/`, `tests/` or `__tests__/` directory, and `*.test.*` or `*.spec.*` files;
 - lock files (`pnpm-lock.yaml`), test data, `LICENSE`, `.gitignore`;
 - `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and the repository's own rules under `.github/` other than workflows and Dependabot: `pull_request_template.md`, `CODEOWNERS`, `ISSUE_TEMPLATE/`;
-- agent tooling: `.agents/`, `.claude/`, `skills/`. The skill `.agents/skills/create-pr/SKILL.md` repeats `CONTRIBUTING.md`, and the skill `skills/benchyard/SKILL.md` planned in plan U34 will repeat `docs/guides/agent-instructions.md`; nothing checks that either pair agrees;
+- agent tooling: `.agents/`, `.claude/`, `skills/`. The skill `.agents/skills/create-pr/SKILL.md` repeats `CONTRIBUTING.md`, and the skill `skills/boardyard/SKILL.md` planned in plan U34 will repeat `docs/guides/agent-instructions.md`; nothing checks that either pair agrees;
 - files in the repository root that rules C3 and C4 do not name;
 - files under `scripts/` other than the ones rule C5 names. `scripts/` has several owners, so its rules list files by name: a new script matches no rule until someone adds one.
 

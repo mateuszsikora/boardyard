@@ -1,6 +1,6 @@
-# benchyard: instructions for agents
+# boardyard: instructions for agents
 
-benchyard is a zero-configuration farm of ESP dev boards on a Raspberry Pi: agents lease a board, flash it, and talk to it through an RFC2217 tunnel. What it does is in `docs/spec.md`, how v1 is built is in `docs/plan.md` (units U1 to U36, decisions KTD1 to KTD24), and the map of all documentation is `docs/README.md`. `CLAUDE.md` is a symlink to this file.
+boardyard is a zero-configuration farm of ESP dev boards on a Raspberry Pi: agents lease a board, flash it, and talk to it through an RFC2217 tunnel. What it does is in `docs/spec.md`, how v1 is built is in `docs/plan.md` (units U1 to U36, decisions KTD1 to KTD24), and the map of all documentation is `docs/README.md`. `CLAUDE.md` is a symlink to this file.
 
 Everything committed to the repository and everything sent to GitHub is in English.
 

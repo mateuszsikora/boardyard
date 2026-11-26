@@ -1,4 +1,4 @@
-# Contributing to benchyard
+# Contributing to boardyard
 
 How changes reach `main`: issues, branches, commits, pull requests and merging. Setting up a working copy and the commands that verify a change are in [the development guide](docs/guides/development.md). Which documentation a change must update is in [AGENTS.md](AGENTS.md#documentation-contract) and [the documentation guide](docs/guides/documentation.md).
 

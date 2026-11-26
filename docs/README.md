@@ -1,10 +1,10 @@
 # Documentation
 
-Everything about benchyard that is not code lives here. Every fact lives in one document; the others link to it. Agents start from `AGENTS.md` at the repository root.
+Everything about boardyard that is not code lives here. Every fact lives in one document; the others link to it. Agents start from `AGENTS.md` at the repository root.
 
 | Path | What it holds |
 |---|---|
-| [spec.md](spec.md) | The product specification: what benchyard is for and what v1 does. |
+| [spec.md](spec.md) | The product specification: what boardyard is for and what v1 does. |
 | [plan.md](plan.md) | The implementation plan for v1: requirements (R), key technical decisions (KTD), implementation units (U), verification and definition of done. |
 | [features/](features/README.md) | Two documents per feature (user and technical), the feature list, and the ownership map the documentation check enforces. |
 | [guides/](guides/) | How-tos: [development](guides/development.md), [testing](guides/testing.md), [documentation](guides/documentation.md). |

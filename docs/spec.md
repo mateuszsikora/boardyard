@@ -1,4 +1,4 @@
-# benchyard — specification
+# boardyard — specification
 
 26 Nov 2026 · @ms
 
@@ -6,7 +6,7 @@
 
 ## Goal and scope
 
-benchyard is a hands-off farm of development boards on a Raspberry Pi: you plug a board into the hub, and agents on the local network can reserve it, flash firmware, and talk to it as if it were connected locally. The primary audience is AI agents and test scripts (e.g. comparing an ESP32 simulator against real silicon); the secondary audience is a human using the UI.
+boardyard is a hands-off farm of development boards on a Raspberry Pi: you plug a board into the hub, and agents on the local network can reserve it, flash firmware, and talk to it as if it were connected locally. The primary audience is AI agents and test scripts (e.g. comparing an ESP32 simulator against real silicon); the secondary audience is a human using the UI.
 
 ### In scope for v1
 
@@ -35,7 +35,7 @@ benchyard is a hands-off farm of development boards on a Raspberry Pi: you plug 
 
 We build our own: the core (lease, queue, remote serial, and power) exists in labgrid and Jumpstarter, but none of them offers zero configuration, native ESP USB support, or a UI with tokens at the weight of a single RPi.
 
-| | labgrid | Jumpstarter | PlatformIO Remote | benchyard |
+| | labgrid | Jumpstarter | PlatformIO Remote | boardyard |
 |---|---|---|---|---|
 | Lease / queue / timeout | reservations by tags, expire without refresh | lease with states Pending/Ready/Unsatisfiable | none | yes |
 | Board configuration | manual (YAML) | manual (YAML) | none, just plug in | none, chip auto-detection |
@@ -81,7 +81,7 @@ The farm runs as a Docker container; the host is only Docker, Avahi, and a watch
 
 - Raspberry Pi OS Lite 64-bit, optionally a read-only root, with `/var/lib/docker` and the volume on a writable partition.
 - Hardware watchdog via systemd (`RuntimeWatchdogSec=`).
-- mDNS via the host's Avahi: `benchyard.local`.
+- mDNS via the host's Avahi: `boardyard.local`.
 
 ### Releases and updates
 
@@ -216,7 +216,7 @@ By default, after every lease the board is wiped and gets idle firmware; it retu
 ### Idle firmware
 
 - A small ESP-IDF firmware in the repo, built in CI for every supported chip (esp32, esp32s3, esp32c3, esp32c6, and later ones) and bundled into the Docker image.
-- Every 1 s it prints a heartbeat line, e.g. `BENCHYARD-IDLE v1 chip=esp32c6 mac=… uptime=… flash=ok psram=8MB`, and replies `OK` to the `ping` command.
+- Every 1 s it prints a heartbeat line, e.g. `BOARDYARD-IDLE v1 chip=esp32c6 mac=… uptime=… flash=ok psram=8MB`, and replies `OK` to the `ping` command.
 - At startup it runs a short self-test (read and write of a test flash sector, PSRAM detection) and reports the result in the heartbeat; `psram` tags can be filled in automatically from it.
 - On boards with native USB it does not change the USB-Serial/JTAG configuration, so the board stays reachable.
 - The healthcheck of free boards is reading the heartbeat, without a reset. It replaces the periodic esptool probe.
@@ -356,7 +356,7 @@ Better Auth with email + password login, a single user. Agents use API tokens, n
 
 - The users table is empty: the UI shows an account creation screen.
 - After the first user is created, registration is blocked on the server side (a hook before user creation checks the number of accounts), not just hidden in the UI.
-- Password reset without email: a CLI command on the RPi, e.g. `benchyard admin reset-password`.
+- Password reset without email: a CLI command on the RPi, e.g. `boardyard admin reset-password`.
 
 ### API tokens
 
@@ -367,8 +367,8 @@ Better Auth with email + password login, a single user. Agents use API tokens, n
 
 ### Client
 
-- Lookup order: `--token`, the `BENCHYARD_TOKEN` variable, the file `~/.config/benchyard/config.toml` (server address + token, permissions 0600).
-- Server address defaults to `benchyard.local`.
+- Lookup order: `--token`, the `BOARDYARD_TOKEN` variable, the file `~/.config/boardyard/config.toml` (server address + token, permissions 0600).
+- Server address defaults to `boardyard.local`.
 
 ## API
 
@@ -420,7 +420,7 @@ Node.js + TypeScript on the server, React on the frontend, TypeScript in the CLI
 | Hardware tools | esptool, uhubctl, avrdude; later hostapd, dnsmasq | Separate processes; Python in the image only for esptool |
 | UI | React + Vite (SPA served by the backend) | TanStack Query and Router, shadcn/ui, Tailwind |
 | Serial preview | xterm.js | |
-| CLI and MCP | TypeScript, official MCP SDK | One binary per OS (`bun build --compile`) in GitHub Releases; npm as `@kolektiv/benchyard` |
+| CLI and MCP | TypeScript, official MCP SDK | One binary per OS (`bun build --compile`) in GitHub Releases; npm as `@kolektiv/boardyard` |
 
 - Risk: BLE via BlueZ in Node is less mature than bleak in Python. Decision in M4; if needed, a small Python helper in the same container.
 - Considered and rejected: Go (lightest, but no Better Auth and no shared types) and Python/FastAPI (best hardware libraries, but no Better Auth).
@@ -478,7 +478,7 @@ Exit codes: 0 ok, 2 usage error, 3 no matching board, 4 queue timeout, 5 lease e
 
 ## UI
 
-One web application served by the backend, available at `benchyard.local`, updated live over WebSocket.
+One web application served by the backend, available at `boardyard.local`, updated live over WebSocket.
 
 | View | Content | Actions |
 |---|---|---|
@@ -540,7 +540,7 @@ Per-board settings: "protection against permanent damage" (enabled by default), 
 
 M1 ends when `farm run --chip <chip> fw.bin --capture 10s` works from a laptop on all four chips; each subsequent stage adds convenience or resources on a working farm.
 
-- M1 without UI: the token is generated with `benchyard admin create-token` in the container, so the core is usable right away.
+- M1 without UI: the token is generated with `boardyard admin create-token` in the container, so the core is usable right away.
 - M2 closes the v1 scope for the human; M3 for AI agents. Release 1.0 after M3.
 - M4 and "later" may change order depending on the simulator's needs.
 - Idle firmware and cleanup (erase + idle + heartbeat) are part of M1, together with persistent leases and restart recovery; long leases in M2.

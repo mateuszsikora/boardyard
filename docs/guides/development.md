@@ -1,6 +1,6 @@
 # Development guide
 
-For anyone setting up a working copy of benchyard to change it. It covers the toolchain, the commands that exist today, CI, and releases.
+For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the commands that exist today, CI, and releases.
 
 The repository is at the start of [the plan](../plan.md): it holds the specification, the plan, and the documentation tooling. The pnpm workspace, the packages, and their build, lint and test commands arrive with plan U1, which extends this guide.
 

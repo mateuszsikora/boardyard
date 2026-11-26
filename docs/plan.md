@@ -128,7 +128,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 ### Success Criteria
 
 - M1: `farm run --chip <chip> fw.bin --capture 10s` works from a laptop against the RPi for esp32, esp32s3, esp32c3, and esp32c6, and the CI end-to-end suite passes against esp32sim.
-- M2: a stranger can follow the README to install the container, create the account, generate a token, and lease a board without editing any file.
+- M2: a stranger can follow the install guide (linked from the README) to install the container, create the account, generate a token, and lease a board without editing any file.
 - M3 / 1.0: an agent driven only through the MCP server can acquire, flash, read serial, open a tunnel for esptool, and release, and the 7-board 921600 baud recording test passes on the RPi.
 
 ### Scope Boundaries
@@ -366,14 +366,14 @@ flowchart TB
 ├── docs/
 │   ├── spec.md
 │   ├── plan.md
-│   ├── hardware-checklist.md
-│   ├── host-setup.md
-│   └── agent-instructions.md
+│   ├── features/             # user and technical document per feature, ownership map
+│   ├── decisions/
+│   └── guides/               # install, host-setup, hardware-checklist, agent-instructions, ...
 ├── firmware/idle/            # ESP-IDF project, one build per chip
 ├── packages/
 │   ├── shared/src/           # schemas, errors, events, operations, version
 │   ├── server/src/
-│   │   ├── api/  auth/  admin/  db/  events/
+│   │   ├── api/  auth/  admin/  backup/  db/  events/
 │   │   ├── devices/          # event sources, topology, sim transport
 │   │   ├── drivers/          # contract, esp, generic-serial, fake
 │   │   ├── boards/  serial/  leases/  power/  tunnel/  cleanup/
@@ -481,8 +481,8 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 | U31 | Backup export and import | `packages/server/src/api/backup.ts` | U25 |
 | U32 | Multi-item leases end to end | `packages/server/src/leases/allocator.ts` | U21 |
 | U33 | MCP server | `packages/cli/src/mcp/` | U22, U32 |
-| U34 | Agent instructions and parity tests | `docs/agent-instructions.md`, `test/e2e/parity.test.ts` | U33 |
-| U35 | 1.0 hardening and performance | `test/perf/`, `docs/hardware-checklist.md` | U34 |
+| U34 | Agent instructions and parity tests | `docs/guides/agent-instructions.md`, `test/e2e/parity.test.ts` | U33 |
+| U35 | 1.0 hardening and performance | `test/perf/`, `docs/guides/hardware-checklist.md` | U34 |
 
 ### Phase M1: Core without UI
 
@@ -495,7 +495,8 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 **Dependencies:** None
 
 **Files:**
-- Create: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `vitest.workspace.ts`, `LICENSE`, `README.md`, `.github/workflows/ci.yml`, `.editorconfig`, `.gitignore`
+- Modify: `package.json` (it already holds the documentation scripts; see `docs/guides/development.md`)
+- Create: `pnpm-workspace.yaml`, `tsconfig.base.json`, `vitest.workspace.ts`, `LICENSE`, `README.md`, `.github/workflows/ci.yml`, `.editorconfig`, `.gitignore`
 - Create: `packages/{shared,server,web,cli}/package.json` and `tsconfig.json` stubs
 
 **Approach:**
@@ -590,7 +591,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 **Approach:**
 - Config from environment with defaults (`/data`, port, sim boards off); no config file needed for a normal install.
 - The principal resolver (KTD13) runs on every HTTP request and WS upgrade. In M1 it is the open-mode stub: every caller is the one development principal, which has both agent and owner scope (so owner routes are reachable over HTTP in M1), and the server logs at startup that it runs without authentication. Open mode requires `BENCHYARD_INSECURE_OPEN=1`; without it the M1 server refuses to start. The README marks M1 as development-only.
-- `benchyard admin status` lists active leases, long leases, and holds, which is what the README's update procedure asks the owner to check before `docker compose pull` (the spec's "UI shows running leases before an update" cannot intercept a compose pull).
+- `benchyard admin status` lists active leases, long leases, and holds, which is what the install guide's update procedure asks the owner to check before `docker compose pull` (the spec's "UI shows running leases before an update" cannot intercept a compose pull).
 - Every route is registered with its operation id and scope from U2; the scope check runs in M1 too, so the registry is complete when U22 turns enforcement on.
 - The admin socket from KTD23 lives here; `benchyard admin` commands go through it as the owner principal.
 - Security headers and the per-principal concurrent lease limit (default 4, configurable; a multi-item lease counts once and owner holds do not count) are wired here; the limit is enforced in U9.
@@ -1156,14 +1157,14 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 **Dependencies:** U14, U19
 
 **Files:**
-- Create: `docker/Dockerfile`, `docker-compose.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`
+- Create: `docker/Dockerfile`, `docker-compose.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`, `docs/guides/install.md` (the documentation contract's rule C2 requires it with the container files)
 - Modify: `packages/cli/package.json` (bin, npm name `@kolektiv/benchyard`, publishing disabled until the user approves)
 - Test: `test/smoke/container.test.ts` (starts the built image and checks `/healthz` and `/api/version`)
 
 **Approach:**
 - Multi-stage build on native runners per architecture, merged into one manifest (KTD21). The image includes the `udev` package, because `serialport` lists ports through `udevadm`.
 - Compose: `network_mode: host`, `restart: unless-stopped`, HTTP healthcheck, `/data` volume, `/dev` and `/run/udev` read-only binds, and `device_cgroup_rules` `c 188:* rmw` (ttyUSB), `c 166:* rmw` (ttyACM), and `c 189:* rmw` (USB devices; needed once uhubctl lands, harmless before). The exact set is confirmed on the RPi (Q3).
-- The README warns about host services that grab new serial devices (ModemManager probing ttyACM, brltty taking CH34x adapters) and how to disable them.
+- The install guide warns about host services that grab new serial devices (ModemManager probing ttyACM, brltty taking CH34x adapters) and how to disable them.
 - Before 1.0, releases are prereleases only (`0.x.y-…` image tags on GHCR, no `X`, `X.Y`, or `latest`), and the M1 image refuses to start without `BENCHYARD_INSECURE_OPEN=1` (U4). From the first stable release, tags `X.Y.Z`, `X.Y`, `X`, and `latest`. CLI binaries for linux and darwin (arm64 and x64) and windows x64 are attached to the GitHub Release.
 - The npm package is built in CI but never published without the user's explicit consent; npm is public while the repo is private (Goal Capsule stop condition).
 
@@ -1178,21 +1179,21 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 ### U21. M1 docs and hardware checklist
 
-**Goal:** The README install path, `docs/hardware-checklist.md` with the M1 checks, `docs/host-setup.md` with the author's optional host setup, and the M1 exit run on the four chips.
+**Goal:** The install path (`docs/guides/install.md`, linked from `README.md`), `docs/guides/hardware-checklist.md` with the M1 checks, `docs/guides/host-setup.md` with the author's optional host setup, and the M1 exit run on the four chips.
 
 **Requirements:** R28, Success Criteria (M1)
 
 **Dependencies:** U16, U20
 
 **Files:**
-- Create: `docs/hardware-checklist.md`, `docs/host-setup.md`
-- Modify: `README.md`
+- Create: `docs/guides/hardware-checklist.md`, `docs/guides/host-setup.md`
+- Modify: `README.md` (entry point that links to the install guide), `docs/guides/install.md`
 
 **Approach:**
 - The checklist covers: board detection on all seven UH720 sockets, chip and MAC per chip, `farm run --capture` on esp32, esp32s3, esp32c3, esp32c6, tunnel esptool from a laptop, native-USB re-enumeration during a lease, esptool through the tunnel on a native-USB board, RTS-emulated power cycle, restart during an attached session, a container restart that does not reset the application on a leased board (checked by the board's own uptime, not only by the lease surviving), cleanup to idle firmware, `ping` and `identify` on a board with only native USB, the GPIO8 identify mode on both a C3 DevKitM-1 (WS2812) and a C3 SuperMini (plain LED), and `systemctl restart systemd-timesyncd` on the host with the container still seeing the `synchronized` file. The checklist records which interface (UART or native USB) each chip's capture used, since a native-USB capture can miss early ROM output.
-- The README install path tells the owner to set the RPi host name to `benchyard` (one `hostnamectl` command), so the default Avahi on Raspberry Pi OS publishes `benchyard.local` without editing files.
+- The install guide tells the owner to set the RPi host name to `benchyard` (one `hostnamectl` command), so the default Avahi on Raspberry Pi OS publishes `benchyard.local` without editing files.
 - Host setup documents the systemd watchdog, the optional read-only root, and a recommendation to put `/data` on a USB SSD rather than the SD card (seven boards at full speed write about 650 KB/s of logs), all marked as optional. It also shows how to bind-mount the host's `/run/systemd/timesync/` directory (KTD3).
-- The README documents that log timestamps reflect when a chunk arrives from the USB bridge (millisecond-level), not individual bytes, which matters for simulator comparisons, and the update procedure (`benchyard admin status`, then `docker compose pull && docker compose up -d`).
+- `docs/features/serial-logs-user.md` states that log timestamps reflect when a chunk arrives from the USB bridge (millisecond-level), not individual bytes, which matters for simulator comparisons, and the install guide documents the update procedure (`benchyard admin status`, then `docker compose pull && docker compose up -d`).
 
 **Test scenarios:**
 - Test expectation: none -- documentation; the checklist run is the verification.
@@ -1454,14 +1455,14 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Files:**
 - Create: `packages/server/src/api/backup.ts`, `packages/server/src/backup/{export,import}.ts`, `packages/web/src/routes/backup.tsx`
-- Modify: `packages/web/src/routes/setup.tsx`, `packages/web/src/routes/settings.tsx`, `docs/hardware-checklist.md`
+- Modify: `packages/web/src/routes/setup.tsx`, `packages/web/src/routes/settings.tsx`, `docs/guides/hardware-checklist.md`
 - Test: `packages/server/test/backup/roundtrip.test.ts`
 
 **Approach:**
 - The export schema is defined in `packages/shared` with its own version.
 - First-run import replaces account creation: the setup screen offers "restore from backup" next to creating the account. A later import lives in the Backup section of Settings and merges settings, never replacing the existing account or touching active leases.
 - The import flow is: select a file, preview what will change, then confirm or cancel, with inline errors for a newer schema version or a malformed file.
-- This unit closes M2: it extends `docs/hardware-checklist.md` with the M2 checks (UI actions, holds, long lease overnight, backup round trip) and records the run.
+- This unit closes M2: it extends `docs/guides/hardware-checklist.md` with the M2 checks (UI actions, holds, long lease overnight, backup round trip) and records the run.
 
 **Test scenarios:**
 - Happy path: export then import into an empty install restores tags, settings, power results, board odometers, and tokens, and the imported tokens authenticate.
@@ -1532,14 +1533,14 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 ### U34. Agent instructions and parity tests
 
-**Goal:** `docs/agent-instructions.md` (also packaged as a skill) and contract tests proving that the CLI and MCP cover every agent-scoped operation and every error code.
+**Goal:** `docs/guides/agent-instructions.md` (also packaged as a skill) and contract tests proving that the CLI and MCP cover every agent-scoped operation and every error code.
 
 **Requirements:** R25, R22, R23, R24
 
 **Dependencies:** U33
 
 **Files:**
-- Create: `docs/agent-instructions.md`, `skills/benchyard/SKILL.md`, `test/e2e/parity.test.ts`
+- Create: `docs/guides/agent-instructions.md`, `skills/benchyard/SKILL.md`, `test/e2e/parity.test.ts`
 
 **Approach:**
 - The instructions cover: checking boards, always releasing, preferring `farm run` and `farm exec`, not retrying after `revoked_by_user` or `tainted`, the eFuse rule, preferring UART interfaces for captures, checking `recoverable` before flashing firmware that changes USB configuration, resuming with `list_my_leases`, and sizing `idleTimeout` or calling `renew` around long builds.
@@ -1562,7 +1563,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Files:**
 - Create: `test/perf/seven-boards.md` (procedure), `test/perf/check-log-integrity.ts`
-- Modify: `docs/hardware-checklist.md`, `README.md`
+- Modify: `docs/guides/hardware-checklist.md`, `README.md`
 
 **Approach:**
 - Each of seven boards runs firmware that prints a counter pattern at 921600; the integrity script checks the logs for gaps and corruption over 30 minutes.
@@ -1622,6 +1623,7 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 
 | Gate | Command | Applies to |
 |---|---|---|
+| Documentation contract | `node scripts/check-docs.ts` (CI: `.github/workflows/docs-contract.yml`); the ownership map in `docs/features/README.md` says which feature document each path needs | every unit |
 | Lint and format | `pnpm lint` | every unit |
 | Types | `pnpm typecheck` | every unit |
 | Unit and integration tests | `pnpm test` | every unit with code |
@@ -1629,14 +1631,14 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 | Idle firmware builds | firmware job in `ci.yml` (ESP-IDF container, four chips, cached by `firmware/` hash) | U14 and any firmware change |
 | Container smoke test | `pnpm test:smoke` (builds the image and checks `/healthz` and `/api/version`) | U20 and changes to `docker/` |
 | OpenAPI drift | the generated OpenAPI file in the repo must match the server's | U4 onward, any route change |
-| Hardware checklist | manual run of `docs/hardware-checklist.md` on the RPi with the UH720 | end of each milestone (U21, U31, U35) |
+| Hardware checklist | manual run of `docs/guides/hardware-checklist.md` on the RPi with the UH720 | end of each milestone (U21, U31, U35) |
 
 ## Definition of Done
 
-- **Global:** lint, typecheck, and unit gates pass in CI, plus the e2e gate from U36 on; the OpenAPI file is current; no dead code from abandoned approaches remains in the diff; every new error code and event is in `packages/shared`; repo text is English.
+- **Global:** the documentation contract passes and the unit's feature documents say what is now true (`docs/guides/documentation.md`); lint, typecheck, and unit gates pass in CI, plus the e2e gate from U36 on; the OpenAPI file is current; no dead code from abandoned approaches remains in the diff; every new error code and event is in `packages/shared`; repo text is English.
 - **Per unit:** its test scenarios exist and pass, its Verification outcome is observed, and it cites the R and KTD IDs it implements in its PR description.
 - **M1 done:** U1 to U21 and U36 merged, the M1 success criterion met on all four chips, M1 checklist recorded.
-- **M2 done:** U22 to U31 merged (U29 excluded, post-1.0), a fresh install by README works without editing files, M2 checklist recorded.
+- **M2 done:** U22 to U31 merged (U29 excluded, post-1.0), a fresh install by the install guide works without editing files, M2 checklist recorded.
 - **M3 / 1.0 done:** U32 to U35 merged, the MCP-only agent scenario passes in CI, the performance test passes, 1.0 tagged.
 
 ---

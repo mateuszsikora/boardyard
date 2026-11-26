@@ -1,0 +1,14 @@
+{
+  "name": "benchyard",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "docs:check": "node scripts/check-docs.ts",
+    "docs:index": "node scripts/decisions-index.ts",
+    "test:docs": "node --test \"scripts/test/**/*.test.ts\""
+  }
+}

@@ -45,19 +45,22 @@ export const RULES: Rule[] = [
     id: "F1",
     src: /^packages\/server\/src\/(devices\/(?!sim\/)|drivers\/|boards\/)/,
     doc: /^docs\/features\/boards-(user|technical)\.md$/,
-    message: "Board detection, identity or drivers changed: update docs/features/boards-technical.md (and boards-user.md if users see it)",
+    message:
+      "Board detection, identity or drivers changed: update docs/features/boards-technical.md (and boards-user.md if users see it)",
   },
   {
     id: "F2",
     src: /^packages\/server\/src\/leases\//,
     doc: /^docs\/features\/leases-(user|technical)\.md$/,
-    message: "Leases, tickets or the queue changed: update docs/features/leases-technical.md (and leases-user.md if users see it)",
+    message:
+      "Leases, tickets or the queue changed: update docs/features/leases-technical.md (and leases-user.md if users see it)",
   },
   {
     id: "F3",
     src: /^packages\/server\/src\/serial\//,
     doc: /^docs\/features\/serial-logs-(user|technical)\.md$/,
-    message: "Serial ports or session logs changed: update docs/features/serial-logs-technical.md (and serial-logs-user.md if users see it)",
+    message:
+      "Serial ports or session logs changed: update docs/features/serial-logs-technical.md (and serial-logs-user.md if users see it)",
   },
   {
     id: "F4",
@@ -69,7 +72,8 @@ export const RULES: Rule[] = [
     id: "F5",
     src: /^(packages\/server\/src\/cleanup\/|firmware\/idle\/)/,
     doc: /^docs\/features\/cleanup-(user|technical)\.md$/,
-    message: "Cleanup, healthcheck or idle firmware changed: update docs/features/cleanup-technical.md (and cleanup-user.md if users see it)",
+    message:
+      "Cleanup, healthcheck or idle firmware changed: update docs/features/cleanup-technical.md (and cleanup-user.md if users see it)",
   },
   {
     id: "F6",
@@ -81,13 +85,15 @@ export const RULES: Rule[] = [
     id: "F7",
     src: /^packages\/server\/src\/auth\//,
     doc: /^docs\/features\/auth-(user|technical)\.md$/,
-    message: "Authentication or scopes changed: update docs/features/auth-technical.md (and auth-user.md if users see it)",
+    message:
+      "Authentication or scopes changed: update docs/features/auth-technical.md (and auth-user.md if users see it)",
   },
   {
     id: "F8",
     src: /^(packages\/server\/src\/(api|events)\/|packages\/shared\/src\/)/,
     doc: /^docs\/features\/api-(user|technical)\.md$/,
-    message: "API, events or shared contracts changed (routes, schemas, error codes): update docs/features/api-technical.md (and api-user.md if users see it)",
+    message:
+      "API, events or shared contracts changed (routes, schemas, error codes): update docs/features/api-technical.md (and api-user.md if users see it)",
   },
   {
     id: "F9",
@@ -99,13 +105,15 @@ export const RULES: Rule[] = [
     id: "F10",
     src: /^packages\/cli\/src\/(?!mcp\/)/,
     doc: /^docs\/features\/farm-cli-(user|technical)\.md$/,
-    message: "farm CLI changed (commands, flags, output, exit codes): update docs/features/farm-cli-user.md (and farm-cli-technical.md)",
+    message:
+      "farm CLI changed (commands, flags, output, exit codes): update docs/features/farm-cli-user.md (and farm-cli-technical.md)",
   },
   {
     id: "F11",
     src: /^packages\/cli\/src\/mcp\//,
     doc: /^docs\/features\/mcp-(user|technical)\.md$/,
-    message: "MCP server changed (tools, schemas, lifetime rules): update docs/features/mcp-user.md (and mcp-technical.md)",
+    message:
+      "MCP server changed (tools, schemas, lifetime rules): update docs/features/mcp-user.md (and mcp-technical.md)",
   },
   {
     id: "F12",
@@ -117,13 +125,15 @@ export const RULES: Rule[] = [
     id: "F13",
     src: /^packages\/server\/src\/devices\/sim\//,
     doc: /^docs\/features\/sim-boards-(user|technical)\.md$/,
-    message: "Simulated boards (esp32sim transport) changed: update docs/features/sim-boards-technical.md (and sim-boards-user.md)",
+    message:
+      "Simulated boards (esp32sim transport) changed: update docs/features/sim-boards-technical.md (and sim-boards-user.md)",
   },
   {
     id: "F14",
     src: /^packages\/server\/(src\/[^/]+$|src\/db\/|drizzle\/)/,
     doc: /^docs\/features\/server-(user|technical)\.md$/,
-    message: "Server runtime, configuration or database schema changed: update docs/features/server-technical.md (and server-user.md for configuration users set)",
+    message:
+      "Server runtime, configuration or database schema changed: update docs/features/server-technical.md (and server-user.md for configuration users set)",
   },
   {
     id: "F15",
@@ -135,7 +145,8 @@ export const RULES: Rule[] = [
     id: "F0",
     src: /^(packages\/[^/]+\/src\/|firmware\/)/,
     doc: /^docs\/features\/[^/]+\.md$/,
-    message: "Code that no rule owns changed: add new feature documents under docs/features/ and add the path to the ownership map (RULES in scripts/check-docs.ts and docs/features/README.md)",
+    message:
+      "Code that no rule owns changed: add new feature documents under docs/features/ and add the path to the ownership map (RULES in scripts/check-docs.ts and docs/features/README.md)",
     catchAll: true,
   },
   {
@@ -154,7 +165,8 @@ export const RULES: Rule[] = [
     id: "C3",
     src: /^(package\.json|pnpm-workspace\.yaml|tsconfig[^/]*\.json|vitest\.config\.ts|\.nvmrc|\.npmrc|\.editorconfig|biome\.jsonc?|eslint\.config\.[cm]?[jt]s|\.prettierrc[^/]*|packages\/[^/]+\/(package\.json|tsconfig[^/]*\.json|vitest\.config\.ts))$/,
     doc: /^docs\/guides\/development\.md$/,
-    message: "Workspace manifest, toolchain or lint and format configuration changed: update docs/guides/development.md",
+    message:
+      "Workspace manifest, toolchain or lint and format configuration changed: update docs/guides/development.md",
   },
   {
     id: "C4",
@@ -166,13 +178,15 @@ export const RULES: Rule[] = [
     id: "C5",
     src: /^scripts\/(check-docs\.ts|decisions-index\.ts|lib\/)/,
     doc: /^(docs\/guides\/documentation\.md|AGENTS\.md)$/,
-    message: "The documentation check or the decisions index generator changed: update docs/guides/documentation.md and/or AGENTS.md",
+    message:
+      "The documentation check or the decisions index generator changed: update docs/guides/documentation.md and/or AGENTS.md",
   },
   {
     id: "C6",
     src: /^scripts\/check-commits\.ts$/,
     doc: /^(CONTRIBUTING\.md|docs\/guides\/development\.md)$/,
-    message: "The commit message check changed: update the commit rules in CONTRIBUTING.md and/or docs/guides/development.md",
+    message:
+      "The commit message check changed: update the commit rules in CONTRIBUTING.md and/or docs/guides/development.md",
   },
 ];
 
@@ -209,7 +223,12 @@ export interface Change {
 export class UsageError extends Error {}
 
 function git(root: string, args: string[]): string {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 function gitOk(root: string, args: string[]): boolean {
@@ -236,7 +255,9 @@ export function resolveBase(root: string, base?: string): { ref: string; mergeBa
       throw new UsageError(`no merge base between HEAD and ${ref}`);
     }
   }
-  throw new UsageError(base ? `base ref "${base}" not found` : "no base found: neither origin/main nor main exists (pass --base REF)");
+  throw new UsageError(
+    base ? `base ref "${base}" not found` : "no base found: neither origin/main nor main exists (pass --base REF)",
+  );
 }
 
 /** Everything that changed on this branch, committed or not. */
@@ -359,7 +380,9 @@ export function evaluateRules(sources: string[], change: Change, rules: Rule[] =
 
 /** Tracked and untracked (not ignored) files of the working tree. */
 export function treeFiles(root: string, trackedOnly = false): string[] {
-  const args = trackedOnly ? ["ls-files", "-z", "--cached"] : ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+  const args = trackedOnly
+    ? ["ls-files", "-z", "--cached"]
+    : ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
   return zsplit(git(root, args)).filter((p) => {
     const full = join(root, p);
     return existsSync(full) && statSync(full).isFile();
@@ -470,7 +493,8 @@ export function checkLinks(root: string, files: string[]): string[] {
     for (const link of extractLinks(md)) {
       if (isExternal(link.target)) continue;
       const [rawPath, anchor] = splitTarget(link.target);
-      const target = rawPath === "" ? file : rawPath.startsWith("/") ? rawPath.slice(1) : normalize(join(dirname(file), rawPath));
+      const target =
+        rawPath === "" ? file : rawPath.startsWith("/") ? rawPath.slice(1) : normalize(join(dirname(file), rawPath));
       if (!exists(target)) {
         failures.push(`✗ ${file}:${link.line}: broken link to ${link.target} (no such file) [links]`);
         continue;
@@ -485,7 +509,9 @@ export function checkLinks(root: string, files: string[]): string[] {
         }
         const set = getAnchors(root, target);
         if (set && !set.has(decoded)) {
-          failures.push(`✗ ${file}:${link.line}: broken link to ${link.target} (no heading with that anchor in ${target}) [links]`);
+          failures.push(
+            `✗ ${file}:${link.line}: broken link to ${link.target} (no heading with that anchor in ${target}) [links]`,
+          );
         }
       }
     }
@@ -552,7 +578,8 @@ export function checkPlanCitations(root: string, files: string[]): string[] {
     lines.forEach((line, i) => {
       for (const m of line.matchAll(/\b[Pp]lan (R|U|KTD|AE|Q)(\d+)\b/g)) {
         const id = `${m[1]}${m[2]}`;
-        if (!ids.has(id)) failures.push(`✗ ${file}:${i + 1}: cites plan ${id}, which docs/plan.md does not define [plan-refs]`);
+        if (!ids.has(id))
+          failures.push(`✗ ${file}:${i + 1}: cites plan ${id}, which docs/plan.md does not define [plan-refs]`);
       }
     });
   }
@@ -625,11 +652,15 @@ export function checkOwnershipTable(root: string, rules: Rule[] = RULES): string
       ["doc regex", rule.doc.source, row.doc],
       ["message", rule.message, row.message],
     ] as const) {
-      if (want !== got) failures.push(`✗ ownership map: rule ${rule.id} ${field} differs: RULES has \`${want}\`, docs/features/README.md has \`${got}\` [map]`);
+      if (want !== got)
+        failures.push(
+          `✗ ownership map: rule ${rule.id} ${field} differs: RULES has \`${want}\`, docs/features/README.md has \`${got}\` [map]`,
+        );
     }
   }
   for (const row of rows) {
-    if (!rules.some((r) => r.id === row.id)) failures.push(`✗ ownership map: rule ${row.id} is in docs/features/README.md but not in RULES [map]`);
+    if (!rules.some((r) => r.id === row.id))
+      failures.push(`✗ ownership map: rule ${row.id} is in docs/features/README.md but not in RULES [map]`);
   }
   return failures;
 }
@@ -656,8 +687,14 @@ export function checkInvariants(root: string, files: string[]): string[] {
     // or an indented list item that no invariant above it owns, is a top-level item in disguise.
     // Two or three spaces directly under an invariant nest the item there as detail.
     const indentedItem = /^ {1,3}([-*+]|\d+[.)])\s/.test(line);
-    if (/^ {1,3}- (?:~~)?\*\*\d+\.\*\* /.test(line) || /^ ([-*+]|\d+[.)])\s/.test(line) || (indentedItem && !inInvariant)) {
-      failures.push(`✗ docs/invariants.md:${i + 1}: an invariant must start in column 0, this one is indented [invariants]`);
+    if (
+      /^ {1,3}- (?:~~)?\*\*\d+\.\*\* /.test(line) ||
+      /^ ([-*+]|\d+[.)])\s/.test(line) ||
+      (indentedItem && !inInvariant)
+    ) {
+      failures.push(
+        `✗ docs/invariants.md:${i + 1}: an invariant must start in column 0, this one is indented [invariants]`,
+      );
       return;
     }
     if (!/^([-*+]|\d+[.)])\s/.test(line)) return;
@@ -667,17 +704,24 @@ export function checkInvariants(root: string, files: string[]): string[] {
       return;
     }
     const n = Number(m[1]);
-    if (seen.has(n)) failures.push(`✗ docs/invariants.md:${i + 1}: invariant ${n} is already used on line ${seen.get(n)} [invariants]`);
+    if (seen.has(n))
+      failures.push(
+        `✗ docs/invariants.md:${i + 1}: invariant ${n} is already used on line ${seen.get(n)} [invariants]`,
+      );
     else seen.set(n, i + 1);
     if (line.startsWith("- ~~")) return;
     let tests = 0;
     for (let j = i + 1; j < rawLines.length && /^\s{2,}\S/.test(rawLines[j]); j++) {
       for (const t of rawLines[j].matchAll(/`([^`:]+)::[^`]+`/g)) {
         tests++;
-        if (!exists(t[1])) failures.push(`✗ docs/invariants.md:${j + 1}: test file ${t[1]} does not exist [invariants]`);
+        if (!exists(t[1]))
+          failures.push(`✗ docs/invariants.md:${j + 1}: test file ${t[1]} does not exist [invariants]`);
       }
     }
-    if (tests === 0) failures.push(`✗ docs/invariants.md:${i + 1}: invariant ${n} names no test (\`path::test name\` on an indented line) [invariants]`);
+    if (tests === 0)
+      failures.push(
+        `✗ docs/invariants.md:${i + 1}: invariant ${n} names no test (\`path::test name\` on an indented line) [invariants]`,
+      );
   });
   return failures;
 }
@@ -721,7 +765,7 @@ export function parseArgs(argv: string[]): Options {
 
 const FOOTER = [
   "",
-  "What to update: the \"Documentation contract\" table in AGENTS.md.",
+  'What to update: the "Documentation contract" table in AGENTS.md.',
   "How to write it: docs/guides/documentation.md.",
   "Work in progress only: SKIP_DOCS_CHECK=1 skips this check locally (ignored in CI).",
 ].join("\n");
@@ -752,7 +796,9 @@ export function run(argv: string[], cwd: string = process.cwd()): number {
     return 2;
   }
   const change = changedFiles(root, base.mergeBase);
-  const filtered = filterSources(change.all, (p) => git(root, ["diff", "-U0", "--no-renames", base.mergeBase, "--", p]));
+  const filtered = filterSources(change.all, (p) =>
+    git(root, ["diff", "-U0", "--no-renames", base.mergeBase, "--", p]),
+  );
   if (opts.verbose) {
     console.log(`docs-check: changed files since ${base.ref} (${base.mergeBase.slice(0, 12)}):`);
     for (const p of change.all) {

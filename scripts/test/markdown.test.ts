@@ -36,13 +36,23 @@ describe("maskCode and parseHeadings", () => {
   });
 
   test("a comment opener inside code hides nothing", () => {
-    const md = "Hints start with `<!--`.\n\n[kept](a.md)\n\n```html\n<!-- example\n```\n\n## Later\n\n[also kept](b.md) `-->`\n";
-    assert.deepEqual(extractLinks(md).map((l) => l.target), ["a.md", "b.md"]);
-    assert.deepEqual(parseHeadings(md).map((h) => h.text), ["Later"]);
+    const md =
+      "Hints start with `<!--`.\n\n[kept](a.md)\n\n```html\n<!-- example\n```\n\n## Later\n\n[also kept](b.md) `-->`\n";
+    assert.deepEqual(
+      extractLinks(md).map((l) => l.target),
+      ["a.md", "b.md"],
+    );
+    assert.deepEqual(
+      parseHeadings(md).map((h) => h.text),
+      ["Later"],
+    );
   });
 
   test("HTML comments are masked", () => {
-    assert.deepEqual(extractLinks("<!-- [x](missing.md)\n[y](also.md) -->\n[z](real.md)\n").map((l) => l.target), ["real.md"]);
+    assert.deepEqual(
+      extractLinks("<!-- [x](missing.md)\n[y](also.md) -->\n[z](real.md)\n").map((l) => l.target),
+      ["real.md"],
+    );
   });
 
   test("a horizontal rule after a blank line is not a setext heading", () => {
@@ -55,7 +65,7 @@ describe("maskCode and parseHeadings", () => {
 
 describe("extractLinks", () => {
   test("finds inline links, images and reference definitions outside code", () => {
-    const links = extractLinks("See [a](a.md#x) and ![i](img.png \"t\").\n\n[ref]: ../b.md\n\n`[no](c.md)`\n");
+    const links = extractLinks('See [a](a.md#x) and ![i](img.png "t").\n\n[ref]: ../b.md\n\n`[no](c.md)`\n');
     assert.deepEqual(
       links.map((l) => [l.target, l.line]),
       [

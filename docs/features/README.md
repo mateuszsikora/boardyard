@@ -45,7 +45,7 @@ These paths need no documentation, because they describe behaviour instead of ch
 - test files: any path with a `test/`, `tests/` or `__tests__/` directory, and `*.test.*` or `*.spec.*` files;
 - lock files (`pnpm-lock.yaml`), test data, `LICENSE`, `.gitignore`;
 - `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and the repository's own rules under `.github/` other than workflows and Dependabot: `pull_request_template.md`, `CODEOWNERS`, `ISSUE_TEMPLATE/`;
-- agent tooling: `.claude/`, `skills/`. The skill `skills/benchyard/SKILL.md` planned in plan U34 repeats `docs/guides/agent-instructions.md`, and nothing checks that the two agree;
+- agent tooling: `.agents/`, `.claude/`, `skills/`. The skill `.agents/skills/create-pr/SKILL.md` repeats `CONTRIBUTING.md`, and the skill `skills/benchyard/SKILL.md` planned in plan U34 will repeat `docs/guides/agent-instructions.md`; nothing checks that either pair agrees;
 - files in the repository root that rules C3 and C4 do not name;
 - files under `scripts/` other than the ones rule C5 names. `scripts/` has several owners, so its rules list files by name: a new script matches no rule until someone adds one.
 

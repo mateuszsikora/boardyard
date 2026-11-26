@@ -40,8 +40,8 @@ export interface TempRepo {
 }
 
 /**
- * A repository whose first commit on `main` holds this repository's docs/ and AGENTS.md (so the
- * integrity checks pass), plus `files`. HEAD is then a new branch `feature`.
+ * A repository whose first commit on `main` holds this repository's docs/, AGENTS.md, CONTRIBUTING.md
+ * and the PR template they link to (so the integrity checks pass), plus `files`. HEAD is then a new branch `feature`.
  */
 export function makeRepo(files: Record<string, string> = {}, opts: { branch?: string } = {}): TempRepo {
   const root = mkdtempSync(join(tmpdir(), "docs-check-"));
@@ -54,7 +54,10 @@ export function makeRepo(files: Record<string, string> = {}, opts: { branch?: st
   git("init", "-q", "-b", opts.branch ?? "main");
   git("config", "commit.gpgsign", "false");
   cpSync(join(REPO, "docs"), join(root, "docs"), { recursive: true });
-  cpSync(join(REPO, "AGENTS.md"), join(root, "AGENTS.md"));
+  for (const f of ["AGENTS.md", "CONTRIBUTING.md", ".github/pull_request_template.md"]) {
+    mkdirSync(dirname(join(root, f)), { recursive: true });
+    cpSync(join(REPO, f), join(root, f));
+  }
   for (const [p, c] of Object.entries(files)) write(p, c);
   git("add", "-A");
   git("commit", "-q", "-m", "base");

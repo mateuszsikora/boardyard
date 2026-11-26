@@ -1,0 +1,64 @@
+# Contributing to benchyard
+
+How changes reach `main`: issues, branches, commits, pull requests and merging. Setting up a working copy and the commands that verify a change are in [the development guide](docs/guides/development.md). Which documentation a change must update is in [AGENTS.md](AGENTS.md#documentation-contract) and [the documentation guide](docs/guides/documentation.md).
+
+Agents open pull requests with the skill `.agents/skills/create-pr/SKILL.md` (Codex reads it there; `.claude/skills/create-pr` is a symlink to it for Claude Code), which restates this file. Where the two disagree, this file wins, and a change to a rule here goes into the skill in the same pull request.
+
+## Language
+
+Everything committed and everything sent to GitHub (issues, branch names, commits, pull requests, review comments) is in English.
+
+## Issues
+
+Each implementation unit of [the plan](docs/plan.md) has one issue, titled like its future pull request with the unit ID at the end, for example `feat(server): lease engine (U9)`, and filed under its milestone (`M1: Core without UI`, `M2: Human v1`, `M3: Agent v1 and 1.0`). The issue body copies the unit: goal, files, approach, test scenarios and verification.
+
+## Branches
+
+`<type>/<issue>-<slug>`, or `<type>/<slug>` when no issue fits:
+
+- `<type>` is the Conventional Commits type of the pull request title (see below);
+- `<issue>` is the issue number, without `#`;
+- `<slug>` is two to five lowercase words joined by `-`.
+
+Examples: `feat/4-lease-engine`, `fix/11-tunnel-reconnect`, `docs/documentation-contract`. Tool-generated names (a personal prefix such as `mateuszsikora/…`, a random city name, `claude/…`) are renamed before the branch gets a pull request. A branch that already has an open pull request keeps its name.
+
+## Commits
+
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), because release-please builds the changelog and the version from them (plan KTD21):
+
+```
+<type>(<scope>): <subject>
+
+<body: why, wrapped at 72 columns>
+
+Closes #N
+```
+
+- Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`. `feat` and `fix` appear in the changelog; a breaking change adds `!` after the type or scope and a `BREAKING CHANGE:` footer.
+- Scopes: `server`, `cli`, `web`, `shared`, `firmware`, `e2e`, one per commit, for the package the change is about. Leave the scope out when a change spans packages or touches none (documentation, CI, repository tooling).
+- Subject: imperative, lowercase first word, no full stop, at most 72 characters including the prefix. It says what changes for the project, not which files changed. No unit ID: `(U9)` belongs to the issue title, not the changelog.
+- Body: why the change is needed and what was chosen over what, wrapped at 72 columns. Leave it out only when the subject says everything.
+- Last paragraph: `Closes #N` when the commit completes the issue, `Refs #N` when it is part of it, then the attribution trailer (see Attribution).
+- One logical change per commit; `wip` and `fixup!` commits are squashed or reworded before review.
+
+## Pull requests
+
+- Title: the same Conventional Commits format as a commit subject. For a pull request with one commit, the title is that commit's subject. With several commits it becomes the squash subject, to which GitHub appends ` (#N)`, so it has at most 66 characters.
+- Description: [the template](.github/pull_request_template.md). It opens with what changes for the project and `Closes #N` or `Refs #N`, then Changes (grouped by meaning), Decisions (the choice, the rejected alternative, why), Verification (exact commands and their results, and what was not verified) and Notes (out of scope, follow-ups). Empty sections are deleted. The Documentation section stays: its checkboxes say how the change meets the documentation contract.
+- Draft or ready: a pull request is opened ready when every local check that applies was run and passes, the documentation contract holds, and nothing it relies on is a stub. Otherwise it is a draft, and its Notes start with what is missing. CI runs after the push; if it fails on a pull request opened ready, the pull request goes back to draft.
+- Labels: only the labels that exist. `feat` gets `enhancement`, `fix` gets `bug`, and `docs`, or any pull request that changes only documentation, gets `documentation`. Other types get none. New labels are not created on the way.
+- Milestone: the milestone of the linked issue.
+- A behaviour change without its documentation is a Major review finding (see [AGENTS.md](AGENTS.md#documentation-contract)).
+
+## Merging
+
+Pull requests are merged with **squash** only, so `main` gets one commit per pull request. With the repository's squash settings (title: commit or pull request title; message: commit messages):
+
+- one commit: the squash commit is that commit, subject and body unchanged; the pull request title is not used;
+- several commits: the pull request title becomes the subject (GitHub appends ` (#N)`), and the body lists every commit message.
+
+So every commit message reaches `main` and the changelog. GitHub also offers merge commits and rebase merging on this repository, and its merge button may default to a merge commit: choose "Squash and merge".
+
+## Attribution
+
+A commit written with an AI agent ends with a `Co-Authored-By:` trailer naming the agent and its model, for example `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Pull request descriptions carry no "Generated with" line or other attribution: the description is not part of the history, and the commits already record it.

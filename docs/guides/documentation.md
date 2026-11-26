@@ -127,7 +127,7 @@ The check cannot catch everything:
 - A new file in a by-name part of the map (`scripts/`) matches no rule.
 - The catch-all rule cannot tell whether the new document describes the path that changed.
 - Paths outside every rule are unowned: files in the repository root other than the ones C3 and C4 name, `.github/` files other than workflows and Dependabot, and new files in `scripts/`. The full list is under "Left out on purpose" in [the ownership map](../features/README.md#left-out-on-purpose).
-- `AGENTS.md` and any agent tooling restate the normative files and can go stale silently; only rule C5 and review keep them in step. One known copy: `skills/benchyard/SKILL.md` (plan U34) repeats `docs/guides/agent-instructions.md`.
+- `AGENTS.md` and any agent tooling restate the normative files and can go stale silently; only rule C5 and review keep them in step. Known copies: `.agents/skills/create-pr/SKILL.md` repeats `CONTRIBUTING.md`, and `skills/benchyard/SKILL.md` (plan U34) will repeat `docs/guides/agent-instructions.md`.
 - References are checked in code comments only for languages whose comment syntax the check knows (`//`, `/* */`, `#`); JSON has no comments and is not scanned. The comment scanner is a heuristic: a multi-line template literal or a regex literal containing `//` can be mistaken for a comment.
 - A link to a file that git ignores (a generated artefact) or that sits behind a symlinked directory is reported as broken, because files are looked up in git's listing of the tree.
 - Markdown parsing covers what these documents use. Code blocks indented by four spaces are not masked, and a setext heading whose text spans several lines is not recognised.

@@ -1,0 +1,45 @@
+# Enforces the documentation contract on every pull request and on every push to main.
+# What it checks: docs/guides/documentation.md#the-check
+name: Documentation contract
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  docs-contract:
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    steps:
+      # Full history: the check compares the branch with its merge base.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      # Pull request: everything the branch changed. Push to main: everything the push added,
+      # which catches two pull requests that pass alone but break main together. A push whose
+      # previous commit is unknown (the branch was just created, or main was force-pushed)
+      # falls back to the last commit.
+      - name: Documentation contract
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::notice::base $BASE is not in the history (new branch or force push); comparing with HEAD~1"
+            BASE=HEAD~1
+          fi
+          node scripts/check-docs.ts --base "$BASE"
+
+      # Runs even when the check failed, so a change that breaks the check shows its test results.
+      - name: Documentation tooling tests
+        if: ${{ !cancelled() }}
+        run: node --test "scripts/test/**/*.test.ts"

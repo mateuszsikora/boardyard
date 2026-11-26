@@ -74,14 +74,15 @@ Run the checks for what the branch touches. Read the output, not only the exit c
 | `docs/decisions/` | `node scripts/decisions-index.ts --check`; regenerate with `node scripts/decisions-index.ts` | exit 0. The documentation check runs it too. |
 | `.github/workflows/` | `actionlint .github/workflows/<file>` if `command -v actionlint` finds it | Workflows only really run on GitHub, after the push (step 9). |
 | `package.json` scripts | each changed script through `pnpm <script>` | the script's own output |
-| `packages/`, `firmware/`, or anything else with a build, lint, typecheck or test command | the commands in the Commands table of `docs/guides/development.md`, for the packages touched | Those commands arrive with plan U1. The table in the guide is the source; do not guess commands that are not in it. While it has none for a path, there is nothing to run, and say so in Verification. |
+| anything with code or configuration (`packages/`, `scripts/`, root configuration) | `pnpm lint`, `pnpm typecheck`, `pnpm test` (after `pnpm install --frozen-lockfile --offline` if `node_modules` is missing or stale) | each exits 0. `pnpm lint` lists every finding, and `pnpm lint:fix` applies the formatting. The Commands table of `docs/guides/development.md` is the source; do not guess commands that are not in it. |
+| every branch, after committing (step 6) | `node scripts/check-commits.ts --title "$(cat <scratch>/title.txt)"` once the title is written (step 8) | `commits-check: N commits since origin/main and the title follow the commit rules`. On failure each line is `✗ <sha> "<subject>": <problem>` or `✗ title "<title>": <problem>`. CI runs the same check (`.github/workflows/commits.yml`). |
 
 Traps:
 
 - `SKIP_DOCS_CHECK=1` in the environment makes the documentation check print `docs-check: skipped (SKIP_DOCS_CHECK=1)` and exit 0 without checking anything. Hence `env -u`.
 - The documentation check compares with `origin/main`. With a stale `origin/main` it checks the wrong set of files, hence the fetch in step 1.
 - It counts uncommitted and untracked files that git does not ignore, so it can pass or fail because of changes that will not be committed. Step 6 covers this.
-- `.context/` is ignored only by this clone's `.git/info/exclude` while the repository has no `.gitignore` (plan U1 adds one). In a fresh clone it is not ignored.
+- `.context/`, `node_modules/` and build output are ignored by `.gitignore`, so the documentation check does not count them. Other untracked scratch files are counted.
 - Exit 2 from the documentation check is a usage error or a missing base (`docs-check: base ref "…" not found`), not a documentation failure.
 - Quote the test glob. Unquoted, zsh expands `**` itself or fails with `no matches found`.
 
@@ -138,7 +139,7 @@ The name is `<type>/<issue>-<slug>`, or `<type>/<slug>` with no issue: `<type>` 
   git worktree add --detach <scratch>/verify HEAD
   ```
 
-  Run the checks with `<scratch>/verify` as the working directory (the scripts find the repository from it, so this takes a `cd`). Once the repository has a `pnpm-lock.yaml` (plan U1), run `pnpm install --frozen-lockfile --offline` there first: a new worktree has no `node_modules`, and the shared pnpm store makes this quick. If `--offline` fails because the branch adds a package the store does not have yet, run `pnpm install --frozen-lockfile` (it needs the network and asks first); that is not a failed check. Report those results. Remove the worktree with `git worktree remove --force <scratch>/verify` whatever happened, also after a failure, then `git worktree prune`: the `.git` is shared, so a leftover worktree shows up in every workspace.
+  Run the checks with `<scratch>/verify` as the working directory (the scripts find the repository from it, so this takes a `cd`). Run `pnpm install --frozen-lockfile --offline` there first: a new worktree has no `node_modules`, and the shared pnpm store makes this quick. If `--offline` fails because the branch adds a package the store does not have yet, run `pnpm install --frozen-lockfile` (it needs the network and asks first); that is not a failed check. Report those results. Remove the worktree with `git worktree remove --force <scratch>/verify` whatever happened, also after a failure, then `git worktree prune`: the `.git` is shared, so a leftover worktree shows up in every workspace.
 
 ## 7. Push
 
@@ -170,7 +171,7 @@ Style: specific and checkable (SHAs, versions, counts, paths); plain words, with
 
 Before submitting, check that:
 
-- [ ] the title follows the format and its length limit, and with one commit it equals that commit's subject;
+- [ ] the title follows the format and its length limit, and with one commit it equals that commit's subject (`node scripts/check-commits.ts --title "$(cat <scratch>/title.txt)"` passes);
 - [ ] every commit on the branch follows step 6;
 - [ ] the description is understandable without this conversation;
 - [ ] every verification claim was run in this session, on the committed state;

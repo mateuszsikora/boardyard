@@ -152,7 +152,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "C3",
-    src: /^(package\.json|pnpm-workspace\.yaml|tsconfig[^/]*\.json|vitest\.workspace\.ts|\.nvmrc|\.npmrc|\.editorconfig|biome\.jsonc?|eslint\.config\.[cm]?[jt]s|\.prettierrc[^/]*|packages\/[^/]+\/(package\.json|tsconfig[^/]*\.json))$/,
+    src: /^(package\.json|pnpm-workspace\.yaml|tsconfig[^/]*\.json|vitest\.config\.ts|\.nvmrc|\.npmrc|\.editorconfig|biome\.jsonc?|eslint\.config\.[cm]?[jt]s|\.prettierrc[^/]*|packages\/[^/]+\/(package\.json|tsconfig[^/]*\.json|vitest\.config\.ts))$/,
     doc: /^docs\/guides\/development\.md$/,
     message: "Workspace manifest, toolchain or lint and format configuration changed: update docs/guides/development.md",
   },
@@ -167,6 +167,12 @@ export const RULES: Rule[] = [
     src: /^scripts\/(check-docs\.ts|decisions-index\.ts|lib\/)/,
     doc: /^(docs\/guides\/documentation\.md|AGENTS\.md)$/,
     message: "The documentation check or the decisions index generator changed: update docs/guides/documentation.md and/or AGENTS.md",
+  },
+  {
+    id: "C6",
+    src: /^scripts\/check-commits\.ts$/,
+    doc: /^(CONTRIBUTING\.md|docs\/guides\/development\.md)$/,
+    message: "The commit message check changed: update the commit rules in CONTRIBUTING.md and/or docs/guides/development.md",
   },
 ];
 

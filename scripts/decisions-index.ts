@@ -23,6 +23,7 @@ import { headingAnchors, maskCode } from "./lib/markdown.ts";
 /** File stem → section title in the index, in index order. */
 export const DOMAINS: Record<string, string> = {
   docs: "Documentation contract",
+  tooling: "Toolchain",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";

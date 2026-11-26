@@ -103,7 +103,7 @@ To add a rule: add it to `RULES`, add the same row to the table, add a row to th
 - Output: every failure, then a footer that points to `AGENTS.md` and this guide, exit 1. On success: `docs-check: <N> changed files since <ref> (<sha>), each with the documentation it needs`, exit 0. `-v` lists the changed files and marks the ones the filters removed.
 - `SKIP_DOCS_CHECK=1` skips the check locally, for work in progress. When `CI` is set it is ignored, and the check says so.
 
-The check runs in CI on every pull request and on every push to `main`, in the `Documentation contract` step of `.github/workflows/docs-contract.yml`. On `main` it compares with the commit before the push, so two pull requests that pass alone but break the integrity checks together are caught on `main`. It is not a pre-commit hook: it looks at the whole branch, and a hook would block a code-only commit whose documentation comes in the next commit. Run it yourself before you finish a change. Its own tests are described in [the testing guide](testing.md#documentation-tooling).
+The check runs in CI on every pull request and on every push to `main`, in the `Documentation contract` step of `.github/workflows/docs-contract.yml`. On `main` it compares with the commit before the push, so two pull requests that pass alone but break the integrity checks together are caught on `main`. It is not a pre-commit hook: it looks at the whole branch, and a hook would block a code-only commit whose documentation comes in the next commit. Run it yourself before you finish a change. Its own tests are described in [the testing guide](testing.md#repository-tooling).
 
 ## Review
 

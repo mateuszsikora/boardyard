@@ -1,14 +1,27 @@
 {
   "name": "boardyard",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "license": "MIT",
+  "packageManager": "pnpm@12.23.0",
   "engines": {
-    "node": ">=24"
+    "node": "^24"
   },
   "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present run typecheck",
+    "test": "vitest run",
+    "commits:check": "node scripts/check-commits.ts",
     "docs:check": "node scripts/check-docs.ts",
     "docs:index": "node scripts/decisions-index.ts",
     "test:docs": "node --test \"scripts/test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }

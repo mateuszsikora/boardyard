@@ -25,6 +25,7 @@ export const DOMAINS: Record<string, string> = {
   docs: "Documentation contract",
   tooling: "Toolchain",
   api: "API and shared contract",
+  server: "Server and database",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";

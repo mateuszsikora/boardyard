@@ -1,0 +1,5 @@
+packages:
+  - "packages/*"
+
+# Fail the install on a Node.js outside engines.node (^24 in package.json), instead of warning.
+engineStrict: true

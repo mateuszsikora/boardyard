@@ -1,24 +1,88 @@
 # Development guide
 
-For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the commands that exist today, CI, and releases.
+For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the workspace layout, the commands, CI, and releases.
 
-The repository is at the start of [the plan](../plan.md): it holds the specification, the plan, and the documentation tooling. The pnpm workspace, the packages, and their build, lint and test commands arrive with plan U1, which extends this guide.
+The repository holds the specification, the plan, the documentation tooling, and the pnpm workspace of plan U1: four package stubs with no source code yet. Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
 
 ## Setup
 
-- Node.js 24 or newer (`engines.node` in `package.json`). The documentation scripts run as TypeScript directly on Node 24, which strips types natively, so nothing needs installing for them.
+- Node.js 24 (`engines.node` is `^24` in `package.json`; `.nvmrc` says `24` for nvm, fnm and `actions/setup-node`). `engineStrict: true` in `pnpm-workspace.yaml` makes `pnpm install` fail on another major (`ERR_PNPM_UNSUPPORTED_ENGINE`), and on a dependency whose own `engines` exclude Node 24.
+- pnpm 12.23.0, pinned by `packageManager` in `package.json`. pnpm 10 or later switches to the pinned version by itself; Corepack (`corepack enable`, shipped with Node 24) works too.
 - git, on `PATH`.
-- pnpm is optional today: `pnpm <script>` runs the scripts below, and `node` runs the same files directly.
+
+Then, from the repository root:
+
+```bash
+pnpm install
+```
+
+The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run without an install: they use only `node:` built-ins, and Node 24 strips their types.
+
+## Workspace
+
+| Path | What it is |
+|---|---|
+| `package.json` | The workspace root: scripts, the development tools (`@biomejs/biome`, `typescript`, `vitest`, `@types/node`), `engines` and `packageManager`. |
+| `pnpm-workspace.yaml` | Lists the packages (`packages/*`) and sets `engineStrict: true`. |
+| `packages/shared` | `@boardyard/shared`: the contract shared by server, CLI and UI (plan KTD1). Stub. |
+| `packages/server` | `@boardyard/server`: the server. Stub. |
+| `packages/web` | `@boardyard/web`: the web UI. Stub. |
+| `packages/cli` | `@kolektiv/boardyard`: the `farm` CLI and MCP server, the name it will be published under. Stub. |
+| `tsconfig.base.json` | Compiler settings every project extends. |
+| `tsconfig.json` | The root project: type-checks `scripts/` and `vitest.config.ts`. |
+| `vitest.config.ts` | Vitest projects: one per directory in `packages/`. |
+| `biome.json` | Lint and format configuration. |
+| `.editorconfig` | UTF-8, LF, two spaces, final newline, no trailing whitespace. |
+
+Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). The package stubs are `private` and have no scripts or dependencies yet.
+
+### TypeScript
+
+`tsconfig.base.json` targets ES2024 with `module` and `moduleResolution` set to `nodenext`, `noEmit`, `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride` and `noFallthroughCasesInSwitch`. It also limits code to what Node's type stripping runs: `erasableSyntaxOnly` (no `enum`, no `namespace`, no parameter properties), `verbatimModuleSyntax` (type-only imports say `import type`), and `allowImportingTsExtensions` (imports name the `.ts` file). Each package's `tsconfig.json` extends it and includes `src` and `test`; the web package switches to DOM types, `moduleResolution: "bundler"` and `jsx: "react-jsx"`. The root `tsconfig.json` turns `noUncheckedIndexedAccess` off for `scripts/`. Why: [the toolchain decisions](../decisions/tooling.md#strict-compiler-settings-for-packages-plain-strict-for-the-documentation-tooling).
+
+`typescript` is version 7, the native compiler, and is used only to type-check.
+
+A package is type-checked once it has a `typecheck` script. `tsc` fails on a project with no files ("No inputs were found in config file"), so the stubs have none; the unit that adds a package's first source file adds `"typecheck": "tsc -p tsconfig.json"` to its `package.json` ([the decision](../decisions/tooling.md#a-package-is-type-checked-once-it-has-sources)).
+
+### Lint and format
+
+Biome 2.6 lints (the `recommended` preset), sorts imports and formats TypeScript, JavaScript and JSON: double quotes, semicolons, trailing commas, two spaces, lines up to 120 columns. It skips files that `.gitignore` lists, and Markdown and YAML ([the decision](../decisions/tooling.md#biome-lints-and-formats-code-and-json-markdown-and-yaml-are-not-formatted)).
+
+### Tests
+
+`pnpm test` runs Vitest 5 over the projects in `vitest.config.ts`, one per package, with `passWithNoTests`, so it succeeds while the packages have no tests. The documentation tooling has its own tests on `node:test` (`pnpm test:docs`), which Vitest does not run. Both are described in [the testing guide](testing.md).
 
 ## Commands
 
+Run from the repository root.
+
 | Command | What it does |
 |---|---|
+| `pnpm install` | Installs the workspace. CI runs `pnpm install --frozen-lockfile`, which fails when `pnpm-lock.yaml` is out of date. |
+| `pnpm lint` | `biome check .`: lint rules, import order and formatting. Fails on any finding. |
+| `pnpm lint:fix` | `biome check --write .`: applies the formatting, the import order and the safe lint fixes. |
+| `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (none yet). |
+| `pnpm test` | `vitest run`: the tests of every package. |
+| `pnpm commits:check`, or `node scripts/check-commits.ts [--base REF] [--head REF] [--title TITLE]` | Checks the commit messages since `origin/main` (else `main`) against [the commit rules](../../CONTRIBUTING.md#commits), and a pull request title with `--title`. See [below](#the-commit-message-check). |
 | `pnpm docs:check`, or `node scripts/check-docs.ts [--base REF] [-v]` | Runs the documentation check against `origin/main` (else `main`). See [the documentation guide](documentation.md#the-check). |
 | `pnpm docs:index`, or `node scripts/decisions-index.ts` | Regenerates `docs/decisions/README.md`. `--check` only verifies it. |
-| `pnpm test:docs`, or `node --test "scripts/test/**/*.test.ts"` | Runs the tests of the documentation tooling. See [the testing guide](testing.md). |
+| `pnpm test:docs`, or `node --test "scripts/test/**/*.test.ts"` | Runs the tests of the repository tooling in `scripts/`. See [the testing guide](testing.md). |
 
-The scripts use only `node:` built-ins and modern TypeScript that Node can strip: no `enum`, no `namespace`, no parameter properties, and imports name the `.ts` file. No TypeScript compiler is installed yet, so the scripts are not type-checked.
+The scripts in `scripts/` use only `node:` built-ins and modern TypeScript that Node can strip, and `pnpm typecheck` type-checks them.
+
+### The commit message check
+
+`scripts/check-commits.ts` lists the commits in `<base>..<head>` (default `origin/main`, else `main`, up to `HEAD`) and checks each one that is not a merge commit:
+
+- the subject has the form `<type>(<scope>): <subject>` or `<type>: <subject>`, with a type and a scope from `CONTRIBUTING.md`;
+- the subject has one space after the colon, does not start with an uppercase letter (so `fix: 32-bit …` passes), has no full stop at the end, no trailing whitespace and no unit ID such as `(U9)`, and has at most 72 characters including the prefix;
+- `fixup!`, `squash!`, `amend!` and `wip` commits fail;
+- a body is separated from the subject by a blank line;
+- `!` after the type or scope and a `BREAKING CHANGE: ` footer come together. The footer is the trailing paragraphs of the body that start with a token such as `Closes #9`, `Co-Authored-By: ` or `BREAKING CHANGE: `; a `BREAKING CHANGE: ` line earlier in the body does not count.
+
+With `--title`, the title follows the same subject rules. If the branch has one commit, the title must equal that commit's subject; with several, the title has at most 66 characters, because GitHub appends ` (#N)` to the squash subject.
+
+Each problem prints `✗ <sha> "<subject>": <problem>` or `✗ title "<title>": <problem>`, and the check exits 1. On success it prints `commits-check: <N> commits since <base> follow the commit rules` (`1 commit … follows` for one commit, ` and the title` added when `--title` was given, and the number of skipped merge commits) and exits 0. A missing base or head, or an unknown option, exits 2 with `commits-check: <reason>`, for example `commits-check: base ref "nope" not found`.
 
 ## CI
 
@@ -26,11 +90,13 @@ GitHub Actions workflows live in `.github/workflows/`.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `docs-contract.yml` | pull requests, pushes to `main` | `docs-contract` (timeout 5 min, on the self-hosted runner, see below): checks out with full history (`fetch-depth: 0`, so the merge base exists), sets up Node 24, and runs the `Documentation contract` step: `node scripts/check-docs.ts --base origin/<base branch>` on a pull request, `--base <commit before the push>` on `main`, or `HEAD~1` with a notice when that commit is not in the history (the branch was just created, or `main` was force-pushed). Then it runs the documentation tooling tests, also when the check failed. |
+| `ci.yml` | pull requests, pushes to `main` | `checks` (timeout 15 min): checks out, sets up Node from `.nvmrc`, runs `corepack enable` so that `pnpm` is the version `packageManager` pins, runs `pnpm install --frozen-lockfile`, then the steps `Lint` (`pnpm lint`), `Typecheck` (`pnpm typecheck`) and `Test` (`pnpm test`). Typecheck and Test also run when an earlier check failed, but only when the install succeeded. A new push to a pull request cancels the run still going for that pull request. Each push to `main` has a concurrency group of its own (`ci-<run id>`), so its run is never cancelled or replaced by a later push. |
+| `commits.yml` | pull requests: opened, edited, synchronized, reopened | `conventional-commits` (timeout 5 min): checks out with full history, sets up Node from `.nvmrc`, and runs `node scripts/check-commits.ts --base origin/<base branch> --head <pull request head> --title <pull request title>`. Editing the title runs it again. |
+| `docs-contract.yml` | pull requests, pushes to `main` | `docs-contract` (timeout 5 min): checks out with full history (`fetch-depth: 0`, so the merge base exists), sets up Node 24, and runs the `Documentation contract` step: `node scripts/check-docs.ts --base origin/<base branch>` on a pull request, `--base <commit before the push>` on `main`, or `HEAD~1` with a notice when that commit is not in the history (the branch was just created, or `main` was force-pushed). Then it runs the tests of the repository tooling (`scripts/test/`), also when the check failed. |
 
-Jobs run on the repository's self-hosted runner (`runs-on: [self-hosted, Linux, X64]`, today the machine `hp600g1`), because GitHub-hosted runners are not available on this account; see [the decision](../decisions/docs.md#ci-runs-on-the-self-hosted-runner). When that runner is offline, jobs wait in the queue instead of failing. The runner needs git; `actions/setup-node` installs Node 24 into its tool cache.
+Jobs run on the repository's self-hosted runner (`runs-on: [self-hosted, Linux, X64]`, today the machine `hp600g1`), because GitHub-hosted runners are not available on this account; see [the decision](../decisions/docs.md#ci-runs-on-the-self-hosted-runner). When that runner is offline, jobs wait in the queue instead of failing. The runner needs git; `actions/setup-node` installs Node into its tool cache, and Corepack, which ships with Node 24, downloads the pinned pnpm once and keeps it in its cache on the runner ([the decision](../decisions/tooling.md#ci-installs-pnpm-with-corepack)). The pnpm store stays on the runner between runs, so no cache is used: every `actions/setup-node` step sets `package-manager-cache: false`, because by default `actions/setup-node@v5` reads `packageManager` from `package.json` and looks for `pnpm` to cache its store, which fails before `corepack enable` has run (`Unable to locate executable file: pnpm`).
 
-The documentation check is not a required status check yet; see [the decision](../decisions/docs.md#the-documentation-check-is-not-a-required-status-check-yet).
+None of these checks is a required status check yet; see [the decision](../decisions/docs.md#the-documentation-check-is-not-a-required-status-check-yet).
 
 ## Releases
 

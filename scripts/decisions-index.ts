@@ -23,6 +23,7 @@ import { headingAnchors, maskCode } from "./lib/markdown.ts";
 /** File stem → section title in the index, in index order. */
 export const DOMAINS: Record<string, string> = {
   docs: "Documentation contract",
+  tooling: "Toolchain",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";
@@ -56,7 +57,9 @@ export function parseDecisions(domain: string, md: string): { decisions: Decisio
     const line = (masked[i] ?? "").trim();
     const m = STATUS.exec(line);
     if (!m) {
-      errors.push(`${DIR}/${domain}.md:${heading.line}: "${heading.text}" needs "Status: decided|postponed|superseded" as its first line`);
+      errors.push(
+        `${DIR}/${domain}.md:${heading.line}: "${heading.text}" needs "Status: decided|postponed|superseded" as its first line`,
+      );
       continue;
     }
     decisions.push({ domain, title: heading.text, anchor, status: m[1], refs: m[2] ?? "" });
@@ -69,7 +72,9 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
   const errors: string[] = [];
   const dir = join(root, DIR);
   const files = existsSync(dir)
-    ? readdirSync(dir).filter((f) => f.endsWith(".md") && f !== "README.md").map((f) => f.slice(0, -3))
+    ? readdirSync(dir)
+        .filter((f) => f.endsWith(".md") && f !== "README.md")
+        .map((f) => f.slice(0, -3))
     : [];
   for (const stem of files) {
     if (!(stem in domains)) errors.push(`${DIR}/${stem}.md is not listed in DOMAINS in scripts/decisions-index.ts`);
@@ -119,7 +124,11 @@ export function checkIndex(root: string, domains: Record<string, string> = DOMAI
 /** The repository root, so the script works from any subdirectory; the directory itself outside git. */
 function repoRoot(cwd: string): string {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
     return cwd;
   }

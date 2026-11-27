@@ -1,0 +1,18 @@
+# boardyard
+
+A zero-configuration farm of ESP dev boards on a Raspberry Pi. Agents, and the people they work for, lease a board, flash it, and talk to its serial port through an RFC2217 tunnel, as if it were plugged into their own machine.
+
+boardyard is in development and has no release yet. The repository holds the specification, the plan for v1, and the workspace the code is being built in.
+
+## Documentation
+
+- [Specification](docs/spec.md): what boardyard is for and what v1 does.
+- [Plan](docs/plan.md): how v1 is built, unit by unit.
+- [Documentation index](docs/README.md): every other document.
+- [Development guide](docs/guides/development.md): setting up a working copy, the commands, CI.
+- [Contributing](CONTRIBUTING.md): branches, commits, pull requests and merging.
+- [AGENTS.md](AGENTS.md): instructions for coding agents working on this repository.
+
+## License
+
+[MIT](LICENSE).

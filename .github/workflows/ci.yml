@@ -1,0 +1,56 @@
+# Lint, typecheck and tests on every pull request and on every push to main.
+# The commands are described in docs/guides/development.md#commands.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run still going for it. Every push to main gets a group of
+# its own, so its run is neither cancelled nor replaced while it waits.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
+          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          package-manager-cache: false
+
+      # Corepack ships with Node 24 and installs the pnpm version pinned by packageManager in package.json.
+      - name: Enable pnpm
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          corepack enable
+          pnpm --version
+
+      - name: Install
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # Lint, typecheck and test each run even when an earlier one failed, so one push shows every failure.
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm typecheck
+
+      - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm test

@@ -1,0 +1,10 @@
+{
+  // Type-checks the repository tooling in scripts/ and the root configuration files.
+  // Each package type-checks itself with its own tsconfig.json (see docs/guides/development.md).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // The documentation tooling predates the compiler and indexes arrays and regex matches freely.
+    "noUncheckedIndexedAccess": false
+  },
+  "include": ["scripts", "vitest.config.ts"]
+}

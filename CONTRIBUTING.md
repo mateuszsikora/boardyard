@@ -41,6 +41,8 @@ Closes #N
 - Last paragraph: `Closes #N` when the commit completes the issue, `Refs #N` when it is part of it, then the attribution trailer (see Attribution).
 - One logical change per commit; `wip` and `fixup!` commits are squashed or reworded before review.
 
+CI checks every commit subject of a pull request and its title against these rules (`.github/workflows/commits.yml`); run the same check before you push with `pnpm commits:check`, or `node scripts/check-commits.ts --title "<title>"` to include the title. What it checks is in [the development guide](docs/guides/development.md#the-commit-message-check); the body's wrapping and its `Closes` line are left to review.
+
 ## Pull requests
 
 - Title: the same Conventional Commits format as a commit subject. For a pull request with one commit, the title is that commit's subject. With several commits it becomes the squash subject, to which GitHub appends ` (#N)`, so it has at most 66 characters.

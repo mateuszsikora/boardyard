@@ -394,14 +394,20 @@ describe("integrity checks", () => {
   test("a stale decisions index fails", () => {
     const r = repo();
     const path = join(r.root, "docs/decisions/docs.md");
-    r.write("docs/decisions/docs.md", `${readFileSync(path, "utf8")}\n## Something new was decided\n\nStatus: decided\n\nBecause.\n`);
+    r.write(
+      "docs/decisions/docs.md",
+      `${readFileSync(path, "utf8")}\n## Something new was decided\n\nStatus: decided\n\nBecause.\n`,
+    );
     assertFails(r.check(), "decisions-index");
   });
 
   test("an ownership table that differs from RULES fails", () => {
     const r = repo();
     const path = join(r.root, "docs/features/README.md");
-    r.write("docs/features/README.md", readFileSync(path, "utf8").replace("Leases, tickets or the queue changed", "Leases changed"));
+    r.write(
+      "docs/features/README.md",
+      readFileSync(path, "utf8").replace("Leases, tickets or the queue changed", "Leases changed"),
+    );
     const result = r.check();
     assertFails(result, "map");
     assert.match(result.out, /rule F2 message differs/);
@@ -413,7 +419,10 @@ describe("integrity checks", () => {
     const md = readFileSync(path, "utf8");
     const row = md.split("\n").find((l) => l.startsWith("| F2 |"));
     assert.ok(row);
-    r.write("docs/features/README.md", md.replace(row, () => `${row}\n${row}`));
+    r.write(
+      "docs/features/README.md",
+      md.replace(row, () => `${row}\n${row}`),
+    );
     const result = r.check();
     assertFails(result, "map");
     assert.match(result.out, /rule F2 appears more than once/);
@@ -422,7 +431,10 @@ describe("integrity checks", () => {
   test("a table under a subheading of the ownership map is not read as rules", () => {
     const r = repo();
     const path = join(r.root, "docs/features/README.md");
-    r.write("docs/features/README.md", `${readFileSync(path, "utf8")}\n### Examples\n\n| # | a | b | c |\n|---|---|---|---|\n| X9 | \`a\` | \`b\` | c |\n`);
+    r.write(
+      "docs/features/README.md",
+      `${readFileSync(path, "utf8")}\n### Examples\n\n| # | a | b | c |\n|---|---|---|---|\n| X9 | \`a\` | \`b\` | c |\n`,
+    );
     assertPasses(r.check());
   });
 
@@ -430,9 +442,15 @@ describe("integrity checks", () => {
     const r = repo({ "packages/server/test/a.test.ts": "x\n" });
     r.write("docs/invariants.md", "# Invariants\n\n- **1.** One.\n");
     assertFails(r.check(), "invariants");
-    r.write("docs/invariants.md", "# Invariants\n\n- **1.** One.\n  - holds for every lease mode\n  `packages/server/test/a.test.ts::one`\n");
+    r.write(
+      "docs/invariants.md",
+      "# Invariants\n\n- **1.** One.\n  - holds for every lease mode\n  `packages/server/test/a.test.ts::one`\n",
+    );
     assertPasses(r.check());
-    r.write("docs/invariants.md", "# Invariants\n\n- **1.** One.\n  `packages/server/test/a.test.ts::one`\n  - detail after the test\n");
+    r.write(
+      "docs/invariants.md",
+      "# Invariants\n\n- **1.** One.\n  `packages/server/test/a.test.ts::one`\n  - detail after the test\n",
+    );
     assertPasses(r.check());
   });
 
@@ -442,7 +460,10 @@ describe("integrity checks", () => {
     const result = r.check();
     assertFails(result, "invariants");
     assert.match(result.out, /must start in column 0, this one is indented/);
-    r.write("docs/invariants.md", "# Invariants\n\n * **1.** Star, indented.\n  `packages/server/test/a.test.ts::one`\n");
+    r.write(
+      "docs/invariants.md",
+      "# Invariants\n\n * **1.** Star, indented.\n  `packages/server/test/a.test.ts::one`\n",
+    );
     assertFails(r.check(), "invariants");
     r.write("docs/invariants.md", "# Invariants\n\n 1. Ordered, indented.\n");
     assertFails(r.check(), "invariants");
@@ -471,7 +492,10 @@ describe("integrity checks", () => {
     const r = repo();
     r.write("docs/invariants.md", "# Invariants\n\n- **1.** One.\n  `packages/server/test/missing.test.ts::one`\n");
     assertFails(r.check(), "invariants");
-    r.write("docs/invariants.md", "# Invariants\n\n- ~~**1.** One.~~ No longer true.\n  `packages/server/test/missing.test.ts::one`\n");
+    r.write(
+      "docs/invariants.md",
+      "# Invariants\n\n- ~~**1.** One.~~ No longer true.\n  `packages/server/test/missing.test.ts::one`\n",
+    );
     assertPasses(r.check());
   });
 

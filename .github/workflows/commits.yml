@@ -1,0 +1,36 @@
+# Checks every commit subject of a pull request and its title against CONTRIBUTING.md#commits.
+# release-please builds the changelog from these subjects; a squash merge of one commit keeps that
+# commit's subject and ignores the title, so the commits are checked, not only the title.
+name: Conventional Commits
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-commits:
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    steps:
+      # Full history: the check lists the commits between the base branch and the pull request head.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
+          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          package-manager-cache: false
+
+      - name: Commit subjects and title
+        env:
+          BASE: origin/${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/check-commits.ts --base "$BASE" --head "$HEAD_SHA" --title "$TITLE"

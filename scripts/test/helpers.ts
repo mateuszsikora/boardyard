@@ -46,7 +46,8 @@ export interface TempRepo {
 export function makeRepo(files: Record<string, string> = {}, opts: { branch?: string } = {}): TempRepo {
   const root = mkdtempSync(join(tmpdir(), "docs-check-"));
   const env = cleanEnv();
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const write = (path: string, content: string) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);

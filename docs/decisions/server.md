@@ -34,6 +34,16 @@ Plan U3 says the lease carries its persisted line state. Each board of a multi-i
 
 **Rejected:** columns on `lease`, because a two-board lease could not keep two baud rates.
 
+## Boards are never deleted, and history keeps no foreign keys to what it describes
+
+Status: decided
+
+v1 has no way to forget a board: a board that disappears stays a row with its status, so its tags, settings and odometer are there when it comes back (plan KTD4, KTD24). The tables that only describe a board (`board_interface`, `board_settings`, `board_health`) are deleted with it (`ON DELETE CASCADE`), so a future "forget board" removes them in one statement. The tables that record what happened to a board (`lease_item.board_id`, `operation.board_id`, `ticket_item.reserved_board_id`) refer to it without a cascade, so such a delete fails while history names the board, instead of silently erasing that history.
+
+References from history and logs carry no foreign key at all: `lease.ticket_id`, `lease.end_board_id`, `log_segment.board_id`, `event.board_id` / `lease_id` / `ticket_id`, and `idempotency_key.lease_id` / `ticket_id`. Events outlive the rows they mention under their own retention, and `end_board_id` names a board that ended a lease even if the board row changes later. `ticket.lease_id` does refer to `lease` without a cascade. Nothing in v1 trims lease history, so this blocks nothing today; whatever trims it later deletes the tickets of the leases it removes, or sets their `lease_id` to null, first.
+
+**Rejected:** cascading every reference to `board`, because deleting a board would then erase its lease history. **Rejected:** foreign keys on events, because retention would have to follow every referenced table.
+
 ## The migration runner is ours, on drizzle's migration files
 
 Status: decided
@@ -46,7 +56,7 @@ Migrations are the SQL files drizzle-kit generates, read with drizzle's `readMig
 
 Status: decided
 
-The pre-migration backup is better-sqlite3's `backup()`, which reads through the connection and includes transactions committed only to the WAL file; a copy of the main file misses them after an unclean shutdown, which is exactly when the last lease grants matter. Backups are named `boardyard-<UTC time>-schema<N>.db`, time first so they sort, with the schema version (the count of applied migrations) rather than the package version, because the schema version says which server can open the file and the package version is `0.0.0` until releases start. Three are kept: enough to step back over two upgrades, little enough for an SD card. The backup just written is always one of them, whatever its name: the RPi has no RTC (plan KTD3), so a backup taken at startup before NTP syncs can be named older than the ones before it, and pruning by name alone would delete it at once.
+The pre-migration backup is better-sqlite3's `backup()`, which reads through the connection and includes transactions committed only to the WAL file; a copy of the main file misses them after an unclean shutdown, which is exactly when the last lease grants matter. Backups are named `boardyard-<UTC time>-schema<N>.db`, time first so they sort, with the schema version (the count of applied migrations) rather than the package version, because the schema version says which server can open the file and the package version is `0.0.0` until releases start. Three are kept: enough to step back over two upgrades, little enough for an SD card. The `backups/` directory is fsynced after the rename, so the backup exists on disk before the migration it guards commits. The backup just written is always one of them, whatever its name: the RPi has no RTC (plan KTD3), so a backup taken at startup before NTP syncs can be named older than the ones before it, and pruning by name alone would delete it at once.
 
 **Rejected:** `VACUUM INTO`, because it rewrites the file instead of copying pages, which takes longer and is not what the plan asked for. **Rejected:** copying `boardyard.db` together with `-wal` and `-shm`, because the copy is only consistent if nothing writes while it runs.
 

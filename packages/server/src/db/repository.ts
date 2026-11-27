@@ -27,13 +27,17 @@ export class Repository {
   /**
    * Runs `work` in one `BEGIN IMMEDIATE` transaction: committed when it returns, rolled back when it throws.
    * `work` must be synchronous, so one transition is applied at a time and nothing else runs on the event loop
-   * between its reads and its writes (plan KTD2); a returned promise is refused and rolled back.
+   * between its reads and its writes (plan KTD2); a returned promise is refused and rolled back. Only what ran
+   * before the first `await` is rolled back: code after it still holds `tx`, and its writes run outside any
+   * transaction, in autocommit. The type refuses async `work` for that reason.
    */
   transaction<T>(work: (tx: Transaction) => T extends PromiseLike<unknown> ? never : T): T {
     return this.db.transaction(
       (tx) => {
         const result = work(tx);
         if (typeof (result as { then?: unknown } | null)?.then === "function") {
+          // Nobody awaits the promise, so a later rejection would end the process as an unhandled rejection.
+          Promise.resolve(result).catch(() => {});
           throw new TypeError("Repository.transaction: work must be synchronous; it returned a promise.");
         }
         return result;

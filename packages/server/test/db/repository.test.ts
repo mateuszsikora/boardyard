@@ -45,6 +45,23 @@ describe("Repository", () => {
     }
   });
 
+  it("leaves no unhandled rejection behind when refused async work fails later", async () => {
+    const { repo, opened } = await repository();
+    try {
+      expect(() =>
+        // @ts-expect-error work must be synchronous
+        repo.transaction(async () => {
+          await null;
+          throw new Error("late failure");
+        }),
+      ).toThrow("Repository.transaction: work must be synchronous; it returned a promise.");
+      // Vitest fails the run on an unhandled rejection, which would surface by the next macrotask.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      opened.close();
+    }
+  });
+
   it("stores settings as JSON and overwrites them", async () => {
     const { repo, opened } = await repository();
     try {

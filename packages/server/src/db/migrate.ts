@@ -4,7 +4,8 @@
 // reader and recorded in drizzle's table (`__drizzle_migrations`), so drizzle-kit and this runner agree on what
 // is applied. The runner is ours rather than drizzle's `migrate()` so it can back up first, keep foreign keys off
 // while a table is rebuilt (SQLite ignores `PRAGMA foreign_keys` inside a transaction), and check them before
-// committing.
+// committing. With foreign keys off, `ON DELETE CASCADE` does not fire inside a migration either: a data
+// migration that deletes parent rows deletes their children itself, or the foreign key check rolls it back.
 
 import { fileURLToPath } from "node:url";
 import type BetterSqlite3 from "better-sqlite3";

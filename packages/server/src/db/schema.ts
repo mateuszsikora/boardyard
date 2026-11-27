@@ -15,6 +15,7 @@ import {
   InterfaceTypeSchema,
   LeaseEndReasonSchema,
   LeaseModeSchema,
+  OwnerSchema,
   PowerBackendSchema,
   PowerStateSchema,
   PowerVerdictSchema,
@@ -32,7 +33,10 @@ const flag = (name: string) => integer(name, { mode: "boolean" });
 const values = <T extends string>(schema: { options: T[] }) => schema.options as [T, ...T[]];
 
 /** Who owns a lease, a ticket or an idempotency key: an agent token (by name) or the owner. */
-const OWNER_KINDS = ["token", "owner"] as const;
+const OWNER_KINDS = values(OwnerSchema.shape.kind);
+
+/** A ticket asks for a normal or a long lease; a hold is never queued. */
+const TICKET_MODES = values(LeaseModeSchema.exclude(["hold"]));
 
 /** What a lease or ticket item stands for. Only `board` exists in v1; the others are network and virtual resources. */
 export const ITEM_KINDS = ["board", "wifi-ap", "ble", "sim"] as const;
@@ -268,7 +272,7 @@ export const ticket = sqliteTable(
     ownerName: text("owner_name").notNull(),
     state: text("state", { enum: values(TicketStateSchema) }).notNull(),
     queueOrder: integer("queue_order").notNull(),
-    mode: text("mode", { enum: ["normal", "long"] }).notNull(),
+    mode: text("mode", { enum: TICKET_MODES }).notNull(),
     idleTimeout: integer("idle_timeout").notNull(),
     until: time("until"),
     label: text("label"),

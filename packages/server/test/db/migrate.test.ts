@@ -221,12 +221,18 @@ describe("openDatabase", () => {
   it(`keeps the newest ${KEPT_BACKUPS} backups`, async () => {
     const dataDir = tempDir();
     await databaseAtCurrentVersion(dataDir);
-    await backUpOnDays(dataDir, [21, 22, 23, 24]);
+    await backUpOnDays(dataDir, [21]);
+    // What SQLite leaves next to a backup someone opened read-only.
+    const oldest = join(dataDir, BACKUP_DIR, "boardyard-20261121T000000000Z-schema1.db");
+    for (const suffix of ["-wal", "-shm"]) writeFileSync(`${oldest}${suffix}`, "");
+    await backUpOnDays(dataDir, [22, 23, 24], 1);
     expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual([
       "boardyard-20261122T000000000Z-schema2.db",
       "boardyard-20261123T000000000Z-schema3.db",
       "boardyard-20261124T000000000Z-schema4.db",
     ]);
+    expect(existsSync(`${oldest}-wal`)).toBe(false);
+    expect(existsSync(`${oldest}-shm`)).toBe(false);
   });
 
   it("keeps the backup just written when the clock is behind the older backups", async () => {

@@ -438,11 +438,11 @@ SQLite in `/data` (WAL mode), migrations at startup. Everything that must surviv
 | board | ID, family, chip, fingerprint (MAC / USB serial), interfaces, recoverable, last slot, baseline eFuse dump | Tags and settings follow the fingerprint |
 | board_settings | tags, note, eFuse protection, "don't power off", post-lease cleanup, excluded from pool | Edited in the UI |
 | resource | type (wifi-ap / ble), interface, settings | Network resources |
-| lease | ID, owner (token or user), resources, start, end, end reason, log path | History; active and long leases restored after restart; mode (normal / long / hold), until |
+| lease | ID, owner (token or user), resources, start, end, end reason | History; active and long leases restored after restart; mode (normal / long / hold), until |
 | event | type, level, board/lease, content, read | UI notifications and (stage 2) webhook |
 | setting | key, value | Lease parameters, log limits, regulatory domain, version check |
 
-- Serial logs are files in `/data/logs/<lease>/<board>.bin` with an index in the lease table, not in the database.
+- Serial logs are segment files in `/data/logs/<lease>/<board>/`, not in the database; the database only indexes the segments (plan KTD7).
 
 ## Client: CLI and MCP
 

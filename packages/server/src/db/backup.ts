@@ -1,6 +1,6 @@
 // Pre-migration backups of the database (plan U3, R28). Documented in docs/features/server-technical.md.
 
-import { mkdir, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 
@@ -47,8 +47,26 @@ export async function backupDatabase(
     await rm(partial, { force: true });
     throw error;
   }
+  await syncDirectory(options.dir);
   await pruneBackups(options.dir, KEPT_BACKUPS, { protect: basename(path) });
   return path;
+}
+
+/**
+ * Flushes `dir` itself, so the rename that made the backup final survives a power loss before the migration
+ * commits. Platforms that cannot open or fsync a directory (Windows, some file systems) skip it.
+ */
+async function syncDirectory(dir: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(dir, "r");
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EISDIR" && code !== "EPERM" && code !== "EINVAL" && code !== "ENOTSUP") throw error;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /** The file names in `dir`; none when it does not exist. */
@@ -66,7 +84,8 @@ export async function listBackups(dir: string): Promise<string[]> {
 
 /**
  * Deletes all but the newest `keep` backups in `dir`, by name. With `protect`, that backup is kept whatever its
- * name, together with the newest `keep - 1` of the others. Files that are not backups stay.
+ * name, together with the newest `keep - 1` of the others. A deleted backup's `-wal` and `-shm` files, which
+ * SQLite creates when someone opens the backup, are deleted with it. Other files stay.
  */
 export async function pruneBackups(dir: string, keep: number, options: { protect?: string } = {}): Promise<void> {
   const names = await listBackups(dir);
@@ -75,6 +94,6 @@ export async function pruneBackups(dir: string, keep: number, options: { protect
   const room = Math.max(0, protect === undefined ? keep : keep - 1);
   const stale = others.slice(0, Math.max(0, others.length - room));
   for (const name of stale) {
-    await rm(join(dir, name), { force: true });
+    for (const file of [name, `${name}-wal`, `${name}-shm`]) await rm(join(dir, file), { force: true });
   }
 }

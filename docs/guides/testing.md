@@ -2,11 +2,11 @@
 
 For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
-Today there are the unit tests of `packages/shared` and the tests of the repository tooling in `scripts/`. The other test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
+Today there are the unit tests of `packages/shared`, the database tests of `packages/server`, and the tests of the repository tooling in `scripts/`. The other test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
 
 ## Packages
 
-Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one project per directory in `packages/`, as listed in `test.projects` of the root `vitest.config.ts`, and picks up `*.test.*` and `*.spec.*` files in each. Only `packages/shared` has tests so far, listed in [the API technical document](../features/api-technical.md#tests); `passWithNoTests` keeps the packages without tests from failing the run. CI runs it in the `Test` step of `.github/workflows/ci.yml`. A package that needs its own settings (for example a browser environment for the web UI) adds a `vitest.config.ts` in its directory.
+Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one project per directory in `packages/`, as listed in `test.projects` of the root `vitest.config.ts`, and picks up `*.test.*` and `*.spec.*` files in each. `packages/shared` has tests, listed in [the API technical document](../features/api-technical.md#tests), and so does `packages/server`, listed in [the server technical document](../features/server-technical.md#tests); `passWithNoTests` keeps the packages without tests from failing the run. The server's database tests create SQLite files in temporary directories under the OS temp directory and remove them after each test. CI runs it in the `Test` step of `.github/workflows/ci.yml`. A package that needs its own settings (for example a browser environment for the web UI) adds a `vitest.config.ts` in its directory.
 
 ## Repository tooling
 

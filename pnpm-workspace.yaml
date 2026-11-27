@@ -3,3 +3,8 @@ packages:
 
 # Fail the install on a Node.js outside engines.node (^24 in package.json), instead of warning.
 engineStrict: true
+
+# Packages whose install scripts may run. esbuild (pulled in by drizzle-kit) only verifies its platform binary
+# in its script, and the binary comes from an optional dependency anyway, so its script stays off.
+allowBuilds:
+  esbuild: false

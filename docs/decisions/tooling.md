@@ -59,3 +59,19 @@ Status: decided
 `ci.yml` runs `corepack enable` after `actions/setup-node`, and Corepack installs the pnpm version that `packageManager` in `package.json` pins. Corepack ships with Node 24, so the only actions the workflows use are GitHub's own `actions/checkout` and `actions/setup-node`, and no third-party code runs on the self-hosted runner.
 
 **Rejected:** `pnpm/action-setup`, because it is third-party code on the self-hosted runner for a job Node already does. Revisit when the workspace moves past Node 24: Node 25 and later no longer ship Corepack.
+
+## Install scripts stay off unless a package needs one
+
+Status: decided
+
+pnpm 12 runs no dependency's install script unless `allowBuilds` in `pnpm-workspace.yaml` allows it, and fails the install (`ERR_PNPM_IGNORED_BUILDS`) when a dependency with one is not listed at all. `better-sqlite3` 13 ships prebuilt binaries for Linux (glibc and musl, x64 and arm64), macOS and Windows and has no install script, so it needs no entry. esbuild, which drizzle-kit pulls in, has one that only checks the binary its platform package already installed, so it is listed as `esbuild: false`: denied, and the install passes.
+
+**Rejected:** allowing esbuild's script, because it would run third-party code on every install, also on the self-hosted runner, for no effect.
+
+## Biome skips the generated migrations
+
+Status: decided
+
+`packages/server/drizzle/` holds what drizzle-kit generates: SQL files and JSON snapshots. Biome would reformat the JSON (it joins short arrays onto one line), and every later `db:generate` would rewrite those lines back, so each schema change would carry a formatting diff in files nobody edits. `biome.json` excludes the folder (`!packages/server/drizzle`).
+
+**Rejected:** formatting the folder after each generate, because it is a step to forget and the files are never read by hand.

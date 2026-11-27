@@ -1,0 +1,301 @@
+// Leases, lease requests, and per-board lease operations (docs/spec.md, "Lease, queue, and session
+// lifecycle"; plan R5, R6, R22, KTD11, KTD22).
+
+import { z } from "zod";
+import { BoardyardError } from "../errors.ts";
+import { BoardSchema } from "./board.ts";
+import {
+  BoardIdSchema,
+  BoardParamSchema,
+  fieldFailed,
+  InterfaceTypeSchema,
+  LeaseEndReasonSchema,
+  LeaseIdSchema,
+  LeaseModeSchema,
+  OperationIdSchema,
+  OwnerSchema,
+  refineDespiteOtherFields,
+  SecondsSchema,
+  TimestampSchema,
+} from "./common.ts";
+import { CAPTURE_RULES, CaptureSchema, captureShape, LogCursorSchema, refineCaptureOptions } from "./log.ts";
+import { isBoardIdSelector, type Selector, SelectorInResponseSchema, SelectorSchema } from "./selector.ts";
+import { TicketSchema } from "./ticket.ts";
+
+/** `idleTimeout` bounds, in seconds (docs/spec.md, "Default parameters"). */
+export const IDLE_TIMEOUT = { default: 300, min: 10, max: 1800 } as const;
+
+/** Most items one lease may hold. */
+export const MAX_LEASE_ITEMS = 8;
+
+/** Header that makes `POST /leases` idempotent per token for 10 minutes (plan KTD11). */
+export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+export const LeaseStateSchema = z.enum(["active", "busy", "power_cycling", "reenumerating", "recovering", "ended"]);
+export type LeaseState = z.infer<typeof LeaseStateSchema>;
+
+/** Body of `POST /leases`: one `selector`, or several `items` allocated all or nothing. */
+export const LeaseRequestSchema = z
+  .strictObject({
+    selector: SelectorSchema.optional(),
+    items: z.array(SelectorSchema).min(1).max(MAX_LEASE_ITEMS).optional(),
+    idleTimeout: z
+      .int()
+      .min(IDLE_TIMEOUT.min)
+      .max(IDLE_TIMEOUT.max)
+      .default(IDLE_TIMEOUT.default)
+      .describe("Seconds without activity before the lease ends, and before a granted lease must be claimed."),
+    mode: z.enum(["normal", "long"]).default("normal"),
+    until: TimestampSchema.optional().describe("End of a long lease; required with mode long, refused otherwise."),
+    label: z.string().min(1).max(100).optional().describe("Free text to find the lease again."),
+  })
+  .superRefine((request, ctx) => {
+    // Each rule is skipped when one of its own fields failed, and runs whatever the other fields did.
+    const failed = (...fields: string[]) => fieldFailed(ctx.issues, fields);
+    if (!failed("selector", "items") && (request.selector === undefined) === (request.items === undefined)) {
+      ctx.addIssue({ code: "custom", message: "Give exactly one of selector or items.", path: ["selector"] });
+    }
+    const boardIds = failed("selector", "items")
+      ? []
+      : leaseRequestItems(request).flatMap((item) => (isBoardIdSelector(item) ? [item.boardId] : []));
+    const repeated = boardIds.filter((id, i) => boardIds.indexOf(id) !== i);
+    if (repeated.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: `A board can be one item only; repeated: ${[...new Set(repeated)].join(", ")}.`,
+        path: ["items"],
+      });
+    }
+    if (!failed("mode", "until") && (request.mode === "long") !== (request.until !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "until is required with mode long and only allowed with it.",
+        path: ["until"],
+      });
+    }
+  }, refineDespiteOtherFields())
+  .meta({ id: "LeaseRequest" });
+export type LeaseRequest = z.infer<typeof LeaseRequestSchema>;
+
+/** The selectors of a request, whichever form it used. */
+export function leaseRequestItems(request: Pick<LeaseRequest, "selector" | "items">): Selector[] {
+  return request.items ?? (request.selector === undefined ? [] : [request.selector]);
+}
+
+/** The board of a lease item, with what an agent needs to use it. */
+export const LeaseBoardSchema = BoardSchema.pick({
+  id: true,
+  family: true,
+  chip: true,
+  slot: true,
+  interfaces: true,
+  recoverable: true,
+  capabilities: true,
+  tags: true,
+}).meta({ id: "LeaseBoard" });
+export type LeaseBoard = z.infer<typeof LeaseBoardSchema>;
+
+export const LeaseItemSchema = z
+  .object({
+    board: LeaseBoardSchema,
+    selector: SelectorInResponseSchema,
+    interface: InterfaceTypeSchema.nullable().describe("Interface the tunnel uses; null while none is present."),
+    tunnelConnected: z.boolean(),
+    logCursor: LogCursorSchema.describe("Current end of this board's session log."),
+  })
+  .meta({ id: "LeaseItem" });
+export type LeaseItem = z.infer<typeof LeaseItemSchema>;
+
+export const OperationKindSchema = z.enum(["flash", "reset", "power"]);
+export type OperationKind = z.infer<typeof OperationKindSchema>;
+
+export const OperationSchema = z
+  .object({
+    id: OperationIdSchema,
+    kind: OperationKindSchema,
+    boardId: BoardIdSchema,
+    startedAt: TimestampSchema,
+  })
+  .meta({ id: "Operation" });
+export type Operation = z.infer<typeof OperationSchema>;
+
+export const LeaseEndSchema = z
+  .object({
+    reason: LeaseEndReasonSchema,
+    detail: z.string().nullable().describe("Refines the reason, e.g. token_expired for revoked_by_user."),
+    boardId: BoardIdSchema.nullable().describe("The board that caused the end, for board_* reasons."),
+    at: TimestampSchema,
+  })
+  .meta({ id: "LeaseEnd" });
+export type LeaseEnd = z.infer<typeof LeaseEndSchema>;
+
+export const LeaseSchema = z
+  .object({
+    id: LeaseIdSchema,
+    state: LeaseStateSchema,
+    mode: LeaseModeSchema,
+    owner: OwnerSchema,
+    label: z.string().nullable(),
+    createdAt: TimestampSchema,
+    claimedAt: TimestampSchema.nullable().describe("First call that named the lease; null while unclaimed."),
+    idleTimeout: SecondsSchema.nullable().describe(
+      "Seconds without activity before the lease ends; null for a hold, and for a long lease once claimed (until then it is the claim window).",
+    ),
+    idleExpiresAt: TimestampSchema.nullable().describe(
+      "When the lease ends without activity; null when idleTimeout is null.",
+    ),
+    hardExpiresAt: TimestampSchema.nullable().describe("When maxDuration ends the lease; null for long and hold."),
+    until: TimestampSchema.nullable().describe("End of a long lease."),
+    items: z.array(LeaseItemSchema).min(1),
+    operation: OperationSchema.nullable().describe("The operation running now, if any."),
+    ended: LeaseEndSchema.nullable(),
+  })
+  .meta({ id: "Lease" });
+export type Lease = z.infer<typeof LeaseSchema>;
+
+/** Response of `POST /leases`: 201 with a lease, or 202 with a ticket. */
+export const LeaseRequestResultSchema = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("lease"), lease: LeaseSchema }),
+    z.object({ kind: z.literal("ticket"), ticket: TicketSchema }),
+  ])
+  .meta({ id: "LeaseRequestResult" });
+export type LeaseRequestResult = z.infer<typeof LeaseRequestResultSchema>;
+
+/** Query of `GET /leases`. */
+export const LeaseListQuerySchema = z
+  .strictObject({
+    owner: z.enum(["me"]).optional().describe("Only the caller's own leases."),
+    active: z
+      .enum(["true", "false"])
+      .transform((value) => value === "true")
+      // The pipe gives the output a JSON Schema (a bare transform has none), while the input keeps the enum,
+      // which z.stringbool would turn into a plain string.
+      .pipe(z.boolean())
+      .optional()
+      .describe("true: only leases that have not ended; false: only ended ones. No other value is accepted."),
+  })
+  .meta({ id: "LeaseListQuery" });
+export type LeaseListQuery = z.infer<typeof LeaseListQuerySchema>;
+
+export const LeaseListSchema = z.object({ leases: z.array(LeaseSchema) }).meta({ id: "LeaseList" });
+export type LeaseList = z.infer<typeof LeaseListSchema>;
+
+/** Body of `POST /leases/:id/renew`. Empty for a normal lease; a long lease may move `until`. */
+export const RenewRequestSchema = z
+  .strictObject({
+    until: TimestampSchema.optional().describe("New end of a long lease, within the configured maximum."),
+  })
+  .meta({ id: "RenewRequest" });
+export type RenewRequest = z.infer<typeof RenewRequestSchema>;
+
+export const ResetModeSchema = z.enum(["normal", "bootloader"]);
+export type ResetMode = z.infer<typeof ResetModeSchema>;
+
+/** Body of `POST /leases/:id/reset`, optionally with a capture after the reset. */
+export const ResetRequestSchema = z
+  .strictObject({
+    ...captureShape("json"),
+    board: BoardParamSchema,
+    mode: ResetModeSchema.default("normal"),
+  })
+  .superRefine(refineCaptureOptions, CAPTURE_RULES)
+  .meta({ id: "ResetRequest" });
+export type ResetRequest = z.infer<typeof ResetRequestSchema>;
+
+export const ResetResultSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    mode: ResetModeSchema,
+    operationId: OperationIdSchema,
+    logCursor: LogCursorSchema.describe("Log position at the reset."),
+    capture: CaptureSchema.nullable(),
+  })
+  .meta({ id: "ResetResult" });
+export type ResetResult = z.infer<typeof ResetResultSchema>;
+
+/** Highest flash offset: flash addresses are 32 bits. */
+export const MAX_FLASH_OFFSET = 0xffffffff;
+
+/**
+ * A flash offset as a client writes it, decimal or `0x` hexadecimal (`0x10000`, `0X10000`, `65536`), parsed into a number
+ * from 0 to MAX_FLASH_OFFSET. Both FlashOptionsSchema and parseFlashOffset use it, so the CLI and the server
+ * accept the same offsets.
+ */
+export const FlashOffsetSchema = z
+  .string()
+  .regex(/^(0[xX][0-9a-fA-F]+|\d+)$/)
+  // Number() reads `0x`/`0X` hexadecimal and decimal alike; the regex lets nothing else through.
+  .transform((offset) => Number(offset))
+  .pipe(z.int().nonnegative().max(MAX_FLASH_OFFSET))
+  .describe("Flash offset, decimal or 0x hexadecimal, e.g. 0x10000; at most 0xffffffff.");
+
+/**
+ * Parses a flash offset with FlashOffsetSchema, for a client that takes one from its command line. Throws a
+ * BoardyardError `invalid_request` (exit 2) for anything else: trailing text (`0x10000junk`), exponents
+ * (`1e3`), an empty `0x`, and offsets above MAX_FLASH_OFFSET.
+ */
+export function parseFlashOffset(offset: string): number {
+  const result = FlashOffsetSchema.safeParse(offset);
+  if (!result.success) {
+    throw new BoardyardError("invalid_request", {
+      message: `Not a flash offset: ${offset}. Give a decimal or 0x hexadecimal number up to 0xffffffff.`,
+      details: { offset },
+    });
+  }
+  return result.data;
+}
+
+/** Name of the multipart part that carries a single `.bin` image in `POST /leases/:id/flash`. */
+export const FLASH_IMAGE_FIELD = "image";
+
+/**
+ * Name of the multipart parts that carry an ESP-IDF build directory in `POST /leases/:id/flash`: one part per
+ * file, `flasher_args.json` among them, each with the file's path relative to the build directory as its
+ * filename (e.g. `bootloader/bootloader.bin`). An upload has either the image part or these parts.
+ */
+export const FLASH_FILES_FIELD = "files";
+
+/** The names of the file parts of a flash upload; every other part is a text field. */
+export const FLASH_FILE_FIELDS = [FLASH_IMAGE_FIELD, FLASH_FILES_FIELD] as const;
+
+/**
+ * A parsed multipart form without the parts named in FLASH_FILE_FIELDS, for FlashOptionsSchema, which would
+ * refuse them as unknown fields. Parts are removed by name, not by the shape of their value, so every other
+ * part reaches the strict schema whatever it holds: a text field sent as a file, or repeated (an array), fails
+ * there instead of vanishing, because a lost `offset` would flash the image at the wrong address.
+ */
+export function multipartTextFields(form: Record<string, unknown>): Record<string, unknown> {
+  const fileFields: readonly string[] = FLASH_FILE_FIELDS;
+  return Object.fromEntries(Object.entries(form).filter(([name]) => !fileFields.includes(name)));
+}
+
+/**
+ * Text fields of the multipart `POST /leases/:id/flash`. Multipart values are strings, so numbers are decimal
+ * strings, and `offset` is parsed into a number here.
+ */
+export const FlashOptionsSchema = z
+  .strictObject({
+    ...captureShape("text"),
+    board: BoardParamSchema,
+    offset: FlashOffsetSchema.optional().describe("Flash offset of a single .bin, e.g. 0x10000."),
+  })
+  .superRefine(refineCaptureOptions, CAPTURE_RULES)
+  .meta({ id: "FlashOptions" });
+export type FlashOptions = z.infer<typeof FlashOptionsSchema>;
+
+export const FlashResultSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    operationId: OperationIdSchema,
+    written: z.array(z.object({ offset: z.int().nonnegative(), size: z.int().nonnegative() })),
+    verified: z.boolean().describe("True when the flasher's read-back check passed for every region."),
+    logCursor: LogCursorSchema.describe("Log position at the reset after flashing."),
+    capture: CaptureSchema.nullable(),
+  })
+  .meta({ id: "FlashResult" });
+export type FlashResult = z.infer<typeof FlashResultSchema>;
+
+/** Query of the `WS /leases/:id/tunnel` upgrade. */
+export const TunnelQuerySchema = z.strictObject({ board: BoardParamSchema }).meta({ id: "TunnelQuery" });
+export type TunnelQuery = z.infer<typeof TunnelQuerySchema>;

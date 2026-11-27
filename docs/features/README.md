@@ -6,9 +6,9 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 
 | Feature | User doc | Technical doc | Code paths |
 |---|---|---|---|
-| (none yet) | | | |
+| API contract (`@boardyard/shared`) | none yet: no route serves the contract | [api-technical.md](api-technical.md) | `packages/shared/src/` |
 
-No feature is implemented yet. Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
+Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
 
 ## Ownership map
 

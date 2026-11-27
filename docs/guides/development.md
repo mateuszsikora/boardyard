@@ -2,7 +2,7 @@
 
 For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the workspace layout, the commands, CI, and releases.
 
-The repository holds the specification, the plan, the documentation tooling, and the pnpm workspace of plan U1: four package stubs with no source code yet. Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
+The repository holds the specification, the plan, the documentation tooling, and the pnpm workspace of plan U1 with its four packages. Only `packages/shared` has source code so far (plan U2); the other three are stubs. Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
 
 ## Setup
 
@@ -24,17 +24,17 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 |---|---|
 | `package.json` | The workspace root: scripts, the development tools (`@biomejs/biome`, `typescript`, `vitest`, `@types/node`), `engines` and `packageManager`. |
 | `pnpm-workspace.yaml` | Lists the packages (`packages/*`) and sets `engineStrict: true`. |
-| `packages/shared` | `@boardyard/shared`: the contract shared by server, CLI and UI (plan KTD1). Stub. |
-| `packages/server` | `@boardyard/server`: the server. Stub. |
+| `packages/shared` | `@boardyard/shared`: the contract shared by server, CLI and UI (plan KTD1): zod schemas, error and exit codes, the operation registry. Its `package.json` exports `./src/index.ts` with no build step, and it depends on `zod` 4. What it holds is in [the API technical document](../features/api-technical.md). |
+| `packages/server` | `@boardyard/server`: the server. Stub, depending only on `@boardyard/shared` (`workspace:*`). |
 | `packages/web` | `@boardyard/web`: the web UI. Stub. |
-| `packages/cli` | `@kolektiv/boardyard`: the `farm` CLI and MCP server, the name it will be published under. Stub. |
+| `packages/cli` | `@kolektiv/boardyard`: the `farm` CLI and MCP server, the name it will be published under. Stub, depending only on `@boardyard/shared` (`workspace:*`). |
 | `tsconfig.base.json` | Compiler settings every project extends. |
 | `tsconfig.json` | The root project: type-checks `scripts/` and `vitest.config.ts`. |
 | `vitest.config.ts` | Vitest projects: one per directory in `packages/`. |
 | `biome.json` | Lint and format configuration. |
 | `.editorconfig` | UTF-8, LF, two spaces, final newline, no trailing whitespace. |
 
-Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). The package stubs are `private` and have no scripts or dependencies yet.
+Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). All packages are `private`. `packages/shared` has a `typecheck` script; the stubs have no scripts.
 
 ### TypeScript
 
@@ -42,7 +42,7 @@ Every `package.json` in the workspace starts at `"version": "0.0.0"`: the reposi
 
 `typescript` is version 7, the native compiler, and is used only to type-check.
 
-A package is type-checked once it has a `typecheck` script. `tsc` fails on a project with no files ("No inputs were found in config file"), so the stubs have none; the unit that adds a package's first source file adds `"typecheck": "tsc -p tsconfig.json"` to its `package.json` ([the decision](../decisions/tooling.md#a-package-is-type-checked-once-it-has-sources)).
+A package is type-checked once it has a `typecheck` script. `tsc` fails on a project with no files ("No inputs were found in config file"), so the stubs have none; `packages/shared` has it, and the unit that adds a package's first source file adds `"typecheck": "tsc -p tsconfig.json"` to its `package.json` ([the decision](../decisions/tooling.md#a-package-is-type-checked-once-it-has-sources)).
 
 ### Lint and format
 
@@ -50,7 +50,7 @@ Biome 2.6 lints (the `recommended` preset), sorts imports and formats TypeScript
 
 ### Tests
 
-`pnpm test` runs Vitest 5 over the projects in `vitest.config.ts`, one per package, with `passWithNoTests`, so it succeeds while the packages have no tests. The documentation tooling has its own tests on `node:test` (`pnpm test:docs`), which Vitest does not run. Both are described in [the testing guide](testing.md).
+`pnpm test` runs Vitest 5 over the projects in `vitest.config.ts`, one per package, with `passWithNoTests`, so packages without tests (all but `packages/shared` today) do not fail it. The documentation tooling has its own tests on `node:test` (`pnpm test:docs`), which Vitest does not run. Both are described in [the testing guide](testing.md).
 
 ## Commands
 
@@ -61,7 +61,7 @@ Run from the repository root.
 | `pnpm install` | Installs the workspace. CI runs `pnpm install --frozen-lockfile`, which fails when `pnpm-lock.yaml` is out of date. |
 | `pnpm lint` | `biome check .`: lint rules, import order and formatting. Fails on any finding. |
 | `pnpm lint:fix` | `biome check --write .`: applies the formatting, the import order and the safe lint fixes. |
-| `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (none yet). |
+| `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (`packages/shared` today). |
 | `pnpm test` | `vitest run`: the tests of every package. |
 | `pnpm commits:check`, or `node scripts/check-commits.ts [--base REF] [--head REF] [--title TITLE]` | Checks the commit messages since `origin/main` (else `main`) against [the commit rules](../../CONTRIBUTING.md#commits), and a pull request title with `--title`. See [below](#the-commit-message-check). |
 | `pnpm docs:check`, or `node scripts/check-docs.ts [--base REF] [-v]` | Runs the documentation check against `origin/main` (else `main`). See [the documentation guide](documentation.md#the-check). |

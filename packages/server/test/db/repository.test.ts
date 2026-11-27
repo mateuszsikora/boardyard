@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../../src/db/client.ts";
 import { EVENT_RETENTION_MS, IDEMPOTENCY_KEY_TTL_MS, Repository } from "../../src/db/repository.ts";
 import { board, event, idempotencyKey, lease, leaseItem, setting } from "../../src/db/schema.ts";
@@ -45,8 +45,12 @@ describe("Repository", () => {
     }
   });
 
-  it("leaves no unhandled rejection behind when refused async work fails later", async () => {
+  it("reports refused async work that fails later as a warning, not an unhandled rejection", async () => {
     const { repo, opened } = await repository();
+    const warnings: string[] = [];
+    const spy = vi.spyOn(process, "emitWarning").mockImplementation((warning) => {
+      warnings.push(String(warning));
+    });
     try {
       expect(() =>
         // @ts-expect-error work must be synchronous
@@ -57,7 +61,9 @@ describe("Repository", () => {
       ).toThrow("Repository.transaction: work must be synchronous; it returned a promise.");
       // Vitest fails the run on an unhandled rejection, which would surface by the next macrotask.
       await new Promise((resolve) => setImmediate(resolve));
+      expect(warnings).toEqual(["Repository.transaction: refused async work failed later: late failure"]);
     } finally {
+      spy.mockRestore();
       opened.close();
     }
   });

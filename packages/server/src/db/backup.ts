@@ -1,7 +1,7 @@
 // Pre-migration backups of the database (plan U3, R28). Documented in docs/features/server-technical.md.
 
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 
 /** Directory under the data directory that holds the backups. */
@@ -34,7 +34,8 @@ export async function backupDatabase(
   sqlite: BetterSqlite3.Database,
   options: { dir: string; schemaVersion: number; now: Date },
 ): Promise<string> {
-  await mkdir(options.dir, { recursive: true });
+  // A directory created now is only durable once its parent's entry is flushed too.
+  if ((await mkdir(options.dir, { recursive: true })) !== undefined) await syncDirectory(dirname(options.dir));
   for (const name of (await fileNames(options.dir)).filter((file) => PARTIAL_NAME.test(file))) {
     await rm(join(options.dir, name), { force: true });
   }
@@ -47,7 +48,13 @@ export async function backupDatabase(
     await rm(partial, { force: true });
     throw error;
   }
-  await syncDirectory(options.dir);
+  try {
+    await syncDirectory(options.dir);
+  } catch (error) {
+    // The caller reports no backup, so none may stay behind under a final name.
+    await rm(path, { force: true });
+    throw error;
+  }
   await pruneBackups(options.dir, KEPT_BACKUPS, { protect: basename(path) });
   return path;
 }

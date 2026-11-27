@@ -37,7 +37,11 @@ export class Repository {
         const result = work(tx);
         if (typeof (result as { then?: unknown } | null)?.then === "function") {
           // Nobody awaits the promise, so a later rejection would end the process as an unhandled rejection.
-          Promise.resolve(result).catch(() => {});
+          // It is reported as a process warning instead, because its writes may already have been committed.
+          Promise.resolve(result).catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            process.emitWarning(`Repository.transaction: refused async work failed later: ${message}`);
+          });
           throw new TypeError("Repository.transaction: work must be synchronous; it returned a promise.");
         }
         return result;

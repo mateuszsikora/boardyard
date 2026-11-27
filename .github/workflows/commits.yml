@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
+          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          package-manager-cache: false
 
       - name: Commit subjects and title
         env:

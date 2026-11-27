@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
+          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          package-manager-cache: false
 
       # Pull request: everything the branch changed. Push to main: everything the push added,
       # which catches two pull requests that pass alone but break main together. A push whose

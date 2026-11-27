@@ -2,11 +2,11 @@
 
 For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
-Today the only tests are those of the repository tooling in `scripts/`. The test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
+Today there are the unit tests of `packages/shared` and the tests of the repository tooling in `scripts/`. The other test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
 
 ## Packages
 
-Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one project per directory in `packages/`, as listed in `test.projects` of the root `vitest.config.ts`, and picks up `*.test.*` and `*.spec.*` files in each. No package has tests yet; `passWithNoTests` makes the run succeed with `No test files found, exiting with code 0`. CI runs it in the `Test` step of `.github/workflows/ci.yml`. A package that needs its own settings (for example a browser environment for the web UI) adds a `vitest.config.ts` in its directory.
+Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one project per directory in `packages/`, as listed in `test.projects` of the root `vitest.config.ts`, and picks up `*.test.*` and `*.spec.*` files in each. Only `packages/shared` has tests so far, listed in [the API technical document](../features/api-technical.md#tests); `passWithNoTests` keeps the packages without tests from failing the run. CI runs it in the `Test` step of `.github/workflows/ci.yml`. A package that needs its own settings (for example a browser environment for the web UI) adds a `vitest.config.ts` in its directory.
 
 ## Repository tooling
 

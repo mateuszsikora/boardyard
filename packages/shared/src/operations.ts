@@ -1,0 +1,320 @@
+// The operation registry (plan KTD13): every HTTP and WebSocket route of the server, with its ID, method,
+// path, and scope. The server's scope middleware fails closed on any `/api` route missing here, and the
+// parity tests check that the CLI and MCP cover every agent operation. A new route is added here first.
+
+import type { ErrorCode } from "./errors.ts";
+import { API_BASE_PATH } from "./schemas/version.ts";
+
+/**
+ * `agent`: an agent token or an owner session. `owner`: an owner session or the admin socket.
+ * `public`: no credentials at all.
+ */
+export type OperationScope = "public" | "agent" | "owner";
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** See `OperationSpec.resend`. */
+export type ResendRule = "safe" | "with-idempotency-key" | "never";
+
+export interface OperationSpec {
+  /** Stable ID: the OpenAPI operationId and the name the parity tests use. */
+  readonly id: string;
+  /** `ws` routes are WebSocket upgrades of a GET. */
+  readonly transport: "http" | "ws";
+  readonly method: HttpMethod;
+  /** Full path in Hono syntax, `:name` for parameters. */
+  readonly path: string;
+  readonly scope: OperationScope;
+  /** True for per-board lease operations, which take the `board` parameter (plan KTD22). */
+  readonly perBoard: boolean;
+  /**
+   * Whether a client may send the same request again on its own, after a retryable error or an answer that never
+   * arrived (always a bounded number of times):
+   * - `safe`: a repeat has the same effect as the first request.
+   * - `with-idempotency-key`: safe only when the request carries IDEMPOTENCY_KEY_HEADER and the repeat the same
+   *   key (`createLease`, plan KTD11); without the header a repeat may create a second lease or ticket.
+   * - `never`: a repeat runs the operation again (reset, power, flash).
+   */
+  readonly resend: ResendRule;
+  /**
+   * The error that answers a repeat of a request that had already succeeded, for an operation whose success
+   * ends what its ID names: the server refuses every request for an ended lease or ticket (docs/spec.md, "Rules"),
+   * so a repeated release is answered `lease_ended` with reason `released`. `isDoneAnswer` tells that answer from
+   * a real failure.
+   */
+  readonly doneAnswer?: { readonly code: ErrorCode; readonly reason: string };
+  readonly summary: string;
+}
+
+const api = (path: string) => `${API_BASE_PATH}${path}`;
+
+export const OPERATIONS = [
+  {
+    id: "getVersion",
+    transport: "http",
+    method: "GET",
+    path: "/api/version",
+    scope: "public",
+    resend: "safe",
+    perBoard: false,
+    summary: "Server version and the supported client range",
+  },
+  {
+    id: "getHealth",
+    transport: "http",
+    method: "GET",
+    path: "/healthz",
+    scope: "public",
+    resend: "safe",
+    perBoard: false,
+    summary: "Liveness check for the container healthcheck",
+  },
+  {
+    id: "getOpenApi",
+    transport: "http",
+    method: "GET",
+    path: api("/openapi.json"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "The OpenAPI document of this API",
+  },
+  {
+    id: "listBoards",
+    transport: "http",
+    method: "GET",
+    path: api("/boards"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "List boards",
+  },
+  {
+    id: "getBoard",
+    transport: "http",
+    method: "GET",
+    path: api("/boards/:id"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Board details and recent lease history",
+  },
+  {
+    id: "createLease",
+    transport: "http",
+    method: "POST",
+    path: api("/leases"),
+    scope: "agent",
+    resend: "with-idempotency-key",
+    perBoard: false,
+    summary: "Request a lease: 201 with a lease or 202 with a ticket",
+  },
+  {
+    id: "listLeases",
+    transport: "http",
+    method: "GET",
+    path: api("/leases"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "List leases, e.g. the caller's active ones",
+  },
+  {
+    id: "getLease",
+    transport: "http",
+    method: "GET",
+    path: api("/leases/:id"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Lease state and expiry times",
+  },
+  {
+    id: "renewLease",
+    transport: "http",
+    method: "POST",
+    path: api("/leases/:id/renew"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Renew a lease explicitly",
+  },
+  {
+    id: "releaseLease",
+    transport: "http",
+    method: "DELETE",
+    path: api("/leases/:id"),
+    scope: "agent",
+    resend: "safe",
+    doneAnswer: { code: "lease_ended", reason: "released" },
+    perBoard: false,
+    summary: "Release a lease",
+  },
+  {
+    id: "resetBoard",
+    transport: "http",
+    method: "POST",
+    path: api("/leases/:id/reset"),
+    scope: "agent",
+    resend: "never",
+    perBoard: true,
+    summary: "Reset a leased board, normally or into the bootloader",
+  },
+  {
+    id: "powerBoard",
+    transport: "http",
+    method: "POST",
+    path: api("/leases/:id/power"),
+    scope: "agent",
+    resend: "never",
+    perBoard: true,
+    summary: "Power a leased board off, on, or cycle it",
+  },
+  {
+    id: "flashBoard",
+    transport: "http",
+    method: "POST",
+    path: api("/leases/:id/flash"),
+    scope: "agent",
+    resend: "never",
+    perBoard: true,
+    summary: "Flash an uploaded image, optionally with a capture",
+  },
+  {
+    id: "readLog",
+    transport: "http",
+    method: "GET",
+    path: api("/leases/:id/log"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: true,
+    summary: "Read a board's session serial log",
+  },
+  {
+    id: "openTunnel",
+    transport: "ws",
+    method: "GET",
+    path: api("/leases/:id/tunnel"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: true,
+    summary: "RFC2217 stream to a leased board",
+  },
+  {
+    id: "getTicket",
+    transport: "http",
+    method: "GET",
+    path: api("/tickets/:id"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Ticket state and queue position",
+  },
+  {
+    id: "heartbeatTicket",
+    transport: "http",
+    method: "POST",
+    path: api("/tickets/:id/heartbeat"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Keep a ticket alive",
+  },
+  {
+    id: "cancelTicket",
+    transport: "http",
+    method: "DELETE",
+    path: api("/tickets/:id"),
+    scope: "agent",
+    resend: "safe",
+    doneAnswer: { code: "ticket_cancelled", reason: "client" },
+    perBoard: false,
+    summary: "Leave the queue",
+  },
+  {
+    id: "listEvents",
+    transport: "http",
+    method: "GET",
+    path: api("/events"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Events after a cursor",
+  },
+  {
+    id: "subscribeEvents",
+    transport: "ws",
+    method: "GET",
+    path: api("/events"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary: "Live events",
+  },
+] as const satisfies readonly OperationSpec[];
+
+/**
+ * The ID of a route in the registry, e.g. `getLease`. Not to be confused with OperationIdSchema in
+ * schemas/common.ts, the ID of a running flash, reset, or power operation.
+ */
+export type RouteId = (typeof OPERATIONS)[number]["id"];
+
+/**
+ * True when `error` answers a repeat of `operation` that had already succeeded (`OperationSpec.doneAnswer`), e.g.
+ * `lease_ended` with reason `released` after a resent `releaseLease`: the client reports success, not the error.
+ */
+export function isDoneAnswer(
+  operation: OperationSpec,
+  error: { readonly code: string; readonly reason?: string | undefined },
+): boolean {
+  const done = operation.doneAnswer;
+  return done !== undefined && error.code === done.code && error.reason === done.reason;
+}
+
+const byId = new Map<string, OperationSpec>(OPERATIONS.map((operation) => [operation.id, operation]));
+
+export function getOperation(id: RouteId): OperationSpec {
+  // Every RouteId is a key of byId by construction.
+  return byId.get(id) as OperationSpec;
+}
+
+export type FindOperation = (
+  method: string,
+  path: string,
+  transport?: OperationSpec["transport"],
+) => OperationSpec | undefined;
+
+/**
+ * Builds the lookup findOperation uses, over any table of routes (the registry, or a test's own). Paths are
+ * split into segments once and sorted most specific first: when several routes match a request, the one with
+ * the fewest `:param` segments wins, so a literal such as `/boards/slots` is never taken by `/boards/:id`.
+ * test/operations.test.ts refuses two registry routes that this order cannot tell apart. A `HEAD` request
+ * resolves like `GET` on the same path, so `wget --spider` on `/healthz` finds `getHealth`.
+ */
+export function operationResolver(operations: readonly OperationSpec[]): FindOperation {
+  const routes = operations
+    .map((operation) => {
+      const parts = operation.path.split("/");
+      return { operation, parts, params: parts.filter((part) => part.startsWith(":")).length };
+    })
+    .sort((a, b) => a.params - b.params);
+  return (method, path, transport = "http") => {
+    const wanted = transport === "http" && method === "HEAD" ? "GET" : method;
+    // A pathname only: a query string or fragment is cut off; a trailing slash is kept, so `/boards/` matches no
+    // route, as in Hono's default strict routing.
+    const parts = path.replace(/[?#].*$/s, "").split("/");
+    return routes.find(
+      (route) =>
+        route.operation.transport === transport &&
+        route.operation.method === wanted &&
+        route.parts.length === parts.length &&
+        route.parts.every((part, i) => {
+          const actual = parts[i] ?? "";
+          return part.startsWith(":") ? actual.length > 0 : part === actual;
+        }),
+    )?.operation;
+  };
+}
+
+/** The operation a request is for, or undefined when no route matches (the server then denies it). */
+export const findOperation: FindOperation = operationResolver(OPERATIONS);

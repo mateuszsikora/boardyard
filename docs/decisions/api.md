@@ -1,0 +1,125 @@
+# API and shared contract decisions
+
+Decisions taken while building the wire contract in `packages/shared` (plan U2): schemas, the error and exit-code tables, the operation registry, and the version range. What the contract contains is in [the API technical document](../features/api-technical.md).
+
+## The shared package ships TypeScript source, with no build step
+
+Status: decided
+
+`@boardyard/shared` exports `./src/index.ts` directly. Node 24 strips types when the server imports it, Vitest and Vite compile it, and `bun build --compile` bundles it into the CLI binary (plan KTD18), so no consumer needs JavaScript output. TypeScript 7 only type-checks ([the decision](tooling.md#typescript-7-type-checks-the-workspace)). Node refuses to strip types inside `node_modules`, but pnpm links workspace packages by symlink and Node resolves the real path under `packages/shared`, so the import works.
+
+This holds only while `@boardyard/shared` stays a workspace link, which puts two requirements on the units that package the code. The npm package of the CLI (plan KTD18) is bundled, with `bun build` without `--compile`, so it carries the shared code inside and has no dependency on the private `@boardyard/shared`, which could not be installed from npm. The server's Docker image (plan U20) keeps the workspace layout, or bundles the server; it does not use `pnpm deploy` or injected packages, which would copy `shared` into `node_modules`, where Node refuses to strip types (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`).
+
+**Rejected:** compiling to `dist/` with declaration files, because it adds a build step to every test run and a stale-output failure mode, while the two packagings above need none.
+
+## Requests are strict, responses are tolerant
+
+Status: decided
+
+Request schemas are `z.strictObject`: an unknown field fails validation with `invalid_request` instead of being dropped. A selector is the clearest case: `{"chip": "esp32c6", "tag": ["psram"]}` with a misspelt `tags` would otherwise match every C6, and the agent would get a board without the peripheral it asked for.
+
+Response schemas are `z.object`, which drops fields it does not know. A server announces that it supports older clients down to `clients.min`, and breaking changes go to a new path (`/api/v2`), so a field, an error code or an event type that a newer server adds must not break an older client. For the same reason the error body accepts any non-empty `code` (an unknown one exits 1 with the body's `retryable` and `hint`) and a body in the specification's format without `retryable` and `hint` (`BoardyardError.fromBody` fills them from `ERRORS`, or with `false` and `""` for an unknown code), and `parseEvent` and `parseEventList` skip unknown event types. `parseEventList` also sets aside, in `invalid`, an event of a known type that it cannot parse, so one such event never keeps a client from reaching the list's `cursor`. A selector echoed in a response is the one exception to dropping fields: `SelectorInResponseSchema` keeps them (the two forms with `.loose()`), because dropping a narrowing field changes what the selector means, and `{slot: "1-1:1"}` stripped to `{}` reads as "any board". A newer server may have written it (a server's own strict request schema refuses fields it does not know, so nothing else can add one), and a client only shows it or sends it back, never matches boards against it. The board ID format is not tolerated in the same way: like the other closed enums, it is checked with `BoardIdSchema` wherever a response carries a board ID (`Board.id`, lease items, operations, results, events), and changing it raises `MIN_CLIENT_VERSION`, so older clients fail with `client_outdated` instead of with a schema error. A `boardId` that fails the boardId form anyway stays in the attribute form as an unknown field rather than being dropped, so an echoed selector never widens.
+
+The other enums in responses (board statuses, end reasons, unavailable reasons, …) stay closed: a client cannot act on a status it does not know. Adding a value to one raises `MIN_CLIENT_VERSION`, so older clients fail with `client_outdated` instead of with a schema error.
+
+**Rejected:** strict schemas everywhere, because every additive server change would break the clients the server says it supports. **Rejected:** zod's default of dropping unknown keys in requests too, because of the selector case above. **Rejected:** passing unknown keys through (`.loose()`) in requests and in responses other than the selector echo, because the server would then store and echo data no schema describes, and a client would carry fields it cannot read. **Rejected:** stripping unknown keys from the selector echo, because it widens the selector, as above.
+
+## The attribute form has no boardId field, not even an undefined one
+
+Status: decided
+
+A request selector in the attribute form may not carry a `boardId` key at all; the strict schema refuses it with `boardId must be a board ID such as c6-a1b2c3, or left out.`, also when its value is `undefined`. JSON has no `undefined`, so this only affects a JS caller that validates an object it built with `{ boardId: flags.board, … }`; such a caller leaves the key out instead.
+
+**Rejected:** a `boardId: z.never().optional()` field in the attribute form, because its JSON Schema is `"boardId": {"not": {}}`: OpenAPI and the MCP tool schemas would show a field that can never be filled, and some function-calling backends refuse `not`. **Rejected:** `boardId: z.undefined().optional()`, because zod cannot represent `undefined` in JSON Schema at all.
+
+## Families and chips are strings, not enums
+
+Status: decided
+
+`family` and `chip` are lowercase strings, with `FAMILIES` and `ESP_CHIPS` as constants for what v1 supports. A selector for a chip the farm has no board for, such as `{"chip": "esp32h2"}`, must reach the lease engine and fail with `no_matching_board` and the list of chips that exist (plan AE3); an enum would reject it earlier as `invalid_request` with no such list. A string also means that a new driver family or a chip esptool learns to detect is not a schema change for clients.
+
+**Rejected:** enums of the v1 families and the four M1 chips, for the two reasons above.
+
+## Selectors match the interfaces a board has, not the ones present now
+
+Status: decided
+
+`selectorMismatches` and `available.interfaces` read the types of a board's interfaces and ignore `present`. A native-USB board loses its USB-Serial/JTAG interface for a few seconds on every reset (`reenumerating`), and firmware that takes over USB replaces it with `usb-cdc` until cleanup flashes the idle firmware back. Selector matching describes the board, like its chip and tags; whether a board can be granted right now is decided by the lease engine from its status (plan KTD12), and a cleanup that cannot bring the board back ends in `unreachable` or `error` (plan U15), not `free`.
+
+**Rejected:** matching only interfaces with `present: true`, because a selector for `usb-serial-jtag` would then fail with `no_matching_board` while the board is merely re-enumerating, or wait for a board that cleanup is about to restore.
+
+## A boardId selector needs allowEfuseWritable too
+
+Status: decided
+
+A board with the `efuse_writable` capability matches only a selector with `allowEfuseWritable: true`, including a `{boardId}` selector. The specification says an agent "never gets one by accident", and a board ID copied from `farm boards` or an old script is exactly such an accident: the owner may have turned protection off since.
+
+**Rejected:** letting a `boardId` selector imply the opt-in, because the ID alone does not show that the agent knows the board can be damaged.
+
+## Capabilities are an object with fixed keys
+
+Status: decided
+
+`capabilities` is `{serial, reset, bootloader, flash, power, power_cycle, jtag, efuse_writable}`, with `power_cycle` one of `real`, `emulated` and `none` and the others booleans. Plan KTD14 needs a board without real power to advertise that `cycle` works but is emulated, which a plain list of names cannot say, and a fixed-key object shows every capability in the OpenAPI document and the MCP tool schemas.
+
+**Rejected:** a list of capability names with a separate `powerCycle` field, because the power cycle would then be described in two places.
+
+## Errors carry retryable and hint, and map to the spec's exit codes
+
+Status: decided
+
+The error body keeps the specification's `code`, `message` and `reason` and adds `retryable`, `hint` and optional `details`, all filled from one table (`ERRORS`), so an agent can decide what to do without parsing the message. `retryable` means that sending the same request again later, unchanged, may succeed. It is a hint, not a promise: `flash_failed`, `operation_failed` and `internal_error` are retryable because a flaky cable or a timeout passes, but a bad image fails the same way every time. So a client resends on its own, and only a bounded number of times, an operation whose `resend` in the registry is `safe`, or `with-idempotency-key` when its request carries `Idempotency-Key` (`createLease`, plan KTD11: without the header a resend may create a second lease); never one marked `never` (reset, power and flash, which a resend would run again and which wear flash, plan KTD24); anything else it reports. A resend of a release or a cancel whose first answer was lost meets an ended lease or ticket, which the specification refuses for every request, so the registry names that answer (`doneAnswer`: `lease_ended` with reason `released`, `ticket_cancelled` with reason `client`) and `isDoneAnswer` lets the client report success rather than the error. `ticket_cancelled` carries who cancelled the ticket as its `reason`, the same values as `by` in the `ticket.cancelled` event. `board_busy_operation` is retryable (the operation finishes); `ticket_expired` and `cursor_expired` are not, because the same heartbeat or the same cursor fails forever, and their hints say which other request to send (a new lease request, a read without the cursor).
+
+Exit codes stay the specification's 0 and 2 to 7, plus 1 for every failure they do not cover (authentication, network, ownership, server errors). Errors the agent fixes by changing its input (`invalid_request`, `board_required`, `board_not_in_lease`, `payload_too_large`, `image_rejected`) exit 2; failures of the board or an operation on it (`capability_missing`, `board_busy_operation`, `tunnel_in_use`, `board_unavailable`, `flash_failed`, `operation_failed`, `interrupted`) exit 6; `ticket_expired` and `ticket_cancelled` exit 4 with `queue_timeout`, because waiting in the queue ended without a lease. The table also holds codes that only a client produces (`queue_timeout`, `server_unreachable`, `client_outdated`), so `--json` output has one error format whatever failed.
+
+Beyond the specification and plan KTD17, the table adds `invalid_request`, `forbidden`, `not_found`, `ticket_not_owned`, `ticket_cancelled`, `board_required`, `board_not_in_lease`, `tunnel_in_use`, `board_unavailable`, `payload_too_large`, `operation_failed`, `cursor_expired` and `internal_error`, each a failure that plan U4 to U16 describe without naming a code.
+
+`client_outdated` is a client-only code, like `queue_timeout` and `server_unreachable`: the CLI and the MCP server compare their own version with `GET /api/version` at startup, as the specification says, and the server never answers with it, so it has no HTTP status. The server cannot know a client's version anyway, because no request carries one.
+
+**Rejected:** a boolean `idempotent` in the registry, because it could not say that `createLease` is safe to resend only with a key, nor that a resent release is answered `lease_ended`. **Rejected:** answering a repeated `DELETE` with 204, because the specification refuses every request for an ended lease. **Rejected:** new exit codes for authentication or ownership errors, because the specification fixes the list and the code in `--json` output already tells them apart. **Rejected:** a client-version header that the server checks on every request, because the startup check already covers it and every client would have to send the header correctly. **Rejected:** 426 (Upgrade Required) for `client_outdated`, because RFC 9110 requires it to carry an `Upgrade` header naming the protocol to switch to, and a client version outside the range is no protocol upgrade.
+
+## The operation registry lists only routes that are specified
+
+Status: decided
+
+`OPERATIONS` holds the routes of the specification's API table, `GET /leases` and `GET /events` from plan U11, and `/api/version`, `/healthz` and `/api/v1/openapi.json`. No owner route is registered yet: the plan names owner operations (board retry, identify, tokens, settings) but not their paths, and each unit that builds one adds it to the registry first, as plan KTD13 asks. `WS /events` and `GET /events` share a path and are two entries told apart by `transport`.
+
+No two entries may overlap, that is, be matched by one request (`/boards/:id` and a later `/boards/slots` would): Hono runs overlapping routes in registration order, while `findOperation` prefers the literal one, so the scope middleware could check one route and the server run another. A test refuses overlaps, so a later unit picks a path that does not overlap (`/slots` rather than `/boards/slots`).
+
+**Rejected:** registering guessed paths for the owner routes now, because later units would then either follow paths nobody designed or change them.
+
+## An owner's ticket is an ordinary ticket and grants an ordinary lease
+
+Status: decided
+
+A ticket has mode `normal` or `long`, never `hold`. Plan KTD12 says an owner who wants a board that is leased "either force-releases it first or queues an ordinary ticket", and plan U26 offers the same two choices in the UI, so a queued owner request is granted like anyone's: a `normal` lease with its `idleTimeout`. The owner turns a granted lease into a hold, or creates a hold on a free board, through the hold operations of plan U26, which no ticket models. This keeps a ticket's `idleTimeout` always set and a hold always created on a board the owner already has.
+
+**Rejected:** a `hold` mode on owner tickets, because a queued hold would grant a lease without `idleTimeout` to a browser tab that may be closed by then, and plan KTD12 rules out priority or special tickets.
+
+## Flash upload parts are told apart by name
+
+Status: decided
+
+A flash upload has a single `.bin` in the part `image`, or a build directory in parts `files`, one per file with its relative path as the filename. `multipartTextFields` removes exactly those two names and passes every other part to the strict `FlashOptionsSchema`. Removing parts by the shape of their value (anything that is a file, or an array of files) was tried first, and each shape it missed let a text field disappear: an `offset` sent as a file part was removed with the files, the schema passed, and the image would have been flashed at the default address.
+
+**Rejected:** removing parts by the type of their value, for the reason above. **Rejected:** one part per build file named after the file, because the server could then not tell a file from a text field without knowing every file name in advance.
+
+## Log reads answer JSON
+
+Status: decided
+
+`GET /leases/:id/log` and the captures of flash and reset return a `LogRead` object: timestamped entries and markers for `lines`, base64 data for `raw`, and in both a `cursor` and a `truncated` flag. The MCP `read_serial` tool (plan KTD19) and `farm --json` need the cursor and the truncation in the same answer as the data, and a JSON body keeps one shape for the API, the captures, and the OpenAPI document. A cursor always starts with `c_`, so `since` tells it from a timestamp by its form, and a malformed time such as `2026-11-27` fails as `invalid_request` instead of being read as a cursor and answered with `cursor_expired`.
+
+**Rejected:** `text/plain` and `application/octet-stream` bodies with the cursor in a header, because every client would need a second code path for these routes, and a capture embedded in a flash result could not use headers at all.
+
+## The client range ends at the server's minor
+
+Status: decided
+
+`GET /api/version` reports `clients: {min, below}`. `below` is the lowest prerelease of the minor after the server's (`0.4.0-0` for a `0.3.2` server): a client of a later minor may send request fields this server does not know, which its strict request schemas would refuse as `invalid_request` (exit 2), so the client is refused up front with `client_outdated` (exit 7) and a message that names the version. The lowest prerelease, not `0.4.0`, because by semantic versioning `0.4.0-rc.1` precedes `0.4.0` and would pass. Request fields are therefore added in minor releases only, never in patches. A prerelease server (`0.4.0-rc.1`) stops at its own release instead (`below: "0.4.0"`), because the final `0.4.0` client may carry fields added after the candidate; a later candidate of the same release still passes, which is accepted for test builds. A `min` above the server's own version makes `supportedClientRange` throw, so a mistaken `MIN_CLIENT_VERSION` stops the server at startup instead of refusing the clients below `min`, the one built from the same commit included. `min` is `MIN_CLIENT_VERSION`, raised by hand when a server change breaks older clients. Every package has the same version (plan KTD21), so a client and a server from one release always agree, and the owner updates the server before the agents' CLIs.
+
+`isClientSupported` returns false for a client version that is not a semantic version (`dev`), and for a range whose bounds are not, rather than throwing: the version comes from the client and the range from the network, and an exception there would surface as an unexpected failure instead of `client_outdated`.
+
+The answer lists the API versions the server serves (`apis: ["v1"]`) rather than one value, and a client checks that its own `API_VERSION` is among them (`isServerCompatible`). A server that adds `/api/v2` keeps `/api/v1` for at least one major release, as the specification says; with a single `api` field, it would have to report one of the two and break the clients of the other at startup.
+
+**Rejected:** accepting clients up to the server's next major, because a newer client's request fields would then fail as `invalid_request`, which tells the agent its request is wrong when the server is merely older. **Rejected:** a client that checks the server's version before sending each newer field, because every optional field would need its own version gate in the CLI and the MCP server. **Rejected:** raising `min` to the server's major (`1.0.0` for a 1.x server) automatically, because the specification keeps an old API path working for at least one major release, so clients of the previous major may still be served. **Rejected:** accepting only clients of exactly the server's version, because a server patch release would then break every agent until its CLI is updated too.

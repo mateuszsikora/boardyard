@@ -27,6 +27,7 @@ export const DOMAINS: Record<string, string> = {
   api: "API and shared contract",
   server: "Server and database",
   leases: "Leases and the queue",
+  boards: "Boards and devices",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";

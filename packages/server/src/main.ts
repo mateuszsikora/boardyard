@@ -16,11 +16,14 @@ import { SERVER_VERSION } from "./api/version.ts";
 import { createApp } from "./app.ts";
 import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
 import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
-import type { Clock } from "./clock.ts";
+import { type Clock, systemClock } from "./clock.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/client.ts";
 import { MigrationError } from "./db/migrate.ts";
 import { Repository } from "./db/repository.ts";
+import { recordHub } from "./devices/hubs.ts";
+import { LinuxDeviceSource } from "./devices/linux-source.ts";
+import { type DeviceSource, describeEvent, type SourceEvent } from "./devices/source.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 
@@ -34,6 +37,8 @@ export type StartOptions = {
   clock?: Clock;
   /** Replaces open mode's resolver on the HTTP server; tests inject several principals with it. */
   resolve?: PrincipalResolver;
+  /** Where USB devices come from; `boardyard serve` passes the Linux source. Without one, no device is seen. */
+  devices?: DeviceSource;
 };
 
 export type RunningServer = {
@@ -43,7 +48,8 @@ export type RunningServer = {
   readonly adminSocket: string;
   readonly engine: LeaseEngine;
   readonly repo: Repository;
-  /** Stops accepting requests, stops the engine, and closes the database. */
+  readonly devices: DeviceSource | null;
+  /** Stops accepting requests, stops the device source and the engine, and closes the database. */
   close(): Promise<void>;
 };
 
@@ -57,10 +63,24 @@ function listen(server: Server, port: number, host: string): Promise<AddressInfo
   });
 }
 
+/** Logs a device or hub event, and records a hub and its slots in the database when it appears (plan U5). */
+function onDeviceEvent(event: SourceEvent, repo: Repository, clock: Clock, logger: Logger): void {
+  logger.info(describeEvent(event));
+  if (event.type !== "hub-added") return;
+  const { replaced } = recordHub(repo, event.hub, clock.now());
+  if (replaced !== null) {
+    logger.warn(
+      `hub at ${event.hub.path} changed from ${replaced.vid}:${replaced.pid} to ${event.hub.vid}:${event.hub.pid}; ` +
+        "the power settings of its slots start over",
+    );
+  }
+}
+
 /**
  * Starts the server: refuses without BOARDYARD_INSECURE_OPEN=1 (M1 has no authentication), binds the admin socket
- * (the claim on the data directory), opens and migrates the database, starts the lease engine, then answers on the
- * admin socket as the owner and serves the app over HTTP. Logs the open-mode warning once it listens.
+ * (the claim on the data directory), opens and migrates the database, starts the lease engine and the device
+ * source, then answers on the admin socket as the owner and serves the app over HTTP. Logs the open-mode warning
+ * once it listens.
  */
 export async function startServer(config: Config, options: StartOptions = {}): Promise<RunningServer> {
   const logger = options.logger ?? consoleLogger;
@@ -75,6 +95,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
 
   let database: Awaited<ReturnType<typeof openDatabase>> | undefined;
   let engine: LeaseEngine | undefined;
+  let devices: DeviceSource | undefined;
   let http: Server | undefined;
   const close = async () => {
     await Promise.all([
@@ -86,6 +107,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
             http?.closeAllConnections();
           }),
     ]);
+    await devices?.stop();
     engine?.stop();
     database?.close();
   };
@@ -99,6 +121,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       onError: (error) => logger.error("lease engine:", error),
     });
     engine.start();
+    if (options.devices !== undefined) {
+      devices = options.devices;
+      const clock = options.clock ?? systemClock;
+      await devices.start((event) => onDeviceEvent(event, repo, clock, logger));
+    }
     const services = { repo, engine };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
@@ -108,7 +135,15 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     const url = `http://${host}:${address.port}`;
     logger.warn(openModeWarning(url));
     logger.info(`boardyard ${SERVER_VERSION} listening on ${url}; admin socket ${config.adminSocket}`);
-    return { url, port: address.port, adminSocket: config.adminSocket, engine, repo, close };
+    return {
+      url,
+      port: address.port,
+      adminSocket: config.adminSocket,
+      engine,
+      repo,
+      devices: devices ?? null,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
@@ -150,7 +185,12 @@ export async function main(args: readonly string[]): Promise<number> {
   }
   let server: RunningServer;
   try {
-    server = await startServer(loadConfig(process.env));
+    const config = loadConfig(process.env);
+    const linux = process.platform === "linux";
+    server = await startServer(config, linux ? { devices: new LinuxDeviceSource({ logger: consoleLogger }) } : {});
+    if (!linux) {
+      consoleLogger.warn(`device detection is off: it reads Linux sysfs and udev, and this is ${process.platform}`);
+    }
   } catch (error) {
     // These carry a message written for the owner; anything else is a bug or an environment problem, logged with
     // its stack (a file system without WAL mode, a port in use).

@@ -213,7 +213,9 @@ describe("carve-outs and the catch-all rule", () => {
   test("devices/sim belongs to the simulated boards, not to board detection", () => {
     const r = repo();
     r.write("packages/server/src/devices/sim/esp32sim-transport.ts", "x\n");
-    r.write("docs/features/boards-technical.md", "# Boards\n");
+    // Both F1 documents are linked by other documents, so the edit keeps the real text and its headings.
+    const boards = "docs/features/boards-technical.md";
+    r.write(boards, `${readFileSync(join(REPO, boards), "utf8")}\nChanged.\n`);
     r.commit("sim");
     const result = r.check();
     assertFails(result, "F13");

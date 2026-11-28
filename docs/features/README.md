@@ -11,6 +11,7 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 | Authentication and scopes | [auth-user.md](auth-user.md) | [auth-technical.md](auth-technical.md) | `packages/server/src/auth/` |
 | Admin CLI (`boardyard admin`) | [admin-cli-user.md](admin-cli-user.md) | [admin-cli-technical.md](admin-cli-technical.md) | `packages/server/src/admin/` |
 | Leases, tickets and the queue | none yet: no agent route serves the lease engine | [leases-technical.md](leases-technical.md) | `packages/server/src/leases/` |
+| Boards and slots (device detection) | [boards-user.md](boards-user.md) | [boards-technical.md](boards-technical.md) | `packages/server/src/devices/` (except `sim/`), `packages/server/src/drivers/`, `packages/server/src/boards/` |
 
 Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
 

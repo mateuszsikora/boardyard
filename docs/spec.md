@@ -130,6 +130,7 @@ A board's identity is a pair: slot (where it is) and fingerprint (what it is). C
 | generic-serial | any other tty | none | serial, power |
 
 - The driver contract is shared: `match`, `probe`, `reset`, `enterBootloader`, `flash`, optionally `erase`. A new family is a new module, with no changes elsewhere.
+- `sim` is the one family without a driver of its own: its boards are simulated ESP chips, which the esp driver drives through the esp32sim transport instead of a tty (section Virtual boards), and only selectors that name the family get them.
 - Probe resets the board. We run it only on plug-in and in the healthcheck of free boards, never under an active lease.
 - For native USB (S3, C3, C6) the fingerprint is the MAC, and the device disappears and comes back on reset. A `remove` event during a driver operation does not remove the board; we wait up to 10 s for it to return in the same slot.
 - Physically moving a board to another slot gives it a new slot identity, but UI tags are bound to the fingerprint, so they follow the board.
@@ -340,13 +341,16 @@ The RPi's WiFi access point and Bluetooth adapter are resources with the same mo
 
 ## Virtual boards (simulator)
 
-An ESP32 simulator exposed through the same API and tunnel as silicon: `farm run --chip esp32c6` hits a real board once and the simulator once (`--family sim`), and the difference shows in the log diff. An extension after v1.
+An ESP32 simulator exposed through the same API and tunnel as silicon: `farm run --chip esp32c6` hits a real board once and the simulator once (`--family sim`), and the difference shows in the log diff. In v1 the farm runs the simulators itself, as esp32sim processes on the RPi, and the owner defines virtual boards through an owner operation of the API, used by `boardyard admin` and by a form in the UI. A provider on another machine (below) is an extension after v1.
 
-- The simulator does not have to run on the RPi. On any machine (e.g. a more powerful PC) a "provider" process runs, connects to the farm with a provider-type token, and registers virtual boards.
-- The farm treats them like boards of the `sim` driver: lease, queue, timestamped log, flash. The tunnel is forwarded to the provider; the RPi only relays traffic.
-- Provider disconnected: its boards get status `offline`, and active leases end with `board_removed`.
-- It also provides an environment for testing the farm itself in CI, without hardware.
-- The provider contract (registration, capabilities, serial stream) is designed together with the tunnel so it doesn't need reworking later.
+- The owner defines the virtual boards in the UI (chip, MAC, initial flash image), on any farm, the production one included; the server has no switch that turns simulation on. A board's simulator starts when a lease needs it, not when the server starts.
+- A virtual board has the family `sim`, set by the farm. A selector gets one only when it asks for it, with `family: sim` (`--family sim`) or the board's ID, so `--chip esp32c6` alone always means silicon, and an agent always sees which kind it got. A virtual board is also where code that may hang a board can be tried first: a hung simulator needs no one to cut its power.
+- The farm treats them like any other board, driven by the esp driver over the simulated transport: lease, queue, timestamped log, flash, cleanup.
+- Virtual boards also provide an environment for testing the farm itself in CI, without hardware: the end-to-end suite defines its virtual boards through the same owner operation as the UI.
+- After v1, a provider: the simulator does not have to run on the RPi. On any machine (e.g. a more powerful PC) a "provider" process runs, connects to the farm with a provider-type token, and runs the simulators of virtual boards.
+  - With a provider, the tunnel is forwarded to it; the RPi only relays traffic.
+  - When a provider disconnects, its boards get status `offline`, and active leases end with `board_removed`.
+  - The provider contract (registration, capabilities, serial stream) is designed together with the tunnel so it doesn't need reworking later.
 
 ## Auth
 
@@ -437,6 +441,7 @@ SQLite in `/data` (WAL mode), migrations at startup. Everything that must surviv
 | slot | hub, port, power backend, test result (unverified / none / per-port / ganged), test date | |
 | board | ID, family, chip, fingerprint (MAC / USB serial), interfaces, recoverable, last slot, baseline eFuse dump | Tags and settings follow the fingerprint |
 | board_settings | tags, note, eFuse protection, "don't power off", post-lease cleanup, excluded from pool | Edited in the UI |
+| sim_board | chip, MAC, initial flash image | Virtual boards the owner defines; each one is a board of family `sim` |
 | resource | type (wifi-ap / ble), interface, settings | Network resources |
 | lease | ID, owner (token or user), resources, start, end, end reason | History; active and long leases restored after restart; mode (normal / long / hold), until |
 | event | type, level, board/lease, content, read | UI notifications and (stage 2) webhook |

@@ -88,7 +88,7 @@ async function plugCp2102At4(sys: string, source: string) {
 
 describe("UdevMonitorParser", () => {
   it("splits the recorded udevadm output into its events, across chunk boundaries", async () => {
-    const log = await readFile(join(FIXTURE, "udevadm-monitor.log"), "utf8");
+    const log = await readFile(join(FIXTURE, "udevadm-monitor.txt"), "utf8");
     const parser = new UdevMonitorParser();
     const events = [...parser.push(log.slice(0, 1000)), ...parser.push(log.slice(1000))];
     expect(events.map((e) => [e.action, e.subsystem])).toEqual([
@@ -131,7 +131,7 @@ describe("LinuxDeviceSource", () => {
     await t.start();
     t.events.length = 0;
     await unplugCp2102(t.sys);
-    const log = await readFile(join(FIXTURE, "udevadm-monitor.log"), "utf8");
+    const log = await readFile(join(FIXTURE, "udevadm-monitor.txt"), "utf8");
     t.monitors[0]?.stdout.write(log.slice(0, log.indexOf("UDEV  [8131")));
     await vi.waitFor(() => expect(t.clock.pending).toBeGreaterThan(1));
     expect(t.events).toEqual([]);

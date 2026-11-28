@@ -3,7 +3,7 @@
 Test data for the device layer (`packages/server/src/devices/`): a sysfs tree with a TP-Link UH720 and a hotplug event log.
 
 - `sys/` is what `readSysfs` reads: `bus/usb/devices/*` and `class/tty/*` as relative symlinks into `devices/`, with the attribute files the reader uses (`idVendor`, `idProduct`, `bDeviceClass`, `speed`, `busnum`, `devnum`, `serial`, `product`, `manufacturer`, `bInterfaceNumber`), the hub ports (`<hub>-port<N>`) with their `peer` links and `connect_type` (`hotplug` everywhere), and the interfaces' `driver` links.
-- `udevadm-monitor.log` is the output of `udevadm monitor --udev --property --subsystem-match=tty --subsystem-match=usb` while the CP2102 board in `1-2.1.3` is unplugged and plugged back.
+- `udevadm-monitor.txt` (not `.log`, which `.gitignore` leaves out) is the output of `udevadm monitor --udev --property --subsystem-match=tty --subsystem-match=usb` while the CP2102 board in `1-2.1.3` is unplugged and plugged back.
 
 The tree holds:
 
@@ -20,4 +20,4 @@ The tree holds:
 
 Two non-USB ttys (`tty0`, `ttyS0`) check that the reader skips them.
 
-TODO(owner): both files are written by hand after the kernel's layout and the spec's UH720 port map (`docs/spec.md`, "Hardware and environment"), not captured, because the RPi was not reachable when plan U5 was built. Replace them with a capture from the RPi with the UH720: run `../capture-sysfs.sh <dir>/sys` on the host with boards plugged in, and `udevadm monitor --udev --property --subsystem-match=tty --subsystem-match=usb > udevadm-monitor.log` while you unplug and replug one. The tests in `packages/server/test/devices/` name the USB paths and slots they expect, so a capture with another layout (the UH720 behind the Raspberry Pi 4's own hub, which `topology.test.ts` already models on `FakeDeviceSource`) needs their expectations changed too.
+TODO(owner): both files are written by hand after the kernel's layout and the spec's UH720 port map (`docs/spec.md`, "Hardware and environment"), not captured, because the RPi was not reachable when plan U5 was built. Replace them with a capture from the RPi with the UH720: run `../capture-sysfs.sh <dir>/sys` on the host with boards plugged in, and `udevadm monitor --udev --property --subsystem-match=tty --subsystem-match=usb > udevadm-monitor.txt` while you unplug and replug one. The tests in `packages/server/test/devices/` name the USB paths and slots they expect, so a capture with another layout (the UH720 behind the Raspberry Pi 4's own hub, which `topology.test.ts` already models on `FakeDeviceSource`) needs their expectations changed too.

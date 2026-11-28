@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/*.md", "!**/*.yaml", "!**/*.yml", "!packages/server/drizzle"]
+    "includes": [
+      "**",
+      "!**/*.md",
+      "!**/*.yaml",
+      "!**/*.yml",
+      "!packages/server/drizzle",
+      "!packages/server/openapi.json"
+    ]
   },
   "formatter": {
     "enabled": true,

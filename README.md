@@ -4,6 +4,8 @@ A zero-configuration farm of ESP dev boards on a Raspberry Pi. Agents, and the p
 
 boardyard is in development and has no release yet. The repository holds the specification, the plan for v1, and the workspace the code is being built in.
 
+The first milestone (M1) is for development only: its server has no authentication, so every client that reaches it can use and administer the farm. It refuses to start unless `BOARDYARD_INSECURE_OPEN=1` is set; run it only on a development network. Accounts and agent tokens arrive with M2. See [the server](docs/features/server-user.md) and [authentication](docs/features/auth-user.md).
+
 ## Documentation
 
 - [Specification](docs/spec.md): what boardyard is for and what v1 does.

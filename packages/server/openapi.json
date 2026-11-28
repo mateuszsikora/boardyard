@@ -1,0 +1,1224 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "boardyard",
+    "version": "v1",
+    "description": "The boardyard farm API. Errors use the Error body; x-boardyard-scope says who may call an operation: public (anyone), agent (an agent token or the owner's session), owner (the owner's session or the admin socket)."
+  },
+  "components": {
+    "schemas": {
+      "VersionResponse": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$",
+            "description": "Semantic version, e.g. 0.3.1 or 1.0.0-rc.1."
+          },
+          "apis": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^v\\d+$"
+            },
+            "minItems": 1,
+            "description": "API versions the server serves, e.g. [\"v1\"]; a client checks that its own is listed."
+          },
+          "clients": {
+            "$ref": "#/components/schemas/ClientRange"
+          }
+        },
+        "required": [
+          "server",
+          "apis",
+          "clients"
+        ]
+      },
+      "ClientRange": {
+        "type": "object",
+        "properties": {
+          "min": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$",
+            "description": "Oldest supported client version, inclusive."
+          },
+          "below": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$",
+            "description": "First unsupported client version: the lowest prerelease of the minor after the server's (0.4.0-0 for 0.3.2), or the server's own release for a prerelease server (0.4.0 for 0.4.0-rc.1)."
+          }
+        },
+        "required": [
+          "min",
+          "below"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "description": "Error response body."
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "unauthorized",
+                  "forbidden",
+                  "not_found",
+                  "lease_not_owned",
+                  "ticket_not_owned",
+                  "lease_ended",
+                  "ticket_expired",
+                  "ticket_cancelled",
+                  "no_matching_board",
+                  "long_lease_limit",
+                  "lease_limit",
+                  "board_required",
+                  "board_not_in_lease",
+                  "capability_missing",
+                  "board_busy_operation",
+                  "tunnel_in_use",
+                  "board_unavailable",
+                  "payload_too_large",
+                  "image_rejected",
+                  "flash_failed",
+                  "operation_failed",
+                  "interrupted",
+                  "cursor_expired",
+                  "client_outdated",
+                  "internal_error",
+                  "queue_timeout",
+                  "server_unreachable"
+                ]
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Refines the code, e.g. the end reason for lease_ended."
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "Always sent by the server; filled from the code's row when missing."
+          },
+          "hint": {
+            "type": "string",
+            "description": "Always sent by the server; filled from the code's row when missing."
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "BoardList": {
+        "type": "object",
+        "properties": {
+          "boards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Board"
+            }
+          }
+        },
+        "required": [
+          "boards"
+        ]
+      },
+      "Board": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Driver family, e.g. esp or generic-serial."
+          },
+          "chip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Null for generic-serial boards."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "free",
+              "leased",
+              "power_cycling",
+              "cleaning",
+              "probing",
+              "unidentified",
+              "error",
+              "disabled",
+              "powered_off",
+              "tainted",
+              "unreachable",
+              "offline"
+            ]
+          },
+          "unavailableReason": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "leased",
+                  "held",
+                  "reserved",
+                  "cleaning",
+                  "probing",
+                  "power_cycling",
+                  "disabled",
+                  "error",
+                  "flash_worn",
+                  "tainted",
+                  "unreachable",
+                  "offline"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "For people, e.g. `eFuse changed after a lease`."
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "description": "Why the board cannot be granted now; null if it can."
+          },
+          "fingerprint": {
+            "$ref": "#/components/schemas/Fingerprint"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "Slot of the interface the tunnel uses; the last slot while offline."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardInterface"
+            }
+          },
+          "recoverable": {
+            "type": "boolean",
+            "description": "True when the board has a UART bridge, so firmware cannot lock it out."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "power": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "fake",
+                  "uhubctl"
+                ]
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "unverified",
+                  "none",
+                  "per-port",
+                  "ganged"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "on",
+                  "off",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "backend",
+              "verdict",
+              "state"
+            ],
+            "description": "Power of the board's slot; null while offline."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flashSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "Flash size in bytes, when the probe reports it."
+          },
+          "holder": {
+            "$ref": "#/components/schemas/Holder"
+          },
+          "queueLength": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Waiting tickets whose selector matches this board."
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "chip",
+          "status",
+          "unavailableReason",
+          "fingerprint",
+          "slot",
+          "interfaces",
+          "recoverable",
+          "capabilities",
+          "power",
+          "tags",
+          "note",
+          "flashSize",
+          "holder",
+          "queueLength",
+          "health"
+        ]
+      },
+      "Fingerprint": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "mac",
+              "usb-serial",
+              "slot"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ]
+      },
+      "BoardInterface": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "uart",
+              "usb-serial-jtag",
+              "usb-cdc"
+            ],
+            "description": "uart: a USB-UART bridge; usb-serial-jtag: Espressif native USB-Serial/JTAG; usb-cdc: any other USB serial device."
+          },
+          "slot": {
+            "type": "string",
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "Slot: <hub USB path>:<port>, e.g. 1-2.1:3, or usb<bus>:<port> on a root hub, e.g. usb1:1."
+          },
+          "vid": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{4}$"
+          },
+          "pid": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{4}$"
+          },
+          "serial": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "USB serial number, when the device reports one."
+          },
+          "tty": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Device node on the server, e.g. /dev/ttyACM0; null while absent."
+          },
+          "present": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "slot",
+          "vid",
+          "pid",
+          "serial",
+          "tty",
+          "present"
+        ]
+      },
+      "Capabilities": {
+        "type": "object",
+        "properties": {
+          "serial": {
+            "type": "boolean"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "bootloader": {
+            "type": "boolean"
+          },
+          "flash": {
+            "type": "boolean"
+          },
+          "power": {
+            "type": "boolean"
+          },
+          "power_cycle": {
+            "type": "string",
+            "enum": [
+              "real",
+              "emulated",
+              "none"
+            ]
+          },
+          "jtag": {
+            "type": "boolean"
+          },
+          "efuse_writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "serial",
+          "reset",
+          "bootloader",
+          "flash",
+          "power",
+          "power_cycle",
+          "jtag",
+          "efuse_writable"
+        ]
+      },
+      "Holder": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "leaseId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Lease ID, opaque."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long",
+              "hold"
+            ]
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "idleExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "hardExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          }
+        },
+        "required": [
+          "owner",
+          "leaseId",
+          "mode",
+          "since",
+          "idleExpiresAt",
+          "hardExpiresAt",
+          "until"
+        ]
+      },
+      "Owner": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "token",
+              "owner"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Token name, e.g. laptop-claude, or `owner`."
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "flashWear": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "estimatedPercent": {
+                "type": "number",
+                "minimum": 0
+              },
+              "ratedCycles": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "lowerBound": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ],
+                "description": "Writes through the tunnel or by firmware at runtime are not counted."
+              }
+            },
+            "required": [
+              "estimatedPercent",
+              "ratedCycles",
+              "lowerBound"
+            ],
+            "description": "Wear caused by the farm (lower bound); null for boards without flash tracking."
+          },
+          "lastVerify": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "at",
+              "ok"
+            ]
+          },
+          "lastSelfTest": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "flash": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "fail"
+                ]
+              },
+              "psram": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "PSRAM size reported by the idle firmware, e.g. 8MB; null without."
+              }
+            },
+            "required": [
+              "at",
+              "flash",
+              "psram"
+            ]
+          },
+          "lastDeepTest": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "at",
+              "ok"
+            ]
+          },
+          "odometer": {
+            "$ref": "#/components/schemas/Odometer"
+          }
+        },
+        "required": [
+          "flashWear",
+          "lastVerify",
+          "lastSelfTest",
+          "lastDeepTest",
+          "odometer"
+        ]
+      },
+      "Odometer": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "fingerprint",
+              "slot"
+            ],
+            "description": "`slot` for weak fingerprints: the history stays with the slot."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "leases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "leasedSeconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "poweredSeconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "flashWrites": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "eraseCycles": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Highest erase count of any flash sector."
+          },
+          "cleanups": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resets": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "powerCycles": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failures": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Failures by kind, e.g. verify, self_test."
+          }
+        },
+        "required": [
+          "scope",
+          "since",
+          "leases",
+          "leasedSeconds",
+          "poweredSeconds",
+          "flashWrites",
+          "eraseCycles",
+          "cleanups",
+          "resets",
+          "powerCycles",
+          "failures"
+        ]
+      },
+      "FarmStatus": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$",
+            "description": "Semantic version, e.g. 0.3.1 or 1.0.0-rc.1."
+          },
+          "leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeaseSummary"
+            },
+            "description": "Active leases of every mode (normal, long, hold), oldest first."
+          },
+          "queuedTickets": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Tickets waiting in the queue."
+          }
+        },
+        "required": [
+          "server",
+          "leases",
+          "queuedTickets"
+        ]
+      },
+      "LeaseSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Lease ID, opaque."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "busy",
+              "power_cycling",
+              "reenumerating",
+              "recovering",
+              "ended"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long",
+              "hold"
+            ]
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ticketId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "The ticket the lease was granted from; null when granted at once."
+          },
+          "boards": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "minItems": 1,
+            "description": "Boards of the lease, in item order."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "idleExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "hardExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "ended": {
+            "$ref": "#/components/schemas/LeaseEnd"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "mode",
+          "owner",
+          "label",
+          "ticketId",
+          "boards",
+          "createdAt",
+          "idleExpiresAt",
+          "hardExpiresAt",
+          "until",
+          "ended"
+        ]
+      },
+      "LeaseEnd": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "released",
+              "expired_idle",
+              "expired_max",
+              "expired_until",
+              "revoked_by_user",
+              "board_removed",
+              "board_replaced",
+              "board_error",
+              "server_restart"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Refines the reason, e.g. token_expired for revoked_by_user."
+          },
+          "boardId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "The board that caused the end, for board_* reasons."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          }
+        },
+        "required": [
+          "reason",
+          "detail",
+          "boardId",
+          "at"
+        ]
+      },
+      "LeaseSettings": {
+        "type": "object",
+        "properties": {
+          "maxDuration": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hard limit of a normal lease, counted from the grant."
+          },
+          "ticketTtl": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "A ticket without a heartbeat for this long leaves the queue."
+          },
+          "leaseLimitPerToken": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Active leases plus queued tickets one token may hold; holds and the owner are not counted."
+          }
+        },
+        "required": [
+          "maxDuration",
+          "ticketTtl",
+          "leaseLimitPerToken"
+        ]
+      },
+      "LeaseSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "maxDuration": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "ticketTtl": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "leaseLimitPerToken": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenApiDocument": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
+    "parameters": {}
+  },
+  "paths": {
+    "/api/version": {
+      "get": {
+        "operationId": "getVersion",
+        "summary": "Server version and the supported client range",
+        "x-boardyard-scope": "public",
+        "responses": {
+          "200": {
+            "description": "The server version and the client versions it supports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Liveness check for the container healthcheck",
+        "x-boardyard-scope": "public",
+        "responses": {
+          "200": {
+            "description": "The server is up and answering.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards": {
+      "get": {
+        "operationId": "listBoards",
+        "summary": "List boards",
+        "x-boardyard-scope": "agent",
+        "responses": {
+          "200": {
+            "description": "Every board the farm knows, present or not, ordered by ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "Active leases of every mode and the queue, to check before an update",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Active leases of every mode, and how many tickets wait.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FarmStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}/force-release": {
+      "post": {
+        "operationId": "forceReleaseLease",
+        "summary": "End any lease as the owner (revoked_by_user)",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lease, ended with reason revoked_by_user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "operationId": "getSettings",
+        "summary": "Lease settings in force",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "The lease settings in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateSettings",
+        "summary": "Change lease settings",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaseSettingsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The lease settings in force after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "summary": "The OpenAPI document of this API",
+        "x-boardyard-scope": "agent",
+        "responses": {
+          "200": {
+            "description": "This OpenAPI 3.1 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenApiDocument"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {}
+}

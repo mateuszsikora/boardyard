@@ -1,0 +1,83 @@
+// The HTTP app (plan U4): security headers, the error format, the principal seam and the scope check in front of
+// every route, and the routes, each defined from its registry entry. The same app serves TCP and, with the admin
+// principal, the admin socket. Documented in docs/features/server-technical.md.
+
+import { OPERATIONS, type OperationSpec, operationResolver } from "@boardyard/shared";
+import { OpenAPIHono } from "@hono/zod-openapi";
+import { secureHeaders } from "hono/secure-headers";
+import { registerAdminRoutes } from "./api/admin.ts";
+import { registerBoardRoutes } from "./api/boards.ts";
+import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
+import { registerOpenApiRoute } from "./api/openapi.ts";
+import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
+import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
+import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
+import type { Repository } from "./db/repository.ts";
+import type { LeaseEngine } from "./leases/engine.ts";
+import { consoleLogger, type Logger } from "./log.ts";
+
+/** What the middleware puts on the context for the handlers. */
+export type AppEnv = {
+  Variables: {
+    /** The caller, or null without credentials (only `public` routes then run). */
+    principal: Principal | null;
+    /** The registry entry of the route, once the scope check found it. */
+    operation: OperationSpec;
+  };
+};
+
+/** The state the handlers work on. */
+export type Services = { repo: Repository; engine: LeaseEngine };
+
+export type AppOptions = {
+  resolve: PrincipalResolver;
+  /** Null builds an app whose handlers must not run: the OpenAPI document needs the routes only. */
+  services: Services | null;
+  version?: string;
+  logger?: Logger;
+  /** The operation registry; tests pass a smaller one to see the startup check fail. */
+  operations?: readonly OperationSpec[];
+};
+
+/**
+ * Content-Security-Policy and the other headers of the spec's security NFR. HSTS is off: v1 serves plain HTTP on
+ * the home network, and HSTS on a host that later serves HTTP again would lock browsers out of it.
+ */
+const SECURITY_HEADERS = secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"],
+    baseUri: ["'self'"],
+    formAction: ["'self'"],
+    frameAncestors: ["'none'"],
+    objectSrc: ["'none'"],
+  },
+  xFrameOptions: "DENY",
+  strictTransportSecurity: false,
+});
+
+/**
+ * Builds the app. Throws UnregisteredRouteError when a route is missing from `operations`, so no route without a
+ * scope can ship (plan KTD13).
+ */
+export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
+  const operations = options.operations ?? OPERATIONS;
+  const version = options.version ?? SERVER_VERSION;
+  const services = () => {
+    if (options.services === null) throw new Error("createApp: this app was built without services");
+    return options.services;
+  };
+  const app = new OpenAPIHono<AppEnv>({ defaultHook: validationHook });
+  app.onError(errorHandler(options.logger ?? consoleLogger));
+  app.notFound(notFoundHandler);
+  app.use("*", SECURITY_HEADERS);
+  app.use("*", principalMiddleware(options.resolve));
+  app.use("*", scopeMiddleware(operationResolver(operations)));
+
+  registerVersionRoutes(app, version);
+  registerBoardRoutes(app, services);
+  registerAdminRoutes(app, services, version);
+  registerOpenApiRoute(app);
+
+  checkRoutesRegistered(app.routes, operations);
+  return app;
+}

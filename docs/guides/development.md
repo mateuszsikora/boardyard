@@ -2,7 +2,7 @@
 
 For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the workspace layout, the commands, CI, and releases.
 
-The repository holds the specification, the plan, the documentation tooling, and the pnpm workspace of plan U1 with its four packages. `packages/shared` holds the wire contract (plan U2) and `packages/server` its database layer (plan U3); `packages/web` and `packages/cli` are stubs. Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
+The repository holds the specification, the plan, the documentation tooling, and the pnpm workspace of plan U1 with its four packages. `packages/shared` holds the wire contract (plan U2), and `packages/server` the server: its database layer (plan U3), the lease engine (plan U9), and the runtime, HTTP app and admin CLI (plan U4); `packages/web` and `packages/cli` are stubs. Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
 
 ## Setup
 
@@ -25,7 +25,7 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 | `package.json` | The workspace root: scripts, the development tools (`@biomejs/biome`, `typescript`, `vitest`, `@types/node`), `engines` and `packageManager`. |
 | `pnpm-workspace.yaml` | Lists the packages (`packages/*`), sets `engineStrict: true`, and lists in `allowBuilds` which dependencies may run install scripts: none today, and `esbuild: false` denies the one drizzle-kit brings ([the decision](../decisions/tooling.md#install-scripts-stay-off-unless-a-package-needs-one)). A new dependency with an install script fails `pnpm install` with `ERR_PNPM_IGNORED_BUILDS` until it is added there. |
 | `packages/shared` | `@boardyard/shared`: the contract shared by server, CLI and UI (plan KTD1): zod schemas, error and exit codes, the operation registry. Its `package.json` exports `./src/index.ts` with no build step, and it depends on `zod` 4. What it holds is in [the API technical document](../features/api-technical.md). |
-| `packages/server` | `@boardyard/server`: the server. So far its database layer in `src/db/` and the migrations in `drizzle/`, described in [the server technical document](../features/server-technical.md). Depends on `@boardyard/shared` (`workspace:*`), `better-sqlite3` 13.2.0 (prebuilt binaries, no install script) and `drizzle-orm` 0.45.4; `drizzle-kit` 0.31.11 and `@types/better-sqlite3` are development dependencies, and `drizzle.config.ts` configures drizzle-kit. |
+| `packages/server` | `@boardyard/server`: the server, with the `boardyard` command (`bin`: `src/main.ts`), described in [the server technical document](../features/server-technical.md). Depends on `@boardyard/shared` (`workspace:*`), `better-sqlite3` 13.2.0 (prebuilt binaries, no install script), `drizzle-orm` 0.45.4, `hono` 4.13.23, `@hono/zod-openapi` 1.6.3 (routes with zod schemas and the OpenAPI document), `@hono/node-server` 2.1.11 (Node's `http` server for Hono), and `zod` 4.6.7, the same version as `@boardyard/shared`, so `@hono/zod-openapi` reads the shared schemas with the zod they were built with; `drizzle-kit` 0.31.11 and `@types/better-sqlite3` are development dependencies, and `drizzle.config.ts` configures drizzle-kit. `openapi.json` is the generated OpenAPI document, committed. |
 | `packages/web` | `@boardyard/web`: the web UI. Stub. |
 | `packages/cli` | `@kolektiv/boardyard`: the `farm` CLI and MCP server, the name it will be published under. Stub, depending only on `@boardyard/shared` (`workspace:*`). |
 | `tsconfig.base.json` | Compiler settings every project extends. |
@@ -35,7 +35,7 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 | `packages/server/drizzle.config.ts` | drizzle-kit's configuration (dialect, schema file, output folder). The server's `tsconfig.json` includes it next to `src` and `test`. |
 | `.editorconfig` | UTF-8, LF, two spaces, final newline, no trailing whitespace. |
 
-Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). All packages are `private`. `packages/shared` and `packages/server` have a `typecheck` script, and `packages/server` also `db:generate`; the stubs have no scripts.
+Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). All packages are `private`. `packages/shared` and `packages/server` have a `typecheck` script, and `packages/server` also `start` (`node src/main.ts`), `db:generate` and `openapi`; the stubs have no scripts.
 
 ### TypeScript
 
@@ -47,7 +47,7 @@ A package is type-checked once it has a `typecheck` script. `tsc` fails on a pro
 
 ### Lint and format
 
-Biome 2.6 lints (the `recommended` preset), sorts imports and formats TypeScript, JavaScript and JSON: double quotes, semicolons, trailing commas, two spaces, lines up to 120 columns. It skips files that `.gitignore` lists, Markdown and YAML ([the decision](../decisions/tooling.md#biome-lints-and-formats-code-and-json-markdown-and-yaml-are-not-formatted)), and the migrations drizzle-kit generates in `packages/server/drizzle/` ([the decision](../decisions/tooling.md#biome-skips-the-generated-migrations)).
+Biome 2.6 lints (the `recommended` preset), sorts imports and formats TypeScript, JavaScript and JSON: double quotes, semicolons, trailing commas, two spaces, lines up to 120 columns. It skips files that `.gitignore` lists, Markdown and YAML ([the decision](../decisions/tooling.md#biome-lints-and-formats-code-and-json-markdown-and-yaml-are-not-formatted)), the migrations drizzle-kit generates in `packages/server/drizzle/` ([the decision](../decisions/tooling.md#biome-skips-the-generated-migrations)), and the generated `packages/server/openapi.json`, which a test compares byte for byte with the generator's output ([the decision](../decisions/api.md#the-openapi-document-is-committed-and-checked-by-a-test)).
 
 ### Tests
 
@@ -64,6 +64,8 @@ Run from the repository root.
 | `pnpm lint:fix` | `biome check --write .`: applies the formatting, the import order and the safe lint fixes. |
 | `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (`packages/shared` and `packages/server` today). |
 | `pnpm --filter @boardyard/server db:generate` | `drizzle-kit generate` in `packages/server`: writes a migration for the changes to `src/db/schema.ts` into `packages/server/drizzle/`, or prints `No schema changes, nothing to migrate` when there are none. `--name <name>` names the file. See [the server technical document](../features/server-technical.md#interfaces). |
+| `pnpm --filter @boardyard/server openapi` | `node src/main.ts openapi --out openapi.json` in `packages/server`: regenerates the committed OpenAPI document after a route or schema change; `test/api/version.test.ts` fails until it is run. |
+| `BOARDYARD_INSECURE_OPEN=1 BOARDYARD_DATA_DIR=./data BOARDYARD_PORT=8080 node packages/server/src/main.ts` | Runs a development server with its data in `./data`; see [the server user document](../features/server-user.md). |
 | `pnpm test` | `vitest run`: the tests of every package. |
 | `pnpm commits:check`, or `node scripts/check-commits.ts [--base REF] [--head REF] [--title TITLE]` | Checks the commit messages since `origin/main` (else `main`) against [the commit rules](../../CONTRIBUTING.md#commits), and a pull request title with `--title`. See [below](#the-commit-message-check). |
 | `pnpm docs:check`, or `node scripts/check-docs.ts [--base REF] [-v]` | Runs the documentation check against `origin/main` (else `main`). See [the documentation guide](documentation.md#the-check). |

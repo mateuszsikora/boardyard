@@ -1,6 +1,6 @@
 # Server runtime and database: technical
 
-How `packages/server` (`@boardyard/server`) stores its state: the SQLite database in the data directory, its Drizzle schema, the migrations applied at startup with a backup taken first, and the repository layer the domain core writes through (plan U3, plan KTD2, plan R7, plan R28). The rest of the server runtime (configuration, the HTTP app, the entry point that calls `openDatabase`) arrives with plan U4 and extends this document.
+How `packages/server` (`@boardyard/server`) stores its state: the SQLite database in the data directory, its Drizzle schema, the migrations applied at startup with a backup taken first, the repository layer the domain core writes through (plan U3, plan KTD2, plan R7, plan R28), and the clock every timer of the server runs on (plan KTD3). The rest of the server runtime (configuration, the HTTP app, the entry point that calls `openDatabase`) arrives with plan U4 and extends this document.
 
 Nothing a user sets reaches this code yet: the data directory is a parameter of `openDatabase`, and plan U4 adds the configuration that chooses it. There is no user document until then.
 
@@ -13,7 +13,8 @@ Nothing a user sets reaches this code yet: the data directory is a parameter of 
 | `src/db/migrate.ts` | `migrateDatabase`, `pendingMigrations`, `MigrationError`, `MIGRATIONS_FOLDER`, `MIGRATIONS_TABLE`. |
 | `src/db/backup.ts` | `backupDatabase`, `listBackups`, `pruneBackups`, `backupFileName`, `BACKUP_DIR`, `KEPT_BACKUPS`. |
 | `src/db/repository.ts` | The `Repository` class (transactions, settings, retention), `EVENT_RETENTION_MS`, `IDEMPOTENCY_KEY_TTL_MS`, and the `Transaction` and `Queryable` types. |
-| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, and `meta/_journal.json` with one snapshot per migration. |
+| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), and `meta/_journal.json` with one snapshot per migration. |
+| `src/clock.ts` | `Clock`, `systemClock`, `FakeClock`, `TimeoutHandle` and `MAX_TIMEOUT_MS` (see [Clock](#clock)). |
 | `drizzle.config.ts` | drizzle-kit's configuration: dialect `sqlite`, schema `./src/db/schema.ts`, output `./drizzle`. |
 
 Startup, as `openDatabase({ dataDir, now?, migrationsFolder? })` runs it:
@@ -45,6 +46,13 @@ A backup is an ordinary SQLite database in WAL mode. Opening it, even read-only,
 
 Everything committed after the backup was taken is lost.
 
+### Clock
+
+`src/clock.ts` is the clock the server injects wherever time matters (plan KTD3), so tests run on a fake one. A `Clock` has `now()`, the wall time as a `Date` (UTC; it can jump either way when NTP syncs, because the RPi has no RTC, so it is never used to measure time), `monotonic()`, milliseconds on a clock with an arbitrary origin that never goes back, and `setTimeout(callback, ms)` / `clearTimeout(handle)` on that monotonic clock. Deadlines are kept on the monotonic clock and converted to UTC only to store or show them.
+
+- `systemClock` uses `Date`, `performance.now()` and Node timers. Its timers are unref'd, so a pending one never keeps the process alive, and a delay longer than `MAX_TIMEOUT_MS` (2^31 − 1 ms, about 24.8 days, the longest Node's `setTimeout` takes) is split into several timeouts instead of firing at once.
+- `FakeClock(start = "2026-11-27T10:00:00Z")` moves only when told: `advance(ms)` moves both clocks and runs every timeout that falls due within the step, earliest first (ties in the order they were set), with both clocks at the timeout's due time while it runs, including timeouts that a callback sets within the step; a negative step throws a `RangeError` (`FakeClock.advance: time cannot go back`). `setWall(date)` moves wall time alone, like an NTP step, and runs nothing. `pending` counts the timeouts not yet run.
+
 ### Repository layer
 
 `new Repository(db)` wraps the Drizzle handle. Every method takes an optional last argument `q`, the database or an open transaction, so the domain core can call them inside its own transaction.
@@ -54,7 +62,7 @@ Everything committed after the backup was taken is lost.
 - `pruneEvents(now)` deletes events older than `EVENT_RETENTION_MS` (30 days), so `GET /events?since=` has a defined horizon. A notification (`notification = 1`) is kept while unread, and until 30 days after `read_at`. Returns the number of deleted rows.
 - `pruneIdempotencyKeys(now)` deletes idempotency keys older than `IDEMPOTENCY_KEY_TTL_MS` (10 minutes, plan KTD11). Returns the number of deleted rows.
 
-Nothing calls the pruning functions on a timer yet; the scheduler that does arrives with plan U9.
+The lease engine calls both every 10 minutes from its maintenance timer ([the leases technical document](leases-technical.md#startup-and-maintenance)).
 
 ## Schema
 
@@ -84,7 +92,7 @@ The database is `<dataDir>/boardyard.db`. Column names are snake_case. Times are
 
 **`lease_item`**: one resource of a lease (plan R6, plan KTD22). `id` (autoincrement), `lease_id` (→ `lease.id`, deleted with it), `position` (unique per lease), `kind` (`board`, `wifi-ap`, `ble`, `sim`), `board_id` (→ `board.id`) or `resource_id` (→ `resource.id`), `selector` (JSON, the selector as requested), `tunnel_flashed` (default 0; set once the agent flashed through the tunnel, so cleanup erases the whole flash, plan U12, plan U15), and the persisted line state of the item's tunnel (plan KTD8, plan KTD20): `baud`, `dtr`, `rts`, `telnet_state` (JSON `{options}`). A CHECK (`lease_item_target`) requires `board_id` and no `resource_id` for a `board` item, and the reverse for any other kind ([the decision](../decisions/server.md#lease-and-ticket-items-name-a-board-or-a-resource)). Indexed on `board_id`.
 
-**`ticket`**: a place in the queue. `id` (primary key), `owner_kind`, `owner_name`, `state` (a `TicketState`), `queue_order` (unique; lower is older), `mode` (`normal`, `long`), `idle_timeout`, `until`, `label`, `created_at`, `last_heartbeat_at` (null for owner tickets, plan KTD12; written at most once per 30 s), `starving_since`, `lease_id` (→ `lease.id`, the granted lease), `ended_at`, `end_error_code` (e.g. `no_matching_board`). Indexed on `state`.
+**`ticket`**: a place in the queue. `id` (primary key), `owner_kind`, `owner_name`, `state` (a `TicketState`), `queue_order` (unique; lower is older), `mode` (`normal`, `long`), `idle_timeout`, `until`, `label`, `created_at`, `last_heartbeat_at` (null for owner tickets, plan KTD12; written at most once per 30 s), `starving_since`, `lease_id` (→ `lease.id`, the granted lease), `ended_at`, `end_error_code` (e.g. `no_matching_board`), `end_reason` (refines the code: who cancelled the ticket, `client`, `owner`, `token_revoked` or `token_expired`; added by `0001_ticket_end_reason.sql`). Indexed on `state`.
 
 **`ticket_item`**: one selector of a ticket. `id` (autoincrement), `ticket_id` (→ `ticket.id`, deleted with it), `position` (unique per ticket), `kind`, `selector` (JSON), `reserved_board_id` (→ `board.id`, unique: the board held for a starving ticket, plan U32) and `reserved_at`.
 
@@ -130,7 +138,7 @@ A missing or broken migrations folder is a deployment error, also thrown as a pl
 
 | Test file | What it covers |
 |---|---|
-| `packages/server/test/db/migrate.test.ts` | `openDatabase` on an empty data directory (WAL, `synchronous = FULL`, foreign keys on, every table, no backup); a pending migration backs up first, the backup has the old schema and the data, and the migrated database (version N+1) keeps the data of version N; no backup when nothing is pending; a transaction committed only in the WAL file (connection left open, autocheckpoint off) is in the backup although a copy of the main file lacks it; a failing migration is rolled back, the error message names the backup, and the same server starts again on the database; a migration leaving a dangling foreign key is rolled back; a database from a newer server is refused; only the newest 3 backups are kept, and the `-wal` and `-shm` files next to a deleted one go with it; the backup just written is kept although a clock that is behind names it older than the three before it; a planted `.partial` file is deleted by the next backup and an unrelated file is kept; an old `.partial` file is deleted even when the backup after it fails (a non-empty directory at the new backup's path makes the rename fail), and the failed backup's own `.partial` file is deleted too; a failing backup (a file in place of `backups/`) is a `MigrationError` and applies nothing; a migration that rebuilds `board` the way drizzle-kit does (`__new_board`, copy, drop, rename) keeps the `board_settings` and `board_interface` rows and the `ON DELETE CASCADE` reference, which drizzle's own `migrate()` would delete; `openSqlite(":memory:")` is refused because it cannot use WAL. Pending migrations come from a copy of `drizzle/` with extra SQL files (`test/db/helpers.ts`). |
+| `packages/server/test/db/migrate.test.ts` | `openDatabase` on an empty data directory (WAL, `synchronous = FULL`, foreign keys on, every table, no backup); a pending migration backs up first, the backup has the old schema and the data, and the migrated database (version N+1) keeps the data of version N; no backup when nothing is pending; a transaction committed only in the WAL file (connection left open, autocheckpoint off) is in the backup although a copy of the main file lacks it; a failing migration is rolled back, the error message names the backup, and the same server starts again on the database; a migration leaving a dangling foreign key is rolled back; a database from a newer server is refused; only the newest 3 backups are kept, and the `-wal` and `-shm` files next to a deleted one go with it; the backup just written is kept although a clock that is behind names it older than the three before it; a planted `.partial` file is deleted by the next backup and an unrelated file is kept; an old `.partial` file is deleted even when the backup after it fails (a non-empty directory at the new backup's path makes the rename fail), and the failed backup's own `.partial` file is deleted too; a failing backup (a file in place of `backups/`) is a `MigrationError` and applies nothing; a migration that rebuilds `board` the way drizzle-kit does (`__new_board`, copy, drop, rename) keeps the `board_settings` and `board_interface` rows and the `ON DELETE CASCADE` reference, which drizzle's own `migrate()` would delete; `openSqlite(":memory:")` is refused because it cannot use WAL. Pending migrations come from a copy of `drizzle/` with extra SQL files (`test/db/helpers.ts`); the expected schema versions and backup names count from the number of shipped migrations in `drizzle/meta/_journal.json`, so a new migration does not change the tests. |
 | `packages/server/test/db/repository.test.ts` | `Repository.transaction` commits, rolls back on a throw, and refuses a promise at run time, and at compile time through a `@ts-expect-error` that `pnpm typecheck` checks; a refused promise that rejects later leaves no unhandled rejection and is reported as a process warning; settings round-trip as JSON; event retention, including unread and read notifications; idempotency-key retention; the `lease_item_target` and `lease_end_reason_with_end` CHECKs and a foreign key. |
 | `packages/server/test/db/schema.test.ts` | `schema.ts` matches the last migration's snapshot, using `generateSQLiteMigration` from `drizzle-kit/api`: a schema change without `db:generate` fails it. |
 

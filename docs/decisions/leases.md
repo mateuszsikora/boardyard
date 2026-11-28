@@ -1,0 +1,99 @@
+# Lease engine decisions
+
+Decisions taken while building the lease engine (plan U9): the scheduler, the queue, the per-token limit and the lease lifetime. How the engine works is in [the leases technical document](../features/leases-technical.md).
+
+## Events are stored in the transaction of the command that produced them
+
+Status: decided
+
+Plan KTD2 says commands persist and then publish events. The scheduler inserts each event into the `event` table inside the command's transaction and hands it to subscribers only after the commit, with the row's ID as the event's `id`. An event that a subscriber saw is therefore always in `GET /events?since=` (plan U11), and an event of a rolled-back command never existed. Plan U11 reads the same table instead of keeping a second store.
+
+**Rejected:** publishing from memory and writing events in a later transaction, because a crash between the two would lose events that subscribers saw, and the cursor of `GET /events` would skip them.
+
+## Lease-end listeners run before lease.ended, and the board enters cleaning in the same transaction
+
+Status: decided
+
+Ending a lease is one transaction: the lease row ends, its boards get `needs_cleanup` and `cleaning`. After the commit the engine runs, in order, the lease-end listeners (the tunnel layer closes the tunnels there), publishes `lease.ended` and `board.status` `cleaning`, and only then starts the cleanup; grants follow the cleanup. So no tunnel stays open after a subscriber hears that the lease ended, no cleanup touches a board with a tunnel open, and no ticket gets a board that was not cleaned (plan R5). A restart between the commit and the cleanup finds `needs_cleanup` set and cleans again (plan KTD20).
+
+**Rejected:** closing tunnels inside the transaction, because a rollback would leave tunnels closed on a lease that did not end. **Rejected:** a separate transaction that moves the board to `cleaning` after the tunnels close, because it adds a state between the two that every reader would have to handle, for an order the effect queue already gives.
+
+## The per-token limit counts queued tickets as well as leases
+
+Status: decided
+
+Plan U4 sets a per-principal limit on concurrent leases (default 4) that the engine enforces. A request is refused with `lease_limit` when the token's active leases plus its queued tickets reach the limit, instead of counting leases alone. Every queued ticket may turn into a lease at any moment, so counting leases alone would let a token queue any number of tickets and exceed the limit as they are granted; refusing at grant time instead would leave a ticket waiting forever in a queue that shows it as next. A multi-item lease counts once, holds are not counted (plan U4), and the owner is not limited: the spec limits leases per token.
+
+**Rejected:** counting leases only and skipping a token's tickets at grant time while it is at its limit, because such a ticket keeps its position without ever being served.
+
+## A lease granted at once is claimed by its request
+
+Status: decided
+
+Plan KTD11 says a granted lease must be claimed by the first call that names it, and until then ticket heartbeats keep it. A lease that `POST /leases` grants at once (201) has no ticket, and the answer to the request already carries it, so it is claimed when it is created (`claimed_at` = `created_at`). Its idle deadline runs from the request either way.
+
+**Rejected:** leaving it unclaimed until the next call, because nothing but that call could keep it, so the distinction would change nothing except the stored `claimed_at`.
+
+## Server-side operations freeze the idle deadline, like power cycles
+
+Status: decided
+
+The spec stops the idle counter while a lease is `power_cycling`. The engine also stops it while the lease is `busy` (a server-side flash, capture or reset, plan U13), and starts a full `idleTimeout` when either ends. An agent waiting on a long flash with capture makes no other call meanwhile, and losing the lease in the middle of its own operation would end it with the board in an unknown state. `maxDuration` keeps running, so a frozen lease still ends.
+
+**Rejected:** a running idle counter during operations, because a capture longer than `idleTimeout` would end its own lease.
+
+## Long leases are refused until plan U27
+
+Status: decided
+
+The shared lease request accepts `mode: long` with `until` (plan R10). Until plan U27 builds long leases (the cap, the `until` limit, `expired_until`, the clock-sync wait of plan KTD3), the engine refuses them with `invalid_request` rather than granting a lease that would behave like a normal one.
+
+**Rejected:** treating a long request as normal, because the agent would lose the board after `idleTimeout` while believing it holds it until `until`.
+
+## Who cancelled a ticket is stored on the ticket
+
+Status: decided
+
+A repeated `DELETE /tickets/:id` is answered `ticket_cancelled` with the reason that says who cancelled it (`client`, `owner`, `token_revoked`, `token_expired`), which the shared registry uses as its done answer. The `ticket` table had only `end_error_code`, so migration `0001_ticket_end_reason.sql` adds `end_reason`.
+
+**Rejected:** reading the reason from the `ticket.cancelled` event, because events are pruned after 30 days while the ticket row stays.
+
+## The owner uses owner operations on agents' leases, not agent ones
+
+Status: decided
+
+Every agent operation on a lease checks that the caller is its owner principal; the farm owner is a principal like any other there, so it gets `lease_not_owned` on a token's lease. It ends such a lease with `endLease(id, "revoked_by_user")` (force release, plan U25). This keeps one ownership rule for every agent route, and owner-only actions stay in the owner scope of plan KTD13.
+
+**Rejected:** letting the owner call agent operations on every lease, because a UI action would then count as the agent's activity and keep its lease alive.
+
+## Boards are assigned by bipartite matching, not by searching every arrangement
+
+Status: decided
+
+A lease or ticket of up to 8 items needs distinct boards that fit each item (plan R6). Whether such an assignment exists is a maximum bipartite matching, which Kuhn's algorithm answers in polynomial time; the preferred assignment is then built item by item, each item taking the most preferred board that still leaves a full matching for the rest. This gives the same boards an exhaustive search in preference order would, without its cost: a search over arrangements took seconds for 8 items over 12 to 14 boards when the last item could not be served, and one request would have stopped the event loop, every tunnel included.
+
+**Rejected:** backtracking over boards in preference order, because its worst case grows with boards!/(boards − items)! and any token can trigger it.
+
+## The queue is assigned as a whole, oldest ticket first
+
+Status: decided
+
+Plan KTD12 says "prefer recoverable" and "prefer powered-on" only choose among free boards and never make a ticket wait. When several boards are free at once (startup, a change of tags), granting tickets one by one with each one's preferred board could give an older `{chip: "esp32c6"}` ticket the only board a younger `{boardId: …}` ticket can use, although another board would do for the older one. The engine therefore serves a ticket when its items fit the free boards together with those of every older ticket served in the same pass, and assigns boards to all of them at once. FIFO is kept, because a ticket is only served if every older served ticket still fits.
+
+**Rejected:** granting each ticket its preferred boards in turn, because a preference could then leave a younger ticket waiting.
+
+## A board excluded from the pool counts as disabled, whatever its status
+
+Status: decided
+
+The `excluded` flag of `board_settings` and the `disabled` status can disagree, for example when the owner excludes a board under a lease: the board stays `leased` until the lease ends. The engine treats an excluded board as `disabled` in every status: it keeps no request waiting (plan KTD12), so a request only it matches gets `no_matching_board`, and a cleanup that ends successfully on it sets `disabled` instead of `free`.
+
+**Rejected:** relying on board settings (plan U26) to keep the flag and the status in step, because the engine itself sets the status after a cleanup and would bring an excluded board back as `free`.
+
+## A frozen idle deadline is stored as null
+
+Status: decided
+
+`setLeaseState` is a command, and freezing the idle deadline for an operation or a power cycle stores `idle_expires_at` as null; unfreezing stores the new deadline. A restart in the middle of a long operation would otherwise rebuild the deadline from before the freeze and end the lease at once. A normal lease found with a null `idle_expires_at` at startup gets a full `idleTimeout`, which is what the agent gets after any operation, and the interrupted operation itself is reported by restart recovery (plan U10). The lease state (`busy`, `power_cycling`) is not stored: restart recovery decides it again.
+
+**Rejected:** keeping freezes in memory only, because the stored deadline would then be stale for as long as the operation runs.

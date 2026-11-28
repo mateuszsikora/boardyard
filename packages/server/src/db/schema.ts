@@ -284,6 +284,8 @@ export const ticket = sqliteTable(
     leaseId: text("lease_id").references(() => lease.id),
     endedAt: time("ended_at"),
     endErrorCode: text("end_error_code").$type<ErrorCode>(),
+    /** Refines `end_error_code`: who cancelled the ticket (`client`, `owner`, `token_revoked`, `token_expired`). */
+    endReason: text("end_reason"),
   },
   (t) => [uniqueIndex("ticket_queue_order").on(t.queueOrder), index("ticket_state").on(t.state)],
 );

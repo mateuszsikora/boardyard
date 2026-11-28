@@ -1,0 +1,1 @@
+ALTER TABLE `ticket` ADD `end_reason` text;

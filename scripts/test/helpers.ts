@@ -1,6 +1,6 @@
 /** Temporary git repositories for the tests of the documentation tooling. */
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +41,8 @@ export interface TempRepo {
 
 /**
  * A repository whose first commit on `main` holds this repository's docs/, AGENTS.md, CONTRIBUTING.md
- * and the PR template they link to (so the integrity checks pass), plus `files`. HEAD is then a new branch `feature`.
+ * and the PR template they link to, and a stub of every test file docs/invariants.md names (so the integrity
+ * checks pass), plus `files`. HEAD is then a new branch `feature`.
  */
 export function makeRepo(files: Record<string, string> = {}, opts: { branch?: string } = {}): TempRepo {
   const root = mkdtempSync(join(tmpdir(), "docs-check-"));
@@ -58,6 +59,10 @@ export function makeRepo(files: Record<string, string> = {}, opts: { branch?: st
   for (const f of ["AGENTS.md", "CONTRIBUTING.md", ".github/pull_request_template.md"]) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     cpSync(join(REPO, f), join(root, f));
+  }
+  // The invariants check only that each named test file exists.
+  for (const [, path] of readFileSync(join(REPO, "docs", "invariants.md"), "utf8").matchAll(/^\s+`([^`]+?)::/gm)) {
+    if (path !== undefined) write(path, "// A stub of the test file docs/invariants.md names.\n");
   }
   for (const [p, c] of Object.entries(files)) write(p, c);
   git("add", "-A");

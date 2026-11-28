@@ -59,7 +59,10 @@ describe("operation registry", () => {
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
     const withDone = OPERATIONS.filter((o: OperationSpec) => o.doneAnswer !== undefined).map((o) => o.id);
-    expect(withDone).toEqual(["releaseLease", "cancelTicket"]);
+    expect(withDone).toEqual(["releaseLease", "cancelTicket", "forceReleaseLease"]);
+    const forced = getOperation("forceReleaseLease");
+    expect(isDoneAnswer(forced, { code: "lease_ended", reason: "revoked_by_user" })).toBe(true);
+    expect(isDoneAnswer(forced, { code: "lease_ended", reason: "released" })).toBe(false);
     const release = getOperation("releaseLease");
     expect(isDoneAnswer(release, { code: "lease_ended", reason: "released" })).toBe(true);
     // Ended some other way: a real failure, reported as lease_ended.
@@ -79,6 +82,15 @@ describe("operation registry", () => {
 
   it("has only /api/version and /healthz as public routes", () => {
     expect(OPERATIONS.filter((o) => o.scope === "public").map((o) => o.path)).toEqual(["/api/version", "/healthz"]);
+  });
+
+  it("lists the owner routes, which agent tokens never reach", () => {
+    expect(OPERATIONS.filter((o) => o.scope === "owner").map((o) => o.id)).toEqual([
+      "getStatus",
+      "forceReleaseLease",
+      "getSettings",
+      "updateSettings",
+    ]);
   });
 
   it("covers the spec's API table", () => {

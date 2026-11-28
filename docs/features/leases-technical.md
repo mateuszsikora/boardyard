@@ -2,7 +2,7 @@
 
 How the lease engine in `packages/server/src/leases/` decides who gets which board and when a lease ends: lease requests, allocation of one or several boards all at once, the FIFO queue of tickets, ticket heartbeats, idle and `maxDuration` expiry, activity accounting, ownership, the per-token limit, the end reasons, and the order of things after a lease ends (plan U9, plan R5, plan R6, plan KTD2, plan KTD3, plan KTD10, plan KTD11, plan KTD12). It is the domain core that later units call: the API routes (plan U11), the board registry (plan U6), the tunnel (plan U12), power (plan U16), cleanup (plan U15) and restart recovery (plan U10).
 
-No route serves the engine yet, and nothing constructs it at startup: the HTTP app and the entry point arrive with plan U4 and plan U11. There is no user document until then.
+`startServer` constructs and starts the engine with the default reset-only cleanup ([the server technical document](server-technical.md#startup-and-shutdown)). The board list and the owner routes read and end leases through it (`listLeases`, `endLease`, [the API technical document](api-technical.md#owner-routes)); the agent's lease and ticket routes arrive with plan U11, and there is no user document until then.
 
 ## Data flow
 
@@ -102,7 +102,7 @@ In memory only, rebuilt by `start`: per active lease its state, idle timeout, id
 
 `new LeaseEngine({ repo, clock?, cleanup?, onError?, newId? })`: `clock` defaults to `systemClock`, `cleanup` to `resetOnlyCleanup()`, `onError` to `console.error("lease engine:", error)`, `newId` to `<kind>_<16 base64url characters>` (`lease_…`, `ticket_…`, from 12 random bytes). Then `start()`, and `stop()` on shutdown.
 
-Principals are the shared `Owner` (`{ kind: "token" | "owner", name }`); the principal seam of plan U4 resolves requests to one. The owner has no access to a token's lease through the agent methods (`lease_not_owned`); it ends one with `endLease(id, "revoked_by_user")`.
+Principals are the shared `Owner` (`{ kind: "token" | "owner", name }`); the principal seam resolves each request to a principal whose `owner` the routes pass here ([the auth technical document](auth-technical.md#principals)). In M1 every HTTP caller is the token `development`, so they share one per-token limit. The owner has no access to a token's lease through the agent methods (`lease_not_owned`); it ends one with `endLease(id, "revoked_by_user")`.
 
 | Method | What it does |
 |---|---|
@@ -130,7 +130,7 @@ Principals are the shared `Owner` (`{ kind: "token" | "owner", name }`); the pri
 
 ## Configuration
 
-Lease parameters are rows of the `setting` table (`LEASE_SETTINGS`), read at each use, so a change applies to the next request, grant or heartbeat. Nothing sets them yet; the owner's settings arrive with the UI (plan U25).
+Lease parameters are rows of the `setting` table (`LEASE_SETTINGS`), read at each use, so a change applies to the next request, grant or heartbeat. The owner sets them with `PATCH /api/v1/settings` (`boardyard admin settings set`, [the admin CLI](admin-cli-user.md#changing-the-lease-settings)), which writes them in a scheduler command; the UI's settings page arrives with plan U25.
 
 | Key | Default | Meaning |
 |---|---|---|

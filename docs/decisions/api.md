@@ -123,3 +123,27 @@ Status: decided
 The answer lists the API versions the server serves (`apis: ["v1"]`) rather than one value, and a client checks that its own `API_VERSION` is among them (`isServerCompatible`). A server that adds `/api/v2` keeps `/api/v1` for at least one major release, as the specification says; with a single `api` field, it would have to report one of the two and break the clients of the other at startup.
 
 **Rejected:** accepting clients up to the server's next major, because a newer client's request fields would then fail as `invalid_request`, which tells the agent its request is wrong when the server is merely older. **Rejected:** a client that checks the server's version before sending each newer field, because every optional field would need its own version gate in the CLI and the MCP server. **Rejected:** raising `min` to the server's major (`1.0.0` for a 1.x server) automatically, because the specification keeps an old API path working for at least one major release, so clients of the previous major may still be served. **Rejected:** accepting only clients of exactly the server's version, because a server patch release would then break every agent until its CLI is updated too.
+
+## The owner routes of M1 are status, force release and settings
+
+Status: decided
+
+Plan U4 needs `boardyard admin status` before an update, an admin command that changes the scheduler's state, and a configurable lease limit, so it registers four owner routes: `GET /status` (active leases of every mode and the queue length), `POST /leases/:id/force-release` (ends any lease with `revoked_by_user`, detail `force_release`), and `GET` and `PATCH /settings` (the lease settings `maxDuration`, `ticketTtl` and `leaseLimitPerToken`). Force release is a `POST` on its own path, not `DELETE /leases/:id` with owner scope, because one path keeps one scope (a test refuses overlaps) and the agent's release keeps its own ownership check (the leases decision on owner operations). A repeated force release meets `lease_ended` with reason `revoked_by_user`, its `doneAnswer`, and `boardyard admin lease release` reports success then, as every client of the registry does, while a lease that ended another way stays an error (exit 5). The settings answer is the whole set in force, so a client sees what applies without a second request.
+
+**Rejected:** settings as environment variables, because the UI of plan U25 edits them while the server runs and two sources would disagree. **Rejected:** a `/admin/` prefix for owner routes, because from M2 the owner's browser calls the same routes and the scope, not the path, says who may.
+
+## The OpenAPI document is committed and checked by a test
+
+Status: decided
+
+The specification wants the OpenAPI document generated from the backend and also in the repository. `boardyard openapi --out openapi.json` writes `packages/server/openapi.json` from the same app the server runs, and `test/api/version.test.ts` fails when the committed file differs from what the code generates, the way the schema snapshot test guards migrations. Its `info.version` is the API version (`v1`) rather than the server version, so a release bump does not change the file. Biome skips it, so its formatting stays `JSON.stringify`'s and the test compares text.
+
+**Rejected:** generating the file in CI and committing it from there, because a pull request would not show its own API change.
+
+## The board list is built from the database until drivers report boards
+
+Status: decided
+
+`GET /api/v1/boards` exists from plan U4, because the principal seam and the admin socket need a route to prove that a request without credentials reaches the API and that an admin command shows without a restart. Until the device layer and the drivers exist (plan U5, plan U6), `boardViews` derives what they will report: capabilities from the family (an ESP board resets, enters the bootloader, flashes and power cycles by RTS reset), `present` from the status, and no tty. The response already has the shape of `BoardSchema`, so plan U6 replaces the derivations without changing the contract.
+
+**Rejected:** a placeholder board list with fewer fields, because `BoardSchema` is the contract and clients would parse two shapes.

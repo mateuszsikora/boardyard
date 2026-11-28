@@ -1,6 +1,6 @@
 # Server and database decisions
 
-Decisions taken while building the server's storage (plan U3): the SQLite schema, the migration runner and the pre-migration backup. What the schema holds is in [the server technical document](../features/server-technical.md).
+Decisions taken while building the server's storage (plan U3) and runtime (plan U4): the SQLite schema, the migration runner, the pre-migration backup, the configuration, the principal of open mode, and the admin socket. What the server does is in [the server technical document](../features/server-technical.md).
 
 ## Times are stored as UTC milliseconds in integer columns
 
@@ -67,3 +67,27 @@ Status: decided
 If the newest applied migration is newer than every migration the running server ships (an image downgrade, for example), `openDatabase` refuses to start with a message that says so and points at the backups. Starting anyway would run old code on a schema it does not know, and a later upgrade would then find a database whose state the old code may have broken. The check compares only the newest applied migration's journal time with the newest shipped one, so a database whose applied migrations differ from the shipped ones under an older timestamp (a migration file edited after release, for example) is not detected.
 
 **Rejected:** starting and hoping the newer migrations were additive, because nothing records whether they were.
+
+## The server listens on port 80 by default
+
+Status: decided
+
+`BOARDYARD_PORT` defaults to 80, so the CLI's default server address `boardyard.local` (docs/spec.md, "Client") and a browser reach the farm without a port. The container runs as root with `network_mode: host` (plan KTD5), where port 80 needs nothing more. A development server on Linux without root sets a port above 1023; `0` picks a free one, which the tests use.
+
+**Rejected:** a high port such as 8080 by default, because every client would then need the port in its configuration, against the spec's "nothing to configure".
+
+## The development principal owns its leases as a token
+
+Status: decided
+
+In open mode every HTTP caller is one principal whose `owner` is the token `development` (`{ kind: "token", name: "development" }`), although it also has owner scope. Scope decides which routes a principal may call; the `owner` decides whose leases are whose and which limit applies. As a token it is held to `leaseLimitPerToken` like the agents of M2 will be, so the limit plan U4 wires is exercised in M1, and the leases it creates look like agent leases in the board list and `boardyard admin status`. All M1 agents share that one limit; `boardyard admin settings set leaseLimitPerToken` raises it.
+
+**Rejected:** the owner (`kind: "owner"`), because the owner has no lease limit and its leases would read as the owner's holds and tickets in every view.
+
+## The admin socket serves owner routes only
+
+Status: decided
+
+The admin socket serves the same app as the TCP port, with a resolver that always returns the owner principal with `owner` scope and no `agent` scope, so `boardyard admin` reaches exactly the owner operations of the registry (plan KTD13, plan KTD23) and the scope check runs on the socket like everywhere else. Agent routes need a token or a session from M2 on, and the socket is neither. The socket file is created under a narrowed umask and then set to mode `0600`; that, and only that, is its authentication. A server binds the socket before it opens the database, answering 503 until it is ready, and refuses to start while another server answers on it or binds it first, because a second lease engine on the same database would grant and expire leases behind the first one's back. Binding the socket is the claim on the data directory, so no separate lock file is needed. A socket file counts as stale only when connecting to it is refused, so another user's live socket (`EACCES`) is never deleted. Two servers starting within milliseconds over a stale socket file can still both run; M1 accepts that window.
+
+**Rejected:** a lock file or SQLite's exclusive locking mode, because a lock file needs its own staleness rule (a container's process is always PID 1) and exclusive locking would also lock out the read-only inspection of the database. **Rejected:** a separate command protocol on the socket, because each owner operation would then exist twice, once as a route and once as a socket command. **Rejected:** giving the socket agent scope too, because `boardyard admin` would then lease boards as the owner without the owner's rules.

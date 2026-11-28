@@ -4,14 +4,23 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "bin": {
+    "boardyard": "./src/main.ts"
+  },
   "scripts": {
+    "start": "node src/main.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "openapi": "node src/main.ts openapi --out openapi.json"
   },
   "dependencies": {
     "@boardyard/shared": "workspace:*",
+    "@hono/node-server": "2.1.11",
+    "@hono/zod-openapi": "1.6.3",
     "better-sqlite3": "13.2.0",
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",

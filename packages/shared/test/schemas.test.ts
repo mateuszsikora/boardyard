@@ -595,3 +595,14 @@ describe("log and flash parameters", () => {
     expectTypeOf<z.output<typeof FlashOptionsSchema>["capture"]>().toEqualTypeOf<number | undefined>();
   });
 });
+
+describe("LeaseSettingsUpdateSchema", () => {
+  it("takes positive whole numbers for the known settings only", () => {
+    const update = shared.LeaseSettingsUpdateSchema;
+    expect(update.parse({})).toEqual({});
+    expect(update.parse({ leaseLimitPerToken: 6 })).toEqual({ leaseLimitPerToken: 6 });
+    for (const body of [{ ticketTtl: 0 }, { maxDuration: 1.5 }, { maxDuration: "60" }, { idleTimeout: 60 }]) {
+      expect(update.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    }
+  });
+});

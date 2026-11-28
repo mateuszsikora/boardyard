@@ -7,6 +7,7 @@ export * from "./operations.ts";
 export * from "./schemas/board.ts";
 export * from "./schemas/common.ts";
 export * from "./schemas/event.ts";
+export * from "./schemas/farm.ts";
 export * from "./schemas/lease.ts";
 export * from "./schemas/log.ts";
 export * from "./schemas/power.ts";

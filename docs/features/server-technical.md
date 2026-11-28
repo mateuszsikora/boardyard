@@ -1,13 +1,15 @@
 # Server runtime and database: technical
 
-How `packages/server` (`@boardyard/server`) stores its state: the SQLite database in the data directory, its Drizzle schema, the migrations applied at startup with a backup taken first, the repository layer the domain core writes through (plan U3, plan KTD2, plan R7, plan R28), and the clock every timer of the server runs on (plan KTD3). The rest of the server runtime (configuration, the HTTP app, the entry point that calls `openDatabase`) arrives with plan U4 and extends this document.
-
-Nothing a user sets reaches this code yet: the data directory is a parameter of `openDatabase`, and plan U4 adds the configuration that chooses it. There is no user document until then.
+How `packages/server` (`@boardyard/server`) runs and stores its state: the entry point and its commands, the configuration from the environment, the HTTP app every route goes through, startup and shutdown (plan U4, plan R21), the SQLite database in the data directory, its Drizzle schema, the migrations applied at startup with a backup taken first, the repository layer the domain core writes through (plan U3, plan KTD2, plan R7, plan R28), and the clock every timer of the server runs on (plan KTD3). What a user sets is in [the server user document](server-user.md). The principal seam and the scope check are in [the auth technical document](auth-technical.md), the admin socket in [the admin CLI technical document](admin-cli-technical.md), and the routes in [the API technical document](api-technical.md#server-routes).
 
 ## Data flow
 
 | Module | What it holds |
 |---|---|
+| `src/main.ts` | The `boardyard` command (`main(args)`, run when the file is the entry point: `import.meta.main`, or on Node 24.0 and 24.1, which lack it, the real path of `process.argv[1]` equal to this module's), `startServer(config, options)`, `StartupError`, and the types `StartOptions` and `RunningServer`. |
+| `src/config.ts` | `loadConfig(env)`, `dataDirFrom(env)`, `ConfigError`, `CONFIG_DEFAULTS`, `ENV` (the variable names), `ADMIN_SOCKET_FILE`, and the `Config` type. |
+| `src/app.ts` | `createApp(options)`, the HTTP app, and the types `AppEnv`, `Services` and `AppOptions`. |
+| `src/log.ts` | `Logger` (`info`, `warn`, `error(message, error?)`) and `consoleLogger`. |
 | `src/db/schema.ts` | The Drizzle schema: one `sqliteTable` per table below, and the value lists `ITEM_KINDS`, `RESOURCE_TYPES`, `CLEANUP_MODES`, `OPERATION_KINDS` and `OPERATION_STATES`, with the JSON column types `EraseRegion` and `TelnetState`. |
 | `src/db/client.ts` | `openSqlite` (a connection with the server's pragmas), `openDatabase` (directory, file, migrations, Drizzle handle), `DATABASE_FILE`, `BUSY_TIMEOUT_MS`, and the `Database` type. |
 | `src/db/migrate.ts` | `migrateDatabase`, `pendingMigrations`, `MigrationError`, `MIGRATIONS_FOLDER`, `MIGRATIONS_TABLE`. |
@@ -16,6 +18,48 @@ Nothing a user sets reaches this code yet: the data directory is a parameter of 
 | `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), and `meta/_journal.json` with one snapshot per migration. |
 | `src/clock.ts` | `Clock`, `systemClock`, `FakeClock`, `TimeoutHandle` and `MAX_TIMEOUT_MS` (see [Clock](#clock)). |
 | `drizzle.config.ts` | drizzle-kit's configuration: dialect `sqlite`, schema `./src/db/schema.ts`, output `./drizzle`. |
+
+### The boardyard command
+
+`packages/server/package.json` declares `src/main.ts` as the `bin` `boardyard`; Node 24 runs it directly, stripping the types, and the `start` script is `node src/main.ts`. `main(args)` resolves to the exit code (`EXIT_CODES` of `@boardyard/shared`):
+
+| Arguments | What runs |
+|---|---|
+| none, or `serve` | `startServer(loadConfig(process.env))`, then waits for `SIGTERM` or `SIGINT`, logs `<signal>: shutting down`, closes the server, and resolves 0 (1 when closing fails, logged as `shutdown failed`). |
+| `admin …` | `runAdmin` ([the admin CLI technical document](admin-cli-technical.md#the-client)). |
+| `openapi`, `openapi --out <file>` | Prints the OpenAPI document of an app built with `services: null`, or writes it to the file. Other arguments print the help to stderr and exit 2. The `openapi` script of the package runs `node src/main.ts openapi --out openapi.json`. |
+| `--help`, `-h`, `help` | The help, exit 0. |
+| anything else | The help on stderr, exit 2. |
+
+A start that fails prints `boardyard: <message>` and exits 1 for a `StartupError`, a `ConfigError` or a `MigrationError`, whose messages are written for the owner; any other error is logged with `consoleLogger.error("boardyard could not start", error)` (stack included) and exits 1.
+
+### The HTTP app
+
+`createApp({ resolve, services, version?, logger?, operations? })` builds an `OpenAPIHono` app (`@hono/zod-openapi`) with:
+
+1. `app.onError(errorHandler(logger))` and `app.notFound(notFoundHandler)`, which answer in the shared error format (`src/api/errors.ts`), and `validationHook` as the default hook of every route, so a request that fails its schema is `invalid_request`.
+2. For every request, in order: the security headers, `principalMiddleware(resolve)` and `scopeMiddleware(operationResolver(operations))` ([the auth technical document](auth-technical.md#data-flow)).
+3. The routes, each defined from its registry entry with `defineRoute` (`src/api/route.ts`): `registerVersionRoutes`, `registerBoardRoutes`, `registerAdminRoutes`, and last `registerOpenApiRoute`, so the document lists every route.
+4. `checkRoutesRegistered(app.routes, operations)`: a route missing from the registry throws `UnregisteredRouteError` and the app is not built.
+
+`services` is `{ repo, engine }`, the `Repository` and the `LeaseEngine` the handlers use; `null` builds an app whose handlers throw `createApp: this app was built without services` (answered `internal_error`), which is enough for the OpenAPI document. `version` defaults to `SERVER_VERSION` (the `version` of `packages/server/package.json`), `logger` to `consoleLogger`, `operations` to `OPERATIONS`.
+
+The security headers are Hono's `secureHeaders` with `Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`, `X-Frame-Options: DENY`, and no `Strict-Transport-Security`, because v1 serves plain HTTP on the home network and HSTS would lock browsers out of a host that serves HTTP again; the rest are Hono's defaults (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, `Origin-Agent-Cluster`, `X-DNS-Prefetch-Control: off`, `X-Download-Options: noopen`, `X-Permitted-Cross-Domain-Policies: none`, `X-XSS-Protection: 0`). Error answers carry them too.
+
+### Startup and shutdown
+
+`startServer(config, { logger?, clock?, resolve? })`:
+
+1. Throws `StartupError` (`OPEN_MODE_REFUSAL`) unless `config.insecureOpen` ([the auth technical document](auth-technical.md#open-mode)).
+2. `listenAdminSocket(config.adminSocket)`: creates the data directory if needed and binds the admin socket, which answers 503 until step 5. It throws, rethrown as a `StartupError`, when another server answers on the socket or binds it first, or a non-socket is at its path ([the admin CLI technical document](admin-cli-technical.md#the-socket)). Binding comes before the database, so a second server on a data directory never starts a lease engine on it.
+3. `openDatabase({ dataDir })` (below), then `new LeaseEngine({ repo, clock?, onError })` and `engine.start()`. The engine's `onError` logs `lease engine:` with the error.
+4. Two apps on the same services: one with `resolve` (default `openModeResolver`) for TCP, and one with `adminSocketResolver`, which the admin socket starts serving (`serve`).
+5. The TCP app is served with `node:http` and `getRequestListener` from `@hono/node-server` on `config.host:config.port`.
+6. Logs `openModeWarning(url)` at `warn` and `boardyard <version> listening on <url>; admin socket <path>` at `info`, where `url` is `http://<address>:<port>` as bound (an IPv6 address in brackets).
+
+It resolves to a `RunningServer`: `url`, `port` (the bound one, useful with port 0), `adminSocket`, `engine`, `repo`, and `close()`. `close()` closes the admin socket and the HTTP server (ending open connections), then stops the engine and closes the database. A failure in steps 3 to 6 runs `close()` (closing what was opened so far) before rethrowing.
+
+### The database
 
 Startup, as `openDatabase({ dataDir, now?, migrationsFolder? })` runs it:
 
@@ -122,27 +166,55 @@ Changing the schema:
 
 A migration must work on a database that has data: SQLite cannot add a `NOT NULL` column without a default, and drizzle-kit rebuilds a table (creates `__new_<table>`, copies, drops, renames) for changes SQLite cannot `ALTER`. CHECK constraints in `schema.ts` therefore name columns without their table, which would break in the renamed copy. Foreign keys are off while migrations run (see Data flow, step 6), so `ON DELETE CASCADE` does not fire inside a migration either: a data migration that deletes parent rows deletes their children itself, or `PRAGMA foreign_key_check` fails and the migration is rolled back with `foreign key check failed after migrating: …`.
 
+## Configuration
+
+`loadConfig(env = process.env)` reads the variables of `ENV`; an empty value counts as unset.
+
+| Variable | Field | Default | Check |
+|---|---|---|---|
+| `BOARDYARD_DATA_DIR` | `dataDir` | `/data` | none; `adminSocket` is `<dataDir>/admin.sock`. |
+| `BOARDYARD_HOST` | `host` | `0.0.0.0` | none; `listen` fails on an address the machine does not have. |
+| `BOARDYARD_PORT` | `port` | `80` | one to five digits, 0 to 65535 (0: a free port). |
+| `BOARDYARD_INSECURE_OPEN` | `insecureOpen` | `false` | `1` gives true; any other value is a `ConfigError`. |
+
+Simulated boards (plan KTD16) are off: no variable turns them on.
+
+Port 80 is the default so `boardyard.local`, the CLI's default server address, needs no port ([the decision](../decisions/server.md#the-server-listens-on-port-80-by-default)). Lease settings are not configuration: they are rows of the `setting` table ([the leases technical document](leases-technical.md#configuration)).
+
 ## Failure modes
 
-`openDatabase` throws a `MigrationError` (with `backupPath`, the backup or `null`) in three cases. The caller prints the message and exits; the server entry point that does so arrives with plan U4.
+`openDatabase` throws a `MigrationError` (with `backupPath`, the backup or `null`) in three cases. `main` prints `boardyard: <message>` and exits 1.
 
 - A migration fails, including the foreign key check after it: everything is rolled back and the database is as it was before the migration. The message is `Database migration failed: <SQLite's message>. The database was left as it was; a copy taken before the migration is <backup path>.`, or ends with `The database was left as it was.` when the database was empty and so not backed up. A dangling foreign key reads `foreign key check failed after migrating: <the first five rows of PRAGMA foreign_key_check as JSON>`.
 - The backup before the migration fails (a full disk, missing permissions, a file in place of `backups/`): no migration runs, `backupPath` is `null`, and the message is `Database backup before migration failed: <cause>. No migration was applied; the database was left as it was.`, where `<cause>` is the error's message. A `.partial` file the failed backup had started is deleted, and so is the backup itself when only the fsync after the rename failed.
 - The database was migrated by a newer server (its newest applied migration is newer than every one shipped, for example after a downgrade): `The database <path> was migrated by a newer boardyard (schema version <applied>; this server knows <shipped>). Run the newer version, or restore a backup from <dataDir>/backups.`
 
-`openSqlite` (and so `openDatabase`) throws a plain `Error` when SQLite does not switch the file to WAL mode: `SQLite could not switch <path> to WAL mode (journal mode is <mode>); the data directory must be on a local file system.` It closes the connection first. The caller handles it like a `MigrationError`: it prints the message and exits (plan U4).
+`openSqlite` (and so `openDatabase`) throws a plain `Error` when SQLite does not switch the file to WAL mode: `SQLite could not switch <path> to WAL mode (journal mode is <mode>); the data directory must be on a local file system.` It closes the connection first. `main` logs it as `ERROR: boardyard could not start` with the error and exits 1.
 
-A missing or broken migrations folder is a deployment error, also thrown as a plain `Error` by drizzle's `readMigrationFiles` before anything is opened for writing: `Can't find meta/_journal.json file`, or `No file <folder>/<tag>.sql found in <folder> folder` for a journal entry without its SQL file. The caller handles it the same way.
+A missing or broken migrations folder is a deployment error, also thrown as a plain `Error` by drizzle's `readMigrationFiles` before anything is opened for writing: `Can't find meta/_journal.json file`, or `No file <folder>/<tag>.sql found in <folder> folder` for a journal entry without its SQL file. `main` handles it the same way.
+
+Startup failures of the runtime:
+
+| Condition | Error | Message |
+|---|---|---|
+| No `BOARDYARD_INSECURE_OPEN=1` | `StartupError` | See [the auth technical document](auth-technical.md#failure-modes). |
+| A variable that cannot be used | `ConfigError` | `BOARDYARD_PORT must be a TCP port number from 0 to 65535; got "<value>".`, `BOARDYARD_INSECURE_OPEN must be 1 or unset; got "<value>".` |
+| Another server on the data directory, or a non-socket at the socket path | `StartupError` | `Another boardyard server answers on <path>; stop it first, since one server owns a data directory.`, `<path> exists and is not a socket; move it away so the admin socket can be created there.` |
+| A route missing from the operation registry | `UnregisteredRouteError` | See [the auth technical document](auth-technical.md#failure-modes); logged with its stack, since it is a bug. |
+| The port is taken, or the host is not an address of the machine | the `listen` error (`EADDRINUSE`, `EADDRNOTAVAIL`) | Node's message, logged with its stack. |
 
 ## Tests
 
 | Test file | What it covers |
 |---|---|
+| `packages/server/test/config.test.ts` | The defaults with no variable at all; every variable read, and an empty one treated as unset; ports that are not a number from 0 to 65535 refused; `BOARDYARD_INSECURE_OPEN` other than `1` refused. |
 | `packages/server/test/db/migrate.test.ts` | `openDatabase` on an empty data directory (WAL, `synchronous = FULL`, foreign keys on, every table, no backup); a pending migration backs up first, the backup has the old schema and the data, and the migrated database (version N+1) keeps the data of version N; no backup when nothing is pending; a transaction committed only in the WAL file (connection left open, autocheckpoint off) is in the backup although a copy of the main file lacks it; a failing migration is rolled back, the error message names the backup, and the same server starts again on the database; a migration leaving a dangling foreign key is rolled back; a database from a newer server is refused; only the newest 3 backups are kept, and the `-wal` and `-shm` files next to a deleted one go with it; the backup just written is kept although a clock that is behind names it older than the three before it; a planted `.partial` file is deleted by the next backup and an unrelated file is kept; an old `.partial` file is deleted even when the backup after it fails (a non-empty directory at the new backup's path makes the rename fail), and the failed backup's own `.partial` file is deleted too; a failing backup (a file in place of `backups/`) is a `MigrationError` and applies nothing; a migration that rebuilds `board` the way drizzle-kit does (`__new_board`, copy, drop, rename) keeps the `board_settings` and `board_interface` rows and the `ON DELETE CASCADE` reference, which drizzle's own `migrate()` would delete; `openSqlite(":memory:")` is refused because it cannot use WAL. Pending migrations come from a copy of `drizzle/` with extra SQL files (`test/db/helpers.ts`); the expected schema versions and backup names count from the number of shipped migrations in `drizzle/meta/_journal.json`, so a new migration does not change the tests. |
 | `packages/server/test/db/repository.test.ts` | `Repository.transaction` commits, rolls back on a throw, and refuses a promise at run time, and at compile time through a `@ts-expect-error` that `pnpm typecheck` checks; a refused promise that rejects later leaves no unhandled rejection and is reported as a process warning; settings round-trip as JSON; event retention, including unread and read notifications; idempotency-key retention; the `lease_item_target` and `lease_end_reason_with_end` CHECKs and a foreign key. |
 | `packages/server/test/db/schema.test.ts` | `schema.ts` matches the last migration's snapshot, using `generateSQLiteMigration` from `drizzle-kit/api`: a schema change without `db:generate` fails it. |
 
-Not covered: the fsyncs of `backups/` and its parent (their effect shows only on a power loss), and the deletion of the backup when that fsync fails (it needs an `EIO`); an unclean shutdown in the middle of a migration (SQLite's rollback is relied on) or of a backup (the test plants the `.partial` file instead of killing a process); a really full disk (the backup failure is provoked with a file in place of `backups/`); and two processes migrating the same database at once, where the applied set read again under the write lock is relied on, because a test of the race would be flaky.
+`startServer` itself is exercised by the tests of [the auth](auth-technical.md#tests) and [admin CLI](admin-cli-technical.md#tests) technical documents (open mode, the refusal, the admin socket, a second server on the same data directory), and the app by those of [the API technical document](api-technical.md#tests) (security headers, error format). `test/helpers.ts` starts a server on `127.0.0.1` and port 0 in a temporary data directory, with a `MemoryLogger` that keeps what it logged, and closes it after each test.
+
+Not covered: the signal handling of `boardyard serve` (the tests call `startServer` and `close` directly); a port already in use; the entry-point check on Node 24.0 and 24.1 (the tests run a Node with `import.meta.main`). Also not covered: the fsyncs of `backups/` and its parent (their effect shows only on a power loss), and the deletion of the backup when that fsync fails (it needs an `EIO`); an unclean shutdown in the middle of a migration (SQLite's rollback is relied on) or of a backup (the test plants the `.partial` file instead of killing a process); a really full disk (the backup failure is provoked with a file in place of `backups/`); and two processes migrating the same database at once, where the applied set read again under the write lock is relied on, because a test of the race would be flaky.
 
 ## See also
 

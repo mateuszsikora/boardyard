@@ -1,0 +1,88 @@
+// Shared helpers of the server tests: a running server in a temporary data directory, boards inserted the way the
+// board registry (plan U6) will, and a logger that keeps what the server logged.
+
+import type { BoardStatus } from "@boardyard/shared";
+import { afterEach } from "vitest";
+import { loadConfig } from "../src/config.ts";
+import type { Repository } from "../src/db/repository.ts";
+import { board, boardInterface, boardSettings, hub, slot } from "../src/db/schema.ts";
+import type { Logger } from "../src/log.ts";
+import { type RunningServer, type StartOptions, startServer } from "../src/main.ts";
+import { tempDir } from "./db/helpers.ts";
+
+/** A logger that keeps every line. */
+export class MemoryLogger implements Logger {
+  readonly lines: { level: "info" | "warn" | "error"; message: string; error?: unknown }[] = [];
+
+  info(message: string): void {
+    this.lines.push({ level: "info", message });
+  }
+
+  warn(message: string): void {
+    this.lines.push({ level: "warn", message });
+  }
+
+  error(message: string, error?: unknown): void {
+    this.lines.push({ level: "error", message, error });
+  }
+}
+
+const running: RunningServer[] = [];
+afterEach(async () => {
+  for (const server of running.splice(0)) await server.close();
+});
+
+/** A server in open mode on 127.0.0.1 and a free port, closed after the test. */
+export async function startTestServer(options: Omit<StartOptions, "logger"> & { dataDir?: string } = {}) {
+  const dataDir = options.dataDir ?? tempDir("boardyard-srv-");
+  const logger = new MemoryLogger();
+  const config = loadConfig({
+    BOARDYARD_DATA_DIR: dataDir,
+    BOARDYARD_HOST: "127.0.0.1",
+    BOARDYARD_PORT: "0",
+    BOARDYARD_INSECURE_OPEN: "1",
+  });
+  const server = await startServer(config, { ...options, logger });
+  running.push(server);
+  return { server, config, logger, dataDir };
+}
+
+/** Inserts a free ESP32-C6 (or what `spec` says) on hub 1-2, port `port`. */
+export function insertBoard(repo: Repository, spec: { id: string; port: number; status?: BoardStatus }): void {
+  const now = new Date("2026-11-27T10:00:00Z");
+  repo.db.insert(hub).values({ path: "1-2", vid: "0bda", pid: "5411", firstSeenAt: now }).onConflictDoNothing().run();
+  const slotId = `1-2:${spec.port}`;
+  repo.db.insert(slot).values({ id: slotId, hubPath: "1-2", port: spec.port, firstSeenAt: now }).run();
+  repo.db
+    .insert(board)
+    .values({
+      id: spec.id,
+      family: "esp",
+      chip: "esp32c6",
+      fingerprintKind: "mac",
+      fingerprintValue: `mac-${spec.id}`,
+      status: spec.status ?? "free",
+      recoverable: true,
+      lastSlotId: slotId,
+      firstSeenAt: now,
+      lastSeenAt: now,
+    })
+    .run();
+  repo.db
+    .insert(boardSettings)
+    .values({ boardId: spec.id, tags: ["psram"], updatedAt: now })
+    .run();
+  repo.db
+    .insert(boardInterface)
+    .values({ boardId: spec.id, type: "uart", slotId, vid: "10c4", pid: "ea60", lastSeenAt: now })
+    .run();
+}
+
+/** Polls `check` until it returns true, for state that changes after a cleanup promise settles. */
+export async function eventually(check: () => boolean | Promise<boolean>, timeoutMs = 2000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > until) throw new Error("condition not met in time");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

@@ -2,4 +2,20 @@
 
 Numbered domain rules of boardyard, each enforced by a test it names. How to add one, and why the numbers are bold text rather than an ordered list, is in [the documentation guide](guides/documentation.md#invariants).
 
-No invariant is recorded yet: no product code or product test exists.
+- **1.** A lease that has ended is never accepted again: every call that names it is refused with `lease_ended` and its end reason.
+  `packages/server/test/leases/engine.test.ts::refuses every operation on an ended lease with lease_ended and the end reason`
+  `packages/server/test/leases/engine.test.ts::answers a repeated release with lease_ended, reason released`
+- **2.** Only the principal that owns a lease or a ticket can use it; any other gets `lease_not_owned` or `ticket_not_owned`.
+  `packages/server/test/leases/engine.test.ts::refuses a second principal on every lease operation with lease_not_owned`
+  `packages/server/test/leases/engine.test.ts::refuses another principal's ticket with ticket_not_owned`
+- **3.** A freed board goes to the oldest queued ticket it can serve, whatever selectors younger tickets have.
+  `packages/server/test/leases/engine.test.ts::gives a freed board to the older of two matching tickets, though the newer one is more specific (AE2)`
+- **4.** A board is granted again only after the tunnels of its ended lease were closed and its cleanup finished with `free`.
+  `packages/server/test/leases/engine.test.ts::closes tunnels before the board enters cleaning and before any ticket is granted`
+  `packages/server/test/leases/engine.test.ts::queues a ticket at position 1 when matching boards are busy, and grants it after cleanup`
+  `packages/server/test/leases/engine.test.ts::takes a board whose cleanup fails out of the pool and keeps needs_cleanup`
+- **5.** A lease holds all the boards it asked for or none; a ticket waits for all of them at once.
+  `packages/server/test/leases/engine.test.ts::allocates several items all at once, or queues all of them`
+  `packages/server/test/leases/allocator.test.ts::returns null unless every selector gets its own board`
+- **6.** A lease engine command that fails changes neither the database, nor the engine's memory, nor what event subscribers see.
+  `packages/server/test/leases/engine.test.ts::changes neither SQLite nor memory nor subscribers when a command fails`

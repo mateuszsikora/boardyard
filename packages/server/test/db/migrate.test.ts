@@ -27,6 +27,13 @@ const TABLES = [
 
 const at = (iso: string) => () => new Date(iso);
 
+/** The number of migrations the server ships: the schema version of a new database. */
+const SHIPPED = (
+  JSON.parse(readFileSync(join(MIGRATIONS_FOLDER, "meta", "_journal.json"), "utf8")) as { entries: unknown[] }
+).entries.length;
+/** The name of a backup taken at `time` (compact UTC) of a database at schema version `version`. */
+const backupName = (time: string, version: number) => `boardyard-${time}-schema${version}.db`;
+
 function tables(path: string): string[] {
   const sqlite = openSqlite(path);
   try {
@@ -104,7 +111,7 @@ describe("openDatabase", () => {
       expect(opened.sqlite.pragma("journal_mode", { simple: true })).toBe("wal");
       expect(opened.sqlite.pragma("synchronous", { simple: true })).toBe(2); // FULL
       expect(opened.sqlite.pragma("foreign_keys", { simple: true })).toBe(1);
-      expect(opened.migration).toEqual({ applied: 1, schemaVersion: 1, backupPath: null });
+      expect(opened.migration).toEqual({ applied: SHIPPED, schemaVersion: SHIPPED, backupPath: null });
     } finally {
       opened.close();
     }
@@ -120,15 +127,15 @@ describe("openDatabase", () => {
     const opened = await openDatabase({ dataDir, migrationsFolder: next, now: at("2026-11-27T10:15:00.123Z") });
     opened.close();
 
-    const backup = join(dataDir, BACKUP_DIR, "boardyard-20261127T101500123Z-schema1.db");
-    expect(opened.migration).toEqual({ applied: 1, schemaVersion: 2, backupPath: backup });
-    expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual(["boardyard-20261127T101500123Z-schema1.db"]);
+    const backup = join(dataDir, BACKUP_DIR, backupName("20261127T101500123Z", SHIPPED));
+    expect(opened.migration).toEqual({ applied: 1, schemaVersion: SHIPPED + 1, backupPath: backup });
+    expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual([backupName("20261127T101500123Z", SHIPPED)]);
     expect(columns(backup, "setting")).not.toContain("scope");
-    expect(schemaVersion(backup)).toBe(1);
+    expect(schemaVersion(backup)).toBe(SHIPPED);
     expect(settingKeys(backup)).toEqual(["maxDuration"]);
     // Version N+1 opens the database of version N with its data.
     expect(columns(path, "setting")).toContain("scope");
-    expect(schemaVersion(path)).toBe(2);
+    expect(schemaVersion(path)).toBe(SHIPPED + 1);
     expect(settingKeys(path)).toEqual(["maxDuration"]);
   });
 
@@ -137,7 +144,7 @@ describe("openDatabase", () => {
     await databaseAtCurrentVersion(dataDir);
     const opened = await openDatabase({ dataDir });
     opened.close();
-    expect(opened.migration).toEqual({ applied: 0, schemaVersion: 1, backupPath: null });
+    expect(opened.migration).toEqual({ applied: 0, schemaVersion: SHIPPED, backupPath: null });
     expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual([]);
   });
 
@@ -177,7 +184,7 @@ describe("openDatabase", () => {
       (error: unknown) => error,
     );
 
-    const backup = join(dataDir, BACKUP_DIR, "boardyard-20261127T101500000Z-schema1.db");
+    const backup = join(dataDir, BACKUP_DIR, backupName("20261127T101500000Z", SHIPPED));
     expect(failure).toBeInstanceOf(MigrationError);
     expect((failure as MigrationError).backupPath).toBe(backup);
     expect((failure as MigrationError).message).toBe(
@@ -185,14 +192,14 @@ describe("openDatabase", () => {
         `the migration is ${backup}.`,
     );
     expect(tables(path)).not.toContain("half_done");
-    expect(schemaVersion(path)).toBe(1);
+    expect(schemaVersion(path)).toBe(SHIPPED);
     expect(settingKeys(path)).toEqual(["maxDuration"]);
     expect(tables(backup)).toEqual(tables(path));
 
     // The same server version starts again on the untouched database.
     const reopened = await openDatabase({ dataDir });
     reopened.close();
-    expect(reopened.migration).toEqual({ applied: 0, schemaVersion: 1, backupPath: null });
+    expect(reopened.migration).toEqual({ applied: 0, schemaVersion: SHIPPED, backupPath: null });
   });
 
   it("rolls back a migration that leaves a foreign key dangling", async () => {
@@ -202,7 +209,7 @@ describe("openDatabase", () => {
     await expect(openDatabase({ dataDir, migrationsFolder: dangling })).rejects.toThrow(
       /^Database migration failed: foreign key check failed after migrating: .*board_settings/,
     );
-    expect(schemaVersion(path)).toBe(1);
+    expect(schemaVersion(path)).toBe(SHIPPED);
   });
 
   it("refuses a database migrated by a newer server", async () => {
@@ -213,7 +220,7 @@ describe("openDatabase", () => {
     });
     opened.close();
     await expect(openDatabase({ dataDir })).rejects.toThrow(
-      `The database ${opened.path} was migrated by a newer boardyard (schema version 2; this server knows 1). ` +
+      `The database ${opened.path} was migrated by a newer boardyard (schema version ${SHIPPED + 1}; this server knows ${SHIPPED}). ` +
         `Run the newer version, or restore a backup from ${join(dataDir, BACKUP_DIR)}.`,
     );
   });
@@ -223,13 +230,13 @@ describe("openDatabase", () => {
     await databaseAtCurrentVersion(dataDir);
     await backUpOnDays(dataDir, [21]);
     // What SQLite leaves next to a backup someone opened read-only.
-    const oldest = join(dataDir, BACKUP_DIR, "boardyard-20261121T000000000Z-schema1.db");
+    const oldest = join(dataDir, BACKUP_DIR, backupName("20261121T000000000Z", SHIPPED));
     for (const suffix of ["-wal", "-shm"]) writeFileSync(`${oldest}${suffix}`, "");
     await backUpOnDays(dataDir, [22, 23, 24], 1);
     expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual([
-      "boardyard-20261122T000000000Z-schema2.db",
-      "boardyard-20261123T000000000Z-schema3.db",
-      "boardyard-20261124T000000000Z-schema4.db",
+      backupName("20261122T000000000Z", SHIPPED + 1),
+      backupName("20261123T000000000Z", SHIPPED + 2),
+      backupName("20261124T000000000Z", SHIPPED + 3),
     ]);
     expect(existsSync(`${oldest}-wal`)).toBe(false);
     expect(existsSync(`${oldest}-shm`)).toBe(false);
@@ -241,12 +248,14 @@ describe("openDatabase", () => {
     await backUpOnDays(dataDir, [22, 23, 24]);
     // After a power loss the RPi's clock lags until NTP syncs (plan KTD3), so the new name sorts first.
     const [opened] = await backUpOnDays(dataDir, [20], 3);
-    expect(opened?.migration.backupPath).toBe(join(dataDir, BACKUP_DIR, "boardyard-20261120T000000000Z-schema4.db"));
+    expect(opened?.migration.backupPath).toBe(
+      join(dataDir, BACKUP_DIR, backupName("20261120T000000000Z", SHIPPED + 3)),
+    );
     expect(existsSync(opened?.migration.backupPath as string)).toBe(true);
     expect(await listBackups(join(dataDir, BACKUP_DIR))).toEqual([
-      "boardyard-20261120T000000000Z-schema4.db",
-      "boardyard-20261123T000000000Z-schema2.db",
-      "boardyard-20261124T000000000Z-schema3.db",
+      backupName("20261120T000000000Z", SHIPPED + 3),
+      backupName("20261123T000000000Z", SHIPPED + 1),
+      backupName("20261124T000000000Z", SHIPPED + 2),
     ]);
   });
 
@@ -255,14 +264,14 @@ describe("openDatabase", () => {
     await databaseAtCurrentVersion(dataDir);
     const backups = join(dataDir, BACKUP_DIR);
     mkdirSync(backups);
-    writeFileSync(join(backups, "boardyard-20261101T000000000Z-schema1.db.partial"), "half a copy");
+    writeFileSync(join(backups, `${backupName("20261101T000000000Z", SHIPPED)}.partial`), "half a copy");
     writeFileSync(join(backups, "notes.txt"), "mine");
 
     await backUpOnDays(dataDir, [27]);
 
-    expect(existsSync(join(backups, "boardyard-20261101T000000000Z-schema1.db.partial"))).toBe(false);
+    expect(existsSync(join(backups, `${backupName("20261101T000000000Z", SHIPPED)}.partial`))).toBe(false);
     expect(readFileSync(join(backups, "notes.txt"), "utf8")).toBe("mine");
-    expect(await listBackups(backups)).toEqual(["boardyard-20261127T000000000Z-schema1.db"]);
+    expect(await listBackups(backups)).toEqual([backupName("20261127T000000000Z", SHIPPED)]);
   });
 
   it("removes old .partial files before backing up, so they cannot make the backup fail", async () => {
@@ -270,9 +279,9 @@ describe("openDatabase", () => {
     const path = await databaseAtCurrentVersion(dataDir);
     const backups = join(dataDir, BACKUP_DIR);
     mkdirSync(backups);
-    writeFileSync(join(backups, "boardyard-20261101T000000000Z-schema1.db.partial"), "half a copy");
+    writeFileSync(join(backups, `${backupName("20261101T000000000Z", SHIPPED)}.partial`), "half a copy");
     // A non-empty directory where the new backup goes makes this backup fail after the cleanup.
-    mkdirSync(join(backups, "boardyard-20261127T000000000Z-schema1.db", "blocker"), { recursive: true });
+    mkdirSync(join(backups, backupName("20261127T000000000Z", SHIPPED), "blocker"), { recursive: true });
 
     await expect(
       openDatabase({
@@ -282,9 +291,9 @@ describe("openDatabase", () => {
       }),
     ).rejects.toThrow(/^Database backup before migration failed: /);
 
-    expect(existsSync(join(backups, "boardyard-20261101T000000000Z-schema1.db.partial"))).toBe(false);
-    expect(existsSync(join(backups, "boardyard-20261127T000000000Z-schema1.db.partial"))).toBe(false);
-    expect(schemaVersion(path)).toBe(1);
+    expect(existsSync(join(backups, `${backupName("20261101T000000000Z", SHIPPED)}.partial`))).toBe(false);
+    expect(existsSync(join(backups, `${backupName("20261127T000000000Z", SHIPPED)}.partial`))).toBe(false);
+    expect(schemaVersion(path)).toBe(SHIPPED);
   });
 
   it("applies nothing when the backup fails, and says so", async () => {
@@ -305,7 +314,7 @@ describe("openDatabase", () => {
     expect((failure as MigrationError).message).toMatch(
       /^Database backup before migration failed: .+\. No migration was applied; the database was left as it was\.$/,
     );
-    expect(schemaVersion(path)).toBe(1);
+    expect(schemaVersion(path)).toBe(SHIPPED);
     expect(tables(path)).not.toContain("extra");
   });
 

@@ -18,7 +18,9 @@ after(() => {
 });
 
 const LEASE_SRC = "packages/server/src/leases/engine.ts";
-const LEASE_DOC = "docs/features/leases-technical.md";
+// The user document of F2, which no other document links to, so a test can write it as it likes; the technical
+// one exists and is linked by other documents, so overwriting it would break the link check.
+const LEASE_DOC = "docs/features/leases-user.md";
 
 function assertFails(result: { code: number; out: string }, id: string) {
   assert.equal(result.code, 1, result.out);

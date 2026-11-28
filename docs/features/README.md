@@ -8,6 +8,7 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 |---|---|---|---|
 | API contract (`@boardyard/shared`) | none yet: no route serves the contract | [api-technical.md](api-technical.md) | `packages/shared/src/` |
 | Server runtime and database | none yet: nothing a user sets reaches it | [server-technical.md](server-technical.md) | `packages/server/src/` (files directly in it), `packages/server/src/db/`, `packages/server/drizzle/` |
+| Leases, tickets and the queue | none yet: no route serves the lease engine | [leases-technical.md](leases-technical.md) | `packages/server/src/leases/` |
 
 Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
 

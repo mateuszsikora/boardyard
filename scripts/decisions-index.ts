@@ -29,6 +29,7 @@ export const DOMAINS: Record<string, string> = {
   leases: "Leases and the queue",
   cli: "Agent CLI",
   boards: "Boards and devices",
+  firmware: "Idle firmware",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";

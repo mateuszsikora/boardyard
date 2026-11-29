@@ -1,0 +1,3 @@
+# esp32: PSRAM detection, on WROVER modules and other boards with PSRAM on GPIO16 and GPIO17.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y

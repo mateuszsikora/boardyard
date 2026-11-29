@@ -1,0 +1,16 @@
+# Settings for every chip; sdkconfig.defaults.<chip> adds the chip's own.
+# Documented in docs/features/cleanup-technical.md.
+
+# The partition table with the self-test partition, at the default offset.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+
+# UART0 at 115200 is the console.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+
+# The same source gives the same image, so a cached build matches a fresh one.
+# CONFIG_APP_COMPILE_TIME_DATE is not set
+CONFIG_APP_REPRODUCIBLE_BUILD=y

@@ -54,3 +54,33 @@ jobs:
       - name: Test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm test
+
+  # The idle firmware images (docs/features/cleanup-technical.md), built in the pinned ESP-IDF container for every
+  # chip and cached by a hash of firmware/, so the build runs only when the firmware changes. Later jobs of this
+  # workflow (the e2e job, the image build) take the images from the idle-firmware artifact.
+  firmware:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # build.sh pins the ESP-IDF image, so a new ESP-IDF version changes the hash too.
+      - name: Restore images
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: firmware/idle/dist
+          key: idle-firmware-${{ hashFiles('firmware/**') }}
+
+      # Builds esp32, esp32s3, esp32c3 and esp32c6, then boots the images QEMU emulates and checks the heartbeat,
+      # ping and identify (firmware/idle/test/qemu_smoke.py).
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: firmware/idle/build.sh
+
+      - name: Upload images
+        uses: actions/upload-artifact@v7
+        with:
+          name: idle-firmware
+          path: firmware/idle/dist
+          if-no-files-found: error

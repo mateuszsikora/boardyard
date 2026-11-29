@@ -13,7 +13,7 @@ execution: code
 ## Goal Capsule
 
 - **Objective:** An agent on the LAN can lease an ESP board plugged into the Raspberry Pi farm, flash firmware, capture its UART output, and talk to it through `rfc2217://localhost:<port>` as if it were attached locally, and a human can manage the farm from a web UI, with nothing to configure beyond starting a container, creating an account, and generating a token.
-- **Means:** One Node.js/TypeScript server in a Docker container on the RPi, with a serialized lease engine persisted in SQLite (KTD2), an RFC2217-over-WebSocket tunnel (KTD8), and a `farm` CLI plus MCP server for agents (KTD1, KTD19).
+- **Means:** One Node.js/TypeScript server in a Docker container on the RPi, with a serialized lease engine persisted in SQLite (KTD2), an RFC2217-over-WebSocket tunnel (KTD8), and a `by` CLI plus MCP server for agents (KTD1, KTD19).
 - **Authority:** `docs/spec.md` is the product source. This plan's Requirements cite it by section and record where planning narrowed or settled it; where they differ, the plan's R wins. On product behavior the R wins; on mechanism the KTD wins; a unit overrides neither.
 - **Execution profile:** Greenfield pnpm monorepo, delivered in three milestones (M1 core, M2 human v1, M3 agents, then 1.0). Each milestone ends with green CI (unit + esp32sim end-to-end) and a passed hardware checklist on the RPi with the TP-Link UH720.
 - **Stop conditions:** Stop and ask the user before filing anything upstream (issues or PRs in esp32sim or any other project), before buying-hardware-dependent work is assumed done, and whenever a unit would need to change a session-settled decision (Key Decisions, KTD14, KTD15).
@@ -25,7 +25,7 @@ execution: code
 
 ### Summary
 
-This plan builds boardyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `farm` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
+This plan builds boardyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `by` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
 
 ### Problem Frame
 
@@ -35,7 +35,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 ### Actors
 
-- A1. Agent: an AI agent or test script using the `farm` CLI, the MCP server, or the REST/WS API with an API token. Primary user.
+- A1. Agent: an AI agent or test script using the `by` CLI, the MCP server, or the REST/WS API with an API token. Primary user.
 - A2. Owner: the single human user, using the web UI and `boardyard admin` commands on the RPi.
 - A3. Board: a physical dev board plugged into the hub, observed through udev, serial ports, and esptool.
 
@@ -59,9 +59,9 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 **Board access**
 
-- R11. `farm attach` exposes the leased board as `rfc2217://localhost:<port>` (127.0.0.1 only) over an authenticated WebSocket that the server closes when the lease ends, and survives tunnel drops and server restarts with client-side reconnect (spec, Board access, Tunnel; Server restart).
+- R11. `by attach` exposes the leased board as `rfc2217://localhost:<port>` (127.0.0.1 only) over an authenticated WebSocket that the server closes when the lease ends, and survives tunnel drops and server restarts with client-side reconnect (spec, Board access, Tunnel; Server restart).
 - R12. The server keeps a logical port per board that reopens the tty after re-enumeration, executes recognized ESP reset and bootloader DTR/RTS sequences locally with correct timing, and feeds all traffic to the session log and the UI preview (spec, Logical port on the server side).
-- R13. `farm flash` uploads an image (a `.bin` with offset or an ESP-IDF `flasher_args.json` build directory) that the server flashes locally, optionally returning a capture that starts before the reset (spec, Server-side flash; Capture for simulator comparisons).
+- R13. `by flash` uploads an image (a `.bin` with offset or an ESP-IDF `flasher_args.json` build directory) that the server flashes locally, optionally returning a capture that starts before the reset (spec, Server-side flash; Capture for simulator comparisons).
 - R14. Every byte is recorded with a µs monotonic RPi timestamp in a binary log, exportable as timestamped lines, and readable from any point with `GET /leases/:id/log?format=raw|lines&since=` (spec, Capture for simulator comparisons).
 - R15. Boards are protected against permanent damage by rejecting detectable eFuse, secure boot, and flash encryption images, by eFuse dump comparison after every lease (`tainted`), and by the `efuse_writable` capability that agents must request explicitly (spec, Protection against permanent damage).
 
@@ -80,7 +80,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 - R21. The REST API under `/api/v1` and the WebSocket events implement the spec's API table, error format, lease ownership, generated OpenAPI, and `GET /api/version` with `client_outdated` (spec, API).
 - R22. Every agent-facing response carries enough context to act without guessing: why a board is unavailable, absolute expiry times, queue position, whether a power action was emulated, a log cursor after every operation, and near-miss suggestions on `no_matching_board`; an agent can list its own active leases to resume after losing an ID.
-- R23. The `farm` CLI implements the spec's command table with `--json` everywhere, the exit codes, no interactive prompts, the token lookup order, and `farm run` / `farm exec` always releasing their lease, including after Ctrl+C (spec, Client: CLI and MCP; Client).
+- R23. The `by` CLI implements the spec's command table with `--json` everywhere, the exit codes, no interactive prompts, the token lookup order, and `by run` / `by exec` always releasing their lease, including after Ctrl+C (spec, Client: CLI and MCP; Client).
 - R24. A local stdio MCP server, using the CLI's config, gives agents the spec's tools plus tunnel access and bounded, cursor-based serial reads (spec, MCP server).
 - R25. The repo ships a short agent instruction file for CLAUDE.md or a skill (spec, Agent instructions).
 
@@ -110,10 +110,10 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 - **eFuse protection in v1 is detection by dump comparison plus image checks; filtering eFuse writes inside the tunnel is not built.** Governs R15. (session-settled: user-approved — chosen over best-effort tunnel frame filtering: feasibility across chips is unproven)
 - **The UI serial preview is a read-only log view, not a terminal emulator.** It keeps timestamps, search, and copy, and avoids xterm.js's focus trap; a terminal can replace it later if a real need shows up. Governs R26. (session-settled: user-directed — chosen over xterm.js from the spec's stack: the preview never sends input)
 - **M1 has no authentication at all; accounts and tokens arrive together in M2.** Nobody deploys M1, so the open API on the development network is acceptable, and there is no M1 token or placeholder account to carry into M2. Open mode starts only with an explicit `BOARDYARD_INSECURE_OPEN=1`, and M1 releases are prerelease images only, so nobody gets an open farm by accident; for the same reason M2's first run follows the spec without a one-time setup code. Governs R19, R20. (session-settled: user-directed — chosen over M1 tokens from `boardyard admin create-token` as the spec's release plan suggests: M1 is not deployed)
-- **Cleanup erases only the flash in use, not the whole chip.** A full `erase-flash` of 16 MB after every short `farm run` can take longer than the test and wears NOR flash (about 100k cycles per sector) for no benefit. A lease in which the agent wrote or erased flash with esptool through the tunnel still gets a full `erase-flash`, because the server cannot see what was written that way; read-only esptool use (`chip-id`, `read-mac`, `read-flash`) does not. Governs R8. (session-settled: user-directed — chosen over the spec's full `erase-flash` after every lease: cleanup time and flash wear)
+- **Cleanup erases only the flash in use, not the whole chip.** A full `erase-flash` of 16 MB after every short `by run` can take longer than the test and wears NOR flash (about 100k cycles per sector) for no benefit. A lease in which the agent wrote or erased flash with esptool through the tunnel still gets a full `erase-flash`, because the server cannot see what was written that way; read-only esptool use (`chip-id`, `read-mac`, `read-flash`) does not. Governs R8. (session-settled: user-directed — chosen over the spec's full `erase-flash` after every lease: cleanup time and flash wear)
 - **The farm tracks flash health and a per-board odometer, and boards can be identified physically on request.** Flash has a limited life and seven identical boards are hard to tell apart, so a worn board must be detected and found. Verify, self-test, and counters are cheap and live in M1 (U14, U15); the UI views come in M2. Governs R34, R35. (session-settled: user-directed — the user asked for wear detection, the odometer, and an on-demand blink; not in the spec)
 - **Long leases are not capped by default.** boardyard serves development, so an agent that needs a long lease gets one whenever the resources allow, and two agents get two. An optional per-chip cap stays available in settings. Governs R10. (session-settled: user-directed — chosen over the spec's default of at most half the boards per chip family: with one board per chip that default would forbid long leases entirely)
-- **Milestones: M1 core without UI, M2 human v1, M3 agent v1, then 1.0.** M1 ends with `farm run --chip <chip> fw.bin --capture 10s` working from a laptop on esp32, esp32s3, esp32c3, and esp32c6. Governs R19, R26. (session-settled: user-approved — the user left the M2/M3 split to the plan)
+- **Milestones: M1 core without UI, M2 human v1, M3 agent v1, then 1.0.** M1 ends with `by run --chip <chip> fw.bin --capture 10s` working from a laptop on esp32, esp32s3, esp32c3, and esp32c6. Governs R19, R26. (session-settled: user-approved — the user left the M2/M3 split to the plan)
 
 ### Acceptance Examples
 
@@ -123,11 +123,11 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 - AE4. **Covers R7.** Given an active lease with an attached tunnel, when the container restarts, then the CLI keeps its local port open, reconnects with backoff, the lease is still active with a refreshed idle deadline, and the log contains a gap marker.
 - AE5. **Covers R16, R22.** Given a leased board in a UH720 slot, when the agent calls `power cycle`, then the board is reset through RTS, the lease stays active, and the response says the cycle was emulated.
 - AE6. **Covers R15.** Given a protected board, when a lease ends and the eFuse dump differs from the baseline, then the board becomes `tainted`, leaves the pool, and a notification is stored.
-- AE7. **Covers R23.** Given `farm exec --chip esp32 -- pytest` running, when the user presses Ctrl+C, then the lease is released before the CLI exits.
+- AE7. **Covers R23.** Given `by exec --chip esp32 -- pytest` running, when the user presses Ctrl+C, then the lease is released before the CLI exits.
 
 ### Success Criteria
 
-- M1: `farm run --chip <chip> fw.bin --capture 10s` works from a laptop against the RPi for esp32, esp32s3, esp32c3, and esp32c6, and the CI end-to-end suite passes against esp32sim.
+- M1: `by run --chip <chip> fw.bin --capture 10s` works from a laptop against the RPi for esp32, esp32s3, esp32c3, and esp32c6, and the CI end-to-end suite passes against esp32sim.
 - M2: a stranger can follow the install guide (linked from the README) to install the container, create the account, generate a token, and lease a board without editing any file.
 - M3 / 1.0: an agent driven only through the MCP server can acquire, flash, read serial, open a tunnel for esptool, and release, and the 7-board 921600 baud recording test passes on the RPi.
 
@@ -139,7 +139,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 #### Deferred to Follow-Up Work
 
-- M4: WiFi AP (`wifi-ap`) and Bluetooth (`ble`) resources, `farm net forward`, SOCKS5 proxy, BLE helper language decision (spec, Network resources).
+- M4: WiFi AP (`wifi-ap`) and Bluetooth (`ble`) resources, `by net forward`, SOCKS5 proxy, BLE helper language decision (spec, Network resources).
 - After 1.0: the uhubctl power backend, automatic power verification, and `idlePowerOff` (R17, R18, U29), on a VBUS-cutting hub.
 - Later: JTAG via OpenOCD, virtual boards through a provider process (the `sim` driver), webhooks with HMAC signatures, avr and rp2040 drivers, multi-reader tunnels, eFuse write filtering in the tunnel.
 
@@ -156,7 +156,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 ### Key Technical Decisions
 
-- KTD1. **pnpm monorepo with four packages plus firmware and tests.** `packages/shared` (zod schemas, error and exit codes, event and operation registries), `packages/server`, `packages/web`, `packages/cli` (the `farm` binary with `farm mcp` as a subcommand, so one binary per OS), `firmware/idle`, and `test/e2e`. Shared schemas are the single source for server validation, OpenAPI, the CLI client, and MCP output schemas.
+- KTD1. **pnpm monorepo with four packages plus firmware and tests.** `packages/shared` (zod schemas, error and exit codes, event and operation registries), `packages/server`, `packages/web`, `packages/cli` (the `by` binary with `by mcp` as a subcommand, so one binary per OS), `firmware/idle`, and `test/e2e`. Shared schemas are the single source for server validation, OpenAPI, the CLI client, and MCP output schemas.
 - KTD2. **One serialized domain core with write-through persistence.** All lease, ticket, board, and slot state transitions go through one in-process scheduler that applies one transition at a time, writes it in a single SQLite transaction, and only then emits events. The in-memory view is rebuilt from SQLite at startup. One process and one event loop make locks unnecessary; grant, expiry, and release can never interleave (closes the grant-versus-heartbeat race). Activity and ticket heartbeats only move in-memory deadlines and are written to SQLite at most once per 30 s per lease or ticket; the restart grace (R7) covers the gap, so tunnel traffic never turns into per-chunk transactions on the SD card. Scheduler transactions run with `synchronous=FULL`, so a lease ID handed to an agent survives a power loss.
 - KTD3. **Injectable clock; monotonic timers; UTC deadlines evaluated after clock sync.** The RPi has no RTC, so after a power loss wall time is wrong until NTP syncs. Idle and heartbeat timers run on the monotonic clock, and so does `maxDuration` within one server run, counted from the grant; wall time only matters after a restart, to add the downtime. `until` deadlines and the post-restart remainder are persisted in UTC and enforced once the system clock is synchronized, waiting at most 15 min; after that the server trusts the fake-hwclock time (which can only lag, so deadlines move the safe way) and stores a "clock not synchronized" notification. The container learns about sync from the host's `/run/systemd/timesync/` directory, bind-mounted read-only, by checking whether its `synchronized` file exists; the directory is mounted rather than the file because systemd-timesyncd creates the file only after the first sync, and a file bind mount of a missing path breaks at boot. When the directory is absent (another NTP client or distribution), the 2 min fallback applies. Only that directory is mounted, never all of `/run/systemd`, which would expose systemd sockets to a root container. Raspberry Pi OS restores a slightly old time from fake-hwclock, so the NTP step is forward and can expire several deadlines at once; the scheduler processes them one by one with their normal end reasons. Log segments store a boot ID plus wall and monotonic anchors.
 - KTD4. **A board is its fingerprint; it owns one or more interfaces, each in a slot.** ESP fingerprints are the MAC. A DevKitC plugged in through both UART and native USB is one board with two interfaces, not two boards, and the tunnel prefers `uart`. Espressif USB-Serial/JTAG interfaces report the chip MAC as their USB serial number, so they are fingerprinted without an esptool probe and linked to a UART interface with the same MAC. First-sight esptool probes run through one global probe queue, because only the probe reveals that two unknown devices are the same chip, and a not-yet-identified device that disappears during an in-flight probe gets the same 10 s grace as a known board. Strong fingerprints (MAC, unique USB serial) roam across slots with their tags and holds. Weak fingerprints (no serial, or known junk serials such as `0001`) are bound to their slot. Board IDs are `<short chip>-<6 hex of a hash of the fingerprint>`, matching the spec's `c6-a1b2c3`: `esp32`, `s3`, `c3`, `c6` for ESP chips and `serial` for generic-serial boards.
@@ -167,7 +167,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
   - The server persists each tunnel's RFC2217 session state (negotiated telnet options, baud, line state) and a resumed WebSocket starts in the already-negotiated state instead of renegotiating.
   - During the gap the CLI parses just enough RFC2217 to cut the client's stream at IAC boundaries. It answers baud, control, and purge requests locally (pyserial would raise after 3 s otherwise), drops data bytes, and replays the latest requested control state when the WebSocket is back.
 - KTD9. **ESP reset sequences are recognized on the logical port and executed by the driver, per interface type.** DTR/RTS changes arriving over RFC2217 are fed through a model of the standard DevKit auto-reset circuit, which derives EN and IO0 from the two lines; DTR and RTS both asserted leaves EN high, exactly like a real board. An EN rising edge with IO0 low is bootloader entry, and an EN rising edge with IO0 high is a normal reset. This deliberately differs from esptool's `esp_rfc2217_server`, which treats any DTR-on as bootloader entry and would push a board into download mode whenever a plain pyserial or PlatformIO client opens the port (pyserial asserts DTR and RTS on open). Outside a recognized sequence, the policy depends on the interface: on a UART bridge, changes are applied to the line as a local port would; on USB-Serial/JTAG, line changes never reach the device raw, because the peripheral itself treats RTS/DTR states as reset and download requests, so only the driver's sequence is executed physically. A third interface class, `usb-cdc` (any USB serial device that is not Espressif USB-Serial/JTAG, e.g. TinyUSB CDC exposed by the agent's firmware after `board.interface_changed`), passes line changes and baud changes straight through without sequence recognition, because such firmware relies on them (Arduino waits for DTR, a 1200 baud touch enters the bootloader). All ports are opened with `hupcl: false`, so the server closing and reopening a port (healthcheck, esptool handover, re-enumeration, restart) does not drop DTR/RTS and reset a board under a lease. The driver then runs the sequence that fits the board's interface: the classic or tight reset for UART bridges, and the USB-Serial/JTAG reset for native-USB boards. Over `rfc2217://`, esptool cannot see the device's VID/PID and always sends the classic sequence, and Espressif lists USB-Serial/JTAG as unsupported over RFC2217, so this translation is what makes native-USB boards work through the tunnel. Every serial control call passes both DTR and RTS, because `serialport` fills missing ones with defaults. While a server-side operation or power cycle runs, agent bytes and control changes are dropped (Key Decision on dropping writes).
-- KTD10. **Activity that extends a lease.** Any owner API or WS call that names the lease (including an explicit `renew`), plus tunnel bytes in either direction while a tunnel client is connected. Server-side recording without a tunnel, the UI preview, and an idle open tunnel do not count. Clients that own a bounded lifetime may renew on their own: `farm exec` renews while its child process runs (it always releases on exit), so a long build inside it does not lose the board. This follows the spec's "traffic in either direction" while keeping forgotten leases from living forever on a board that only records.
+- KTD10. **Activity that extends a lease.** Any owner API or WS call that names the lease (including an explicit `renew`), plus tunnel bytes in either direction while a tunnel client is connected. Server-side recording without a tunnel, the UI preview, and an idle open tunnel do not count. Clients that own a bounded lifetime may renew on their own: `by exec` renews while its child process runs (it always releases on exit), so a long build inside it does not lose the board. This follows the spec's "traffic in either direction" while keeping forgotten leases from living forever on a board that only records.
 - KTD11. **Lease requests are idempotent and grants cannot be lost.** `POST /leases` accepts an `Idempotency-Key` (the CLI always sends one) remembered per token for 10 min. A granted ticket answers `GET` and heartbeat with its `leaseId`. A CLI that gives up waiting deletes its ticket and releases the lease if the answer says it was already granted. A granted lease must be claimed within its requested `idleTimeout`. Until it is claimed (the first call that names the lease), a heartbeat on the granted ticket counts as touching the lease, so a client that keeps heartbeating (the CLI, the MCP server while its agent is active, KTD19) keeps it, while a dead client loses it after `idleTimeout`. After the claim, ticket heartbeats have no effect on the lease, so they can never keep an abandoned lease alive (KTD19). The idempotency keys are persisted, so a CLI retrying `POST /leases` after a server restart still gets the same lease or ticket.
 - KTD12. **Matchable boards and unsatisfiable tickets.** `no_matching_board` is decided against boards that are present and in `free`, `leased`, `cleaning`, `probing`, `power_cycling`, or `powered_off`, plus `unidentified` boards for `generic-serial` selectors only, plus boards under a manual hold (present or unplugged) for selectors that name them by `boardId`; such a ticket waits for the hold to end. A waiting ticket whose selector has had no matchable board for 60 s ends as unsatisfiable with a `ticket.ended` event. The queue grants each freed board to the globally oldest ticket whose selector matches; "prefer recoverable" and "prefer powered-on" only choose among free boards and never make a ticket wait. There are no priority tickets: an owner who wants to hold a leased board either force-releases it first or queues an ordinary ticket. Owner tickets need no heartbeat (there is one owner, and the UI can remove them), so closing the browser tab does not drop them.
 - KTD13. **Auth is a principal seam in M1 and Better Auth from M2.** Every request resolves to a principal (owner session, agent token, or the admin socket) through one resolver, and lease ownership, per-token limits, and scope checks use that principal. In M1 the resolver is an open-mode stub that returns one implicit development principal and logs a warning at startup; tests inject several principals to exercise ownership. U22 replaces it with Better Auth and removes open mode. First run follows the spec: the users table is empty, the first account is created, and a before-create hook guarded by a transaction blocks any further users. Every route declares its operation scope in the shared registry from M1: `agent` (token or session) or `owner` (session or admin socket); from M2 agent tokens are rejected on owner routes. Better Auth settings that matter:
@@ -185,7 +185,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 - KTD16. **esp32sim is attached through a virtual serial transport, not a PTY.** PTYs do not carry DTR/RTS, and esp32sim exposes only a WebSocket JSON protocol (`bytes`, `strap`, `reset`, `serial`). The server's serial layer talks to boards through a `SerialTransport` interface: `serialport` for real ttys and an esp32sim transport that maps DTR/RTS edges to `strap` plus `reset` the way a DevKit auto-reset circuit does. For esptool, the esp driver gets a port string; for a simulated board it is `rfc2217://127.0.0.1:<ephemeral>` served in-process by the same RFC2217 code as the tunnel. Simulated boards are enabled only by an explicit dev/CI setting (superseded: simulated boards are boards of the `sim` family that the owner defines, with no setting, and their simulators start on demand; see [the decision](decisions/api.md#simulated-boards-are-boards-of-the-sim-family-that-the-owner-defines)). CI pins esp32sim v0.4.0 or later, where esptool works through the ROM's UART download mode on esp32, esp32s3, esp32c3, and esp32c6, so probe, flash, capture, and cleanup run over UART0 on all four M1 chips. Native USB stays out of the simulator (its USB-Serial/JTAG is a byte FIFO with no re-enumeration) and is covered by the hardware checklist. This transport is the seed of the post-v1 `sim` provider.
 - KTD17. **Complete, shared error and exit-code contract.** `packages/shared` owns every error code with `retryable`, `hint`, and `reason`, and its CLI exit code. It adds codes the spec implies but does not list: `long_lease_limit`, `interrupted`, `lease_limit`, `client_outdated` (exit 7), `ticket_expired`, `board_busy_operation` (409), and `image_rejected` (a policy rejection such as secure boot, `retryable: false`, distinct from `flash_failed`). An unsatisfiable ticket ends with `no_matching_board` (exit 3). Events add `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `board.interface_changed`, `lease.power_restored`, and `lease.operation.started` / `.finished`.
 - KTD18. **The CLI has no native dependencies and ships as `bun build --compile` binaries plus npm.** It only needs HTTP, WebSocket, and TCP listeners, so one binary per OS is practical (spec, Stack). Binaries are built with config autoloading off (no `.env` or `bunfig.toml` pickup from the working directory). The WebSocket client must send the Bearer header on both Bun and Node, so the CLI uses the `ws` package rather than the runtime's built-in client, and CI runs the tunnel tests on both runtimes. The MCP server uses the v2 TypeScript SDK (`@modelcontextprotocol/server`, zod 4) and never writes to stdout outside the protocol.
-- KTD19. **The MCP server exposes primitive tools and owns no hidden lease lifetime.** Tools: `list_boards`, `get_board`, `acquire` (bounded wait, returns a lease or a ticket), `wait_ticket`, `get_lease`, `list_my_leases`, `renew`, `release`, `flash` (optional capture), `reset`, `power`, `read_serial` (explicit server-side cursor, byte limit, optional `until_pattern` and timeout), `write_serial`, `open_tunnel` / `close_tunnel` (returning an `rfc2217://127.0.0.1:<port>` URL for esptool or idf.py), and `get_events`. It heartbeats only tickets it created, and only while the agent has called some tool within the request's `idleTimeout`, so a ticket or granted-but-unclaimed lease that the agent abandoned expires after `idleTimeout` even though the MCP process stays alive. It never renews leases in the background. On exit it cancels its tickets and closes its tunnels; leases fall to `idleTimeout`, so an MCP restart mid-task does not lose the board. `farm run` and `farm exec` stay CLI workflows.
+- KTD19. **The MCP server exposes primitive tools and owns no hidden lease lifetime.** Tools: `list_boards`, `get_board`, `acquire` (bounded wait, returns a lease or a ticket), `wait_ticket`, `get_lease`, `list_my_leases`, `renew`, `release`, `flash` (optional capture), `reset`, `power`, `read_serial` (explicit server-side cursor, byte limit, optional `until_pattern` and timeout), `write_serial`, `open_tunnel` / `close_tunnel` (returning an `rfc2217://127.0.0.1:<port>` URL for esptool or idf.py), and `get_events`. It heartbeats only tickets it created, and only while the agent has called some tool within the request's `idleTimeout`, so a ticket or granted-but-unclaimed lease that the agent abandoned expires after `idleTimeout` even though the MCP process stays alive. It never renews leases in the background. On exit it cancels its tickets and closes its tunnels; leases fall to `idleTimeout`, so an MCP restart mid-task does not lose the board. `by run` and `by exec` stay CLI workflows.
 - KTD20. **Persisted line state and dirty flags make restarts boring.** The server persists the last baud rate and DTR/RTS state per lease and re-applies them after a tunnel resume or restart. A `needs_cleanup` flag per board is set when a lease ends and cleared only by a finished cleanup, so a restart or unplug in the middle of cleanup reruns it from the start. Cleanup's first step re-reads the fingerprint, so a board swapped during downtime is treated as replaced instead of diffed against the wrong eFuse baseline.
 - KTD21. **One version for the whole repo, released by release-please; images built on native runners.** release-please runs with a single root component and updates each package's `package.json` as an extra file (its pnpm workspace support is undocumented, so the workspace and linked-version plugins are avoided). The multi-arch image is built on native amd64 and arm64 runners and merged into one manifest, because every native dependency (serialport, better-sqlite3) ships prebuilt binaries and QEMU only slows installs down.
 - KTD22. **Per-board lease operations address a lease item.** Tunnel, flash, reset, power, and log take a `board` parameter that is optional when the lease holds one board and required otherwise, and the one-local-connection rule applies per lease item. Multi-item leases (R6) exist in the M1 data model and the API contract is public from M1, so addressing has to be in place before M3 adds the CLI surface.
@@ -200,8 +200,8 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 flowchart TB
   subgraph Agent machine
     Tool[esptool / idf.py / pyserial]
-    CLI[farm CLI]
-    MCP[farm mcp]
+    CLI[by CLI]
+    MCP[by mcp]
     Tool -->|rfc2217://127.0.0.1| CLI
     Tool -->|rfc2217://127.0.0.1| MCP
   end
@@ -323,7 +323,7 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
   participant T as esptool (agent)
-  participant C as farm attach
+  participant C as by attach
   participant S as Server tunnel
   participant P as Logical port
   participant D as esp driver
@@ -345,7 +345,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-  E2E[e2e test runner] -->|farm CLI| Srv[boardyard server, sim boards enabled]
+  E2E[e2e test runner] -->|by CLI| Srv[boardyard server, sim boards enabled]
   Srv --> ST[esp32sim transport]
   ST -->|WebSocket JSON: bytes, strap, reset| Sim[esp32sim --web, one process per board]
   Srv -->|esptool --port rfc2217://127.0.0.1:N| Loop[in-process RFC2217 endpoint]
@@ -379,7 +379,7 @@ flowchart TB
 │   │   ├── boards/  serial/  leases/  power/  tunnel/  cleanup/
 │   │   └── main.ts
 │   ├── web/src/
-│   └── cli/src/              # farm commands, mcp, tunnel client, config
+│   └── cli/src/              # by commands, mcp, tunnel client, config
 └── test/e2e/                 # esp32sim end-to-end suite
 ```
 
@@ -465,7 +465,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 | U14 | Idle firmware | `firmware/idle/`, `.github/workflows/ci.yml` | U1 |
 | U15 | Cleanup and free-board healthcheck | `packages/server/src/cleanup/` | U9, U14, U36 |
 | U16 | Power backends and power API | `packages/server/src/power/` | U8, U9 |
-| U17 | farm CLI core | `packages/cli/src/` | U11, U13, U16 |
+| U17 | `by` CLI core | `packages/cli/src/` | U11, U13, U16 |
 | U18 | CLI tunnel client | `packages/cli/src/tunnel/` | U12, U17, U36 |
 | U19 | End-to-end suite against esp32sim | `test/e2e/` | U10, U13, U15, U16, U18 |
 | U20 | Container image and release pipeline | `docker/`, `.github/workflows/release.yml` | U14, U19 |
@@ -852,7 +852,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - The `SerialEndpoint` interface is what a future provider implements (KTD8).
 - `rfc2217.ts` exposes a tap on the decoded agent-to-board data (after IAC unescaping, without COM-PORT-OPTION commands). The WebSocket tunnel layer (`ws-tunnel.ts`), not the shared module, attaches an observer to that tap that keeps its parsing state across messages and watches for esptool SLIP frames carrying a flash write or erase command (`FLASH_BEGIN` (0x02), `FLASH_DEFL_BEGIN` (0x10), `ERASE_FLASH` (0xD0), or `ERASE_REGION` (0xD1), sent in the same framing by the ROM loader and the stub) and sets the lease item's persisted `tunnel_flashed` flag, which cleanup reads (U15). The observer matches whole frames, not just a header: a request direction byte, a known command, a length field equal to the bytes up to the closing 0xC0, and for `FLASH_BEGIN` / `FLASH_DEFL_BEGIN` the expected 16- or 20-byte payload, so stray 0xC0 bytes in ordinary serial traffic never match. The KTD9 detector only executes resets; it does not decide how cleanup erases. Keeping the watch out of the shared module matters because the in-process loopback (KTD16) reuses `rfc2217.ts` for the server's own esptool runs on simulated boards; those must never set the flag, or every CI cleanup would become a full erase.
 
-**Execution note:** The USB-Serial/JTAG reset translation (KTD9) is the main hardware risk of M1. Prove esptool `chip-id` and `write-flash` through the tunnel on a real ESP32-C3 or C6 on native USB as early as possible, before the rest of the tunnel is polished; if it cannot work, report to the user and fall back to `farm flash` for native-USB boards.
+**Execution note:** The USB-Serial/JTAG reset translation (KTD9) is the main hardware risk of M1. Prove esptool `chip-id` and `write-flash` through the tunnel on a real ESP32-C3 or C6 on native USB as early as possible, before the rest of the tunnel is polished; if it cannot work, report to the user and fall back to `by flash` for native-USB boards.
 
 **Test scenarios:**
 - Happy path: a pyserial-style client sends SET-BAUDRATE 921600; the logical port switches baud and the server acknowledges.
@@ -946,7 +946,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Happy path: `POST /leases/:id/reset` with `bootloader` puts the board into download mode and returns a log cursor at the reset.
 - Happy path: `GET /leases/:id/log?format=lines&since=<cursor>` returns only lines after the cursor.
 
-**Verification:** `farm flash --capture 10s` against each simulated chip in CI returns the expected boot log (U36, U19).
+**Verification:** `by flash --capture 10s` against each simulated chip in CI returns the expected boot log (U36, U19).
 
 ### U14. Idle firmware
 
@@ -1053,11 +1053,11 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Error path: the board does not return within 30 s; the lease ends `board_error`.
 - Error path: a different fingerprint returns; the lease ends `board_replaced`.
 
-**Verification:** On the RPi, `farm power <lease> cycle` on a UH720 slot reboots the board through RTS and the lease survives.
+**Verification:** On the RPi, `by power <lease> cycle` on a UH720 slot reboots the board through RTS and the lease survives.
 
-### U17. farm CLI core
+### U17. `by` CLI core
 
-**Goal:** The `farm` CLI: config and token lookup, version check, HTTP and WS client from the shared schemas, and the commands `boards`, `acquire`, `flash`, `reset`, `power`, `release`, and `run`, all with `--json` and the exit codes.
+**Goal:** The `by` CLI: config and token lookup, version check, HTTP and WS client from the shared schemas, and the commands `boards`, `acquire`, `flash`, `reset`, `power`, `release`, and `run`, all with `--json` and the exit codes.
 
 **Requirements:** R23, R22, KTD11, KTD17, KTD18
 
@@ -1076,16 +1076,16 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Output is human-readable by default and the shared schema shape with `--json`. Stdout carries only the result (a lease object, a URL line, board bytes); progress, queue position, reconnect notices, warnings, and lease-end reasons go to stderr. With `--json`, a waiting `acquire` prints one final object.
 
 **Test scenarios:**
-- Happy path: `farm acquire --chip esp32c6 --json` prints a lease object and exits 0.
-- Covers AE3. `farm acquire --chip esp32h2` exits 3 and prints the near-miss suggestions.
+- Happy path: `by acquire --chip esp32c6 --json` prints a lease object and exits 0.
+- Covers AE3. `by acquire --chip esp32h2` exits 3 and prints the near-miss suggestions.
 - Edge case: `--wait 10m` that times out exits 4 and leaves no ticket or lease behind.
 - Edge case: a lease granted while the CLI is cancelling its ticket is released.
-- Happy path: `farm run --chip esp32 fw.bin --capture 10s` prints the capture and releases.
-- Happy path: `farm run --chip esp32 fw.bin --capture 5s --repeat 3` flashes once, returns three numbered captures that each start at a reset, and releases once.
+- Happy path: `by run --chip esp32 fw.bin --capture 10s` prints the capture and releases.
+- Happy path: `by run --chip esp32 fw.bin --capture 5s --repeat 3` flashes once, returns three numbered captures that each start at a reset, and releases once.
 - Error path: a failure in round 2 of `--repeat` still releases the lease and reports which rounds completed.
 - Happy path: `--repeat 2 --cold` erases the data partitions before round 2, and round 2's capture shows first-boot output again.
-- Error path: SIGINT during `farm run` releases the lease before exit.
-- Edge case: `farm acquire --wait --json` while queued writes position updates only to stderr, and stdout holds exactly one JSON object.
+- Error path: SIGINT during `by run` releases the lease before exit.
+- Edge case: `by acquire --wait --json` while queued writes position updates only to stderr, and stdout holds exactly one JSON object.
 - Edge case: a waiting ticket that ends as unsatisfiable exits 3 with `no_matching_board`.
 - Error path: a server with an incompatible version makes every command exit 7.
 - Edge case: a config file with mode 0644 is refused with a hint to fix permissions.
@@ -1094,7 +1094,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 ### U18. CLI tunnel client
 
-**Goal:** `farm attach`, `farm monitor`, and `farm exec`: a local RFC2217 listener on 127.0.0.1 piped to the tunnel WebSocket, with reconnect and backoff that keeps the local port open.
+**Goal:** `by attach`, `by monitor`, and `by exec`: a local RFC2217 listener on 127.0.0.1 piped to the tunnel WebSocket, with reconnect and backoff that keeps the local port open.
 
 **Requirements:** R11, R23, KTD8
 
@@ -1108,22 +1108,22 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - The listener binds only to 127.0.0.1 on an ephemeral or requested port and prints `rfc2217://localhost:<port>`.
 - On WS drop or server restart, the pipe reconnects with increasing backoff while the local socket stays connected; during the gap it acts as the minimal local RFC2217 responder from KTD8 and replays the latest control state on reconnect; a lease-end frame ends the command with exit 5.
 - `monitor` uses the same pipe and prints board output to the terminal.
-- `exec` acquires, attaches, runs the command with `FARM_PORT` set, renews the lease while the command runs (KTD10), then releases on every exit path (AE7).
+- `exec` acquires, attaches, runs the command with `BY_PORT` set, renews the lease while the command runs (KTD10), then releases on every exit path (AE7).
 - `attach --json` prints one JSON line with the URL and port before holding the connection; reconnect notices and the lease-end reason go to stderr.
 - `attach`, `monitor`, and `flash` take `--board` for multi-board leases (KTD22).
 - The tunnel module is reused by the MCP server (U33).
 
 **Test scenarios:**
-- Happy path: `farm attach` prints a URL; a TCP client connected to it receives board bytes.
-- Edge case: `farm exec` whose child is silent for longer than `idleTimeout` keeps its lease.
+- Happy path: `by attach` prints a URL; a TCP client connected to it receives board bytes.
+- Edge case: `by exec` whose child is silent for longer than `idleTimeout` keeps its lease.
 - Integration: the server restarts, a pyserial client changes `dtr` and the baud rate during the gap, and after reconnect the session continues without a client exception and with the new line state applied.
 - Edge case: a telnet subnegotiation (`IAC SB … IAC SE`) split across the moment the WebSocket drops is never forwarded half.
 - Covers AE4. A server restart while attached keeps the local socket open and data resumes after reconnect.
 - Error path: the lease ends while attached; the command prints the reason and exits 5.
-- Covers AE7. Ctrl+C during `farm exec` releases the lease before exit.
+- Covers AE7. Ctrl+C during `by exec` releases the lease before exit.
 - Edge case: the listener refuses to bind to a non-loopback address.
 
-**Verification:** `farm exec --chip esp32 -- esptool --port $FARM_PORT chip-id` works in CI against esp32sim and from a laptop against the RPi.
+**Verification:** `by exec --chip esp32 -- esptool --port $BY_PORT chip-id` works in CI against esp32sim and from a laptop against the RPi.
 
 ### U19. End-to-end suite against esp32sim
 
@@ -1139,17 +1139,17 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Approach:**
 - One simulated board per M1 chip, each with a configured MAC. esp32sim runs in real time and full cleanup takes minutes per board, so PRs run a smoke subset on the most mature chip (esp32s3), while the full four-chip matrix runs nightly and on every push to `main`.
-- The suite drives the system only through the `farm` CLI and the public API, so it doubles as a contract test of the CLI output.
+- The suite drives the system only through the `by` CLI and the public API, so it doubles as a contract test of the CLI output.
 - Gaps found in esp32sim are recorded for the user (Q1), not worked around silently and not filed upstream.
 
 **Test scenarios:**
-- Happy path: `farm run --chip <chip> hello.bin --capture 5s` returns a capture containing the ROM banner and the app's output, then the board goes through cleanup back to `free` (each of the four chips).
-- Happy path: `farm exec --chip <chip> -- esptool --port $FARM_PORT chip-id` reports the right chip and the configured MAC.
-- Edge case: a plain pyserial client opening `$FARM_PORT` with default settings neither resets the board nor puts it into download mode (KTD9).
-- Integration: restarting the server during `farm attach` keeps the lease and resumes data (AE4).
+- Happy path: `by run --chip <chip> hello.bin --capture 5s` returns a capture containing the ROM banner and the app's output, then the board goes through cleanup back to `free` (each of the four chips).
+- Happy path: `by exec --chip <chip> -- esptool --port $BY_PORT chip-id` reports the right chip and the configured MAC.
+- Edge case: a plain pyserial client opening `$BY_PORT` with default settings neither resets the board nor puts it into download mode (KTD9).
+- Integration: restarting the server during `by attach` keeps the lease and resumes data (AE4).
 - Integration: cleanup flashes the idle firmware and the heartbeat appears within 15 s.
 - Integration: a board can be leased, released, cleaned, and leased again.
-- Integration: `farm run` (server-side flash only) on a simulated board ends with the partial erase, not a full `erase-flash`.
+- Integration: `by run` (server-side flash only) on a simulated board ends with the partial erase, not a full `erase-flash`.
 
 **Verification:** The PR smoke subset passes on every PR, and the nightly four-chip matrix passes on `main`.
 
@@ -1195,7 +1195,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Modify: `README.md` (entry point that links to the install guide), `docs/guides/install.md`
 
 **Approach:**
-- The checklist covers: board detection on all seven UH720 sockets, chip and MAC per chip, `farm run --capture` on esp32, esp32s3, esp32c3, esp32c6, tunnel esptool from a laptop, native-USB re-enumeration during a lease, esptool through the tunnel on a native-USB board, RTS-emulated power cycle, restart during an attached session, a container restart that does not reset the application on a leased board (checked by the board's own uptime, not only by the lease surviving), cleanup to idle firmware, `ping` and `identify` on a board with only native USB, the GPIO8 identify mode on both a C3 DevKitM-1 (WS2812) and a C3 SuperMini (plain LED), and `systemctl restart systemd-timesyncd` on the host with the container still seeing the `synchronized` file. The checklist records which interface (UART or native USB) each chip's capture used, since a native-USB capture can miss early ROM output.
+- The checklist covers: board detection on all seven UH720 sockets, chip and MAC per chip, `by run --capture` on esp32, esp32s3, esp32c3, esp32c6, tunnel esptool from a laptop, native-USB re-enumeration during a lease, esptool through the tunnel on a native-USB board, RTS-emulated power cycle, restart during an attached session, a container restart that does not reset the application on a leased board (checked by the board's own uptime, not only by the lease surviving), cleanup to idle firmware, `ping` and `identify` on a board with only native USB, the GPIO8 identify mode on both a C3 DevKitM-1 (WS2812) and a C3 SuperMini (plain LED), and `systemctl restart systemd-timesyncd` on the host with the container still seeing the `synchronized` file. The checklist records which interface (UART or native USB) each chip's capture used, since a native-USB capture can miss early ROM output.
 - The install guide tells the owner to set the RPi host name to `boardyard` (one `hostnamectl` command), so the default Avahi on Raspberry Pi OS publishes `boardyard.local` without editing files.
 - Host setup documents the systemd watchdog, the optional read-only root, and a recommendation to put `/data` on a USB SSD rather than the SD card (seven boards at full speed write about 650 KB/s of logs), all marked as optional. It also shows how to bind-mount the host's `/run/systemd/timesync/` directory (KTD3).
 - `docs/features/serial-logs-user.md` states that log timestamps reflect when a chunk arrives from the USB bridge (millisecond-level), not individual bytes, which matters for simulator comparisons, and the install guide documents the update procedure (`boardyard admin status`, then `docker compose pull && docker compose up -d`).
@@ -1268,7 +1268,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Integration: an `/events` socket opened with a token closes as soon as the token is revoked, even when the token holds no lease.
 - Error path: an agent token cannot call any token endpoint.
 
-**Verification:** Revoking a token in the UI ends the lease of a running `farm attach`.
+**Verification:** Revoking a token in the UI ends the lease of a running `by attach`.
 
 ### U24. Web UI shell
 
@@ -1504,11 +1504,11 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Edge case: two starving tickets do not deadlock; the older one is served first.
 - Error path: one board of a two-board lease is unplugged; the whole lease ends with `board_error` naming that board.
 
-**Verification:** `farm acquire --item chip=esp32c6 --item chip=esp32c6` returns a two-board lease with one tunnel per board.
+**Verification:** `by acquire --item chip=esp32c6 --item chip=esp32c6` returns a two-board lease with one tunnel per board.
 
 ### U33. MCP server
 
-**Goal:** `farm mcp`, a stdio MCP server with the tool set from KTD19, sharing the CLI's config, client, and tunnel module.
+**Goal:** `by mcp`, a stdio MCP server with the tool set from KTD19, sharing the CLI's config, client, and tunnel module.
 
 **Requirements:** R24, R22, KTD19
 
@@ -1549,7 +1549,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Create: `docs/guides/agent-instructions.md`, `skills/boardyard/SKILL.md`, `test/e2e/parity.test.ts`
 
 **Approach:**
-- The instructions cover: checking boards, always releasing, preferring `farm run` and `farm exec`, not retrying after `revoked_by_user` or `tainted`, the eFuse rule, preferring UART interfaces for captures, checking `recoverable` before flashing firmware that changes USB configuration, resuming with `list_my_leases`, and sizing `idleTimeout` or calling `renew` around long builds.
+- The instructions cover: checking boards, always releasing, preferring `by run` and `by exec`, not retrying after `revoked_by_user` or `tainted`, the eFuse rule, preferring UART interfaces for captures, checking `recoverable` before flashing firmware that changes USB configuration, resuming with `list_my_leases`, and sizing `idleTimeout` or calling `renew` around long builds.
 - The parity test walks the operation registry: every agent-scoped operation has a CLI command and an MCP tool or sits on an explicit exclusion list; every error code has an exit code and an MCP error shape.
 
 **Test scenarios:**
@@ -1665,7 +1665,7 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 |---|---|
 | esp32sim (v0.4.0+) may miss parts of the esptool path such as `erase-flash` through the stub or `--before no-reset`, and does not model native USB | Proven first in U36 against one esp32sim process; native USB covered by the hardware checklist; gaps reported to the user (Q1), no silent workarounds |
 | Node hotplug and serial libraries behave differently inside a container without `privileged` | U5 starts from captured RPi fixtures; U20 confirms the permission set on the RPi (Q3) |
-| esptool through the tunnel on native-USB boards (C3, S3, C6): Espressif lists USB-Serial/JTAG as unsupported over RFC2217 | Server-side reset translation per interface (KTD9), proven early on hardware (U12 execution note); `farm flash` stays the fallback |
+| esptool through the tunnel on native-USB boards (C3, S3, C6): Espressif lists USB-Serial/JTAG as unsupported over RFC2217 | Server-side reset translation per interface (KTD9), proven early on hardware (U12 execution note); `by flash` stays the fallback |
 | Better Auth API key defaults (10 requests per day per key, `x-api-key` header) silently break agents | Settings fixed in KTD13 from the first auth migration; U22 tests a burst of requests with one key |
 | esptool output and flag names change between major versions | Pin esptool in the image; isolate parsing in `drivers/esp/esptool.ts` with recorded fixtures |
 | RFC2217 client quirks (pyserial, esptool, PlatformIO) | Test the terminator against pyserial and esptool in CI through the sim loopback; add fixtures for each client seen in the field |

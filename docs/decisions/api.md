@@ -52,7 +52,7 @@ Status: decided
 
 Status: decided
 
-A board with the `efuse_writable` capability matches only a selector with `allowEfuseWritable: true`, including a `{boardId}` selector. The specification says an agent "never gets one by accident", and a board ID copied from `farm boards` or an old script is exactly such an accident: the owner may have turned protection off since.
+A board with the `efuse_writable` capability matches only a selector with `allowEfuseWritable: true`, including a `{boardId}` selector. The specification says an agent "never gets one by accident", and a board ID copied from `by boards` or an old script is exactly such an accident: the owner may have turned protection off since.
 
 **Rejected:** letting a `boardId` selector imply the opt-in, because the ID alone does not show that the agent knows the board can be damaged.
 
@@ -108,7 +108,7 @@ A flash upload has a single `.bin` in the part `image`, or a build directory in 
 
 Status: decided
 
-`GET /leases/:id/log` and the captures of flash and reset return a `LogRead` object: timestamped entries and markers for `lines`, base64 data for `raw`, and in both a `cursor` and a `truncated` flag. The MCP `read_serial` tool (plan KTD19) and `farm --json` need the cursor and the truncation in the same answer as the data, and a JSON body keeps one shape for the API, the captures, and the OpenAPI document. A cursor always starts with `c_`, so `since` tells it from a timestamp by its form, and a malformed time such as `2026-11-27` fails as `invalid_request` instead of being read as a cursor and answered with `cursor_expired`.
+`GET /leases/:id/log` and the captures of flash and reset return a `LogRead` object: timestamped entries and markers for `lines`, base64 data for `raw`, and in both a `cursor` and a `truncated` flag. The MCP `read_serial` tool (plan KTD19) and `by --json` need the cursor and the truncation in the same answer as the data, and a JSON body keeps one shape for the API, the captures, and the OpenAPI document. A cursor always starts with `c_`, so `since` tells it from a timestamp by its form, and a malformed time such as `2026-11-27` fails as `invalid_request` instead of being read as a cursor and answered with `cursor_expired`.
 
 **Rejected:** `text/plain` and `application/octet-stream` bodies with the cursor in a header, because every client would need a second code path for these routes, and a capture embedded in a flash result could not use headers at all.
 
@@ -154,7 +154,7 @@ Status: decided (#42)
 
 The owner wants to test firmware on chip models the farm does not have, and to try code that may hang a board on a simulator first, since a hung simulator needs no one to cut its power. So a simulated board is a board the owner defines in the UI (chip, MAC, initial flash image, the fields plan U36 lists), on any farm, the production one included, and not a mode of the server. There is no environment variable or on/off switch for simulation: a farm on which nobody defined a simulated board has none. A board's simulator (an esp32sim process) starts when a lease needs the board, not when the server starts, so a defined board that nobody leases costs nothing. Defining a simulated board is an owner operation of the registry (plan KTD13): the UI calls it, and the end-to-end suite calls the same operation over the API or `boardyard admin`, so CI needs no setting of its own.
 
-A simulated board has the family `sim`, which the farm sets and the owner cannot, so an agent always sees in the board, and in its lease, which kind it got. Selection follows `farm run --chip esp32c6` (silicon) and `--family sim` (the simulator) of the specification: a selector matches a `sim` board only when it names it, with `family: "sim"` or with the board's `boardId`, the way an `unidentified` board serves only generic-serial selectors (plan KTD12). `{chip: "esp32c6"}` therefore never gets a simulator, not even when every physical C6 is busy, so a test of peripherals, RF, timing, flash wear or a power cycle cannot pass on a simulator by accident; `{family: "sim", chip: "esp32c6"}` asks for one.
+A simulated board has the family `sim`, which the farm sets and the owner cannot, so an agent always sees in the board, and in its lease, which kind it got. Selection follows `by run --chip esp32c6` (silicon) and `--family sim` (the simulator) of the specification: a selector matches a `sim` board only when it names it, with `family: "sim"` or with the board's `boardId`, the way an `unidentified` board serves only generic-serial selectors (plan KTD12). `{chip: "esp32c6"}` therefore never gets a simulator, not even when every physical C6 is busy, so a test of peripherals, RF, timing, flash wear or a power cycle cannot pass on a simulator by accident; `{family: "sim", chip: "esp32c6"}` asks for one.
 
 A `sim` board is still an ESP board to everything but the transport: the esp driver drives it, through esptool on the RFC2217 loopback of plan U36, and its capabilities, cleanup, idle firmware and flash health are an ESP board's. Code that branches on `family === "esp"`, such as `capabilitiesOf` and the flash wear in `packages/server/src/api/boards.ts`, has to take `sim` in as well.
 

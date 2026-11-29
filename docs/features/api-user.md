@@ -1,6 +1,6 @@
 # API
 
-The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `/healthz`. The `farm` CLI and the MCP server are built on it; you can also call it with any HTTP client. This milestone (M1) has no authentication, so no request needs a token ([authentication](auth-user.md)).
+The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `/healthz`. The `by` CLI and the MCP server are built on it; you can also call it with any HTTP client. This milestone (M1) has no authentication, so no request needs a token ([authentication](auth-user.md)).
 
 ## What the server answers today
 
@@ -38,7 +38,7 @@ Every error answer has the same body, with an HTTP status that fits the code:
 
 A route that takes a body needs it as JSON with `content-type: application/json`; without the header, or with another type, the answer is `invalid_request` with `The request needs a JSON body, sent with content-type: application/json.` (`curl` needs `-H 'content-type: application/json'` with `-d`).
 
-The table of every code, with its HTTP status and its `farm` exit code, is in [the API technical document](api-technical.md#failure-modes).
+The table of every code, with its HTTP status and its `by` exit code, is in [the API technical document](api-technical.md#failure-modes).
 
 ## See also
 

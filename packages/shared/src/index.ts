@@ -1,4 +1,4 @@
-// @boardyard/shared: the wire contract shared by the server, the farm CLI and MCP server, and the web UI
+// @boardyard/shared: the wire contract shared by the server, the `by` CLI and MCP server, and the web UI
 // (plan KTD1). Documented in docs/features/api-technical.md.
 
 export * from "./errors.ts";

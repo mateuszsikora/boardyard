@@ -22,7 +22,7 @@ Only the value `1` turns it on. Any other value, `0` and `true` included, is ref
 
 Every request, from any machine that reaches the server, is the same development caller:
 
-- It needs no token: `farm`, `curl`, or a browser reach every route.
+- It needs no token: `by`, `curl`, or a browser reach every route.
 - Its leases belong to one token named `development`. All agents share it, so they also share its lease limit (4 leases plus waiting tickets by default; [`boardyard admin settings set leaseLimitPerToken <n>`](admin-cli-user.md#changing-the-lease-settings) changes it), and any agent can release any lease.
 - It may also call the owner's operations over HTTP (the farm status, force release, the lease settings), which from M2 only the owner's browser session and `boardyard admin` may.
 

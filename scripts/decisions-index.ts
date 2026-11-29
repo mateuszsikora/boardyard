@@ -27,6 +27,7 @@ export const DOMAINS: Record<string, string> = {
   api: "API and shared contract",
   server: "Server and database",
   leases: "Leases and the queue",
+  cli: "Agent CLI",
   boards: "Boards and devices",
 };
 

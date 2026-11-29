@@ -1,15 +1,19 @@
 // The USB topology (plan U5) on the UH720 sysfs fixture: which ports are slots, what each serial device resolves
 // to, the USB3 twins, and what is ignored.
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
+import { UdevMonitorParser } from "../../src/devices/linux-source.ts";
 import { readSysfs } from "../../src/devices/sysfs.ts";
 import {
   buildTopology,
   compareSlotIds,
   compareTtys,
   HOST_HUB_REASON,
+  interfaceDevice,
   interfaceTypeOf,
   parentPort,
   UNPAIRED_USB3_REASON,
@@ -356,5 +360,58 @@ describe("buildTopology and untrusted links", () => {
     usbC.addHub({ path: "usb3", vid: "1d6b", pid: "0002", ports: 1, connectType: "hotplug" });
     usbC.addHub({ path: "3-1", vid: "05e3", pid: "0610", ports: 4 });
     expect(buildTopology(usbC.snapshot()).slots.map((s) => s.id)).toEqual(["3-1:1", "3-1:2", "3-1:3", "3-1:4"]);
+  });
+});
+
+const CAPTURED = fileURLToPath(new URL("../fixtures/sysfs-uh720-captured/", import.meta.url));
+
+describe("a capture from a Linux host with the UH720", () => {
+  it("has the seven UH720 slots with their USB3 twins, and the ESP32 (CH340) in 1-2.1:3", async () => {
+    const snapshot = await readSysfs(join(CAPTURED, "sys"));
+    const topology = buildTopology(snapshot);
+    expect(topology.slots.map((s) => [s.id, s.usb3Twin])).toEqual(UH720_SLOTS.map((id) => [id, `2${id.slice(1)}`]));
+    expect(topology.hubs.map((h) => [h.path, h.vid, h.pid, h.product, h.usb3Twin])).toEqual([
+      ["1-2", "0bda", "5411", "4-Port USB 2.0 Hub", "2-2"],
+      ["1-2.1", "0bda", "5411", "4-Port USB 2.0 Hub", "2-2.1"],
+    ]);
+    expect(topology.skippedHubs).toEqual([]);
+    expect(topology.ignored).toEqual([]);
+    expect(topology.devices).toMatchObject([
+      {
+        slot: "1-2.1:3",
+        usbPath: "1-2.1.3",
+        vid: "1a86",
+        pid: "7523",
+        serial: null,
+        interfaceType: "uart",
+        driver: "ch341",
+        tty: "/dev/ttyUSB0",
+        interfaceNumber: 0,
+      },
+    ]);
+    // The kernel describes the root port the UH720 is in, and not the hub's own ports.
+    expect(snapshot.devices.find((d) => d.path === "usb1")?.ports[1]?.connectType).toBe("hotplug");
+    expect(snapshot.devices.find((d) => d.path === "1-2")?.ports[0]).toEqual({
+      port: 1,
+      peer: "2-2:1",
+      connectType: "unknown",
+    });
+  });
+
+  it("logged the board's tty in each socket from left to right, and each one is a slot", async () => {
+    const parser = new UdevMonitorParser();
+    const events = parser.push(await readFile(join(CAPTURED, "udevadm-monitor.txt"), "utf8"));
+    const ttys = events.filter((e) => e.subsystem === "tty");
+    const usbPaths = ttys
+      .filter((e) => e.action === "add")
+      .map((e) => e.devpath.split("/").find((segment) => interfaceDevice(segment) !== null))
+      .map((iface) => (iface === undefined ? null : interfaceDevice(iface)));
+    expect(usbPaths).toEqual(["1-2.1.1", "1-2.1.2", "1-2.1.3", "1-2.1.4", "1-2.2", "1-2.3", "1-2.4"]);
+    expect(ttys.map((e) => e.action)).toEqual(Array.from({ length: 7 }, () => ["add", "remove"]).flat());
+    const slots = buildTopology(await readSysfs(join(CAPTURED, "sys"))).slots.map((s) => s.id);
+    for (const path of usbPaths) {
+      const parent = path === null ? null : parentPort(path);
+      expect(parent === null ? null : `${parent.hub}:${parent.port}`).toBeOneOf(slots);
+    }
   });
 });

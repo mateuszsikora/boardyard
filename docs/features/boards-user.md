@@ -12,7 +12,7 @@ A slot is a socket of a USB hub, named `<hub>:<port>`: `1-2.1:3` is port 3 of th
 
 The TP-Link UH720 has seven sockets, and the hub is two chips, the first leading to the second through its port 1. On a Raspberry Pi 4 with the UH720 in the Pi's socket 2, the slots are `1-1.2:2`, `1-1.2:3`, `1-1.2:4` and `1-1.2.1:1` to `1-1.2.1:4`. In port 2 of a computer whose USB controller has its sockets directly, they are `1-2:2` to `1-2:4` and `1-2.1:1` to `1-2.1:4`.
 
-TODO(owner): check the names on the RPi with the log lines below and record the real ones here.
+Seen from the front, the UH720's sockets are, from left to right, `<hub>.1:1`, `<hub>.1:2`, `<hub>.1:3`, `<hub>.1:4`, `<hub>:2`, `<hub>:3` and `<hub>:4`, where `<hub>` is the USB path the hub is plugged into: `1-2.1:1` to `1-2.1:4`, then `1-2:2` to `1-2:4` in port 2 of a laptop. This order was checked with a board in each socket on a Linux laptop. TODO(owner): confirm the Raspberry Pi 4 names on the RPi.
 
 ## Plugging and unplugging boards
 

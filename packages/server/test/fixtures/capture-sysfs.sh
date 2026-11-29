@@ -49,3 +49,6 @@ for entry in "$SYS"/class/tty/*; do
     */usb[0-9]*) copy_dir "$real"; link "$OUT/class/tty/$(basename "$entry")" "$real" ;;
   esac
 done
+# git keeps no empty directory, so a tty directory without attributes, or a driver directory, would vanish from a
+# commit and leave its links dangling.
+find "$OUT" -type d -empty -exec touch {}/.keep \;

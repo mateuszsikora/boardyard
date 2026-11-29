@@ -17,6 +17,8 @@ WARNING: Running without authentication (BOARDYARD_INSECURE_OPEN=1): every clien
 boardyard 0.0.0 listening on http://0.0.0.0:8080; admin socket ./data/admin.sock
 ```
 
+On Linux it also watches the USB hubs: every hub and serial device already plugged in is logged before the `listening on` line, and every change after it ([boards and slots](boards-user.md#plugging-and-unplugging-boards)). On another operating system it logs `WARNING: device detection is off: it reads Linux sysfs and udev, and this is darwin` (or the platform's name) and sees no devices.
+
 `SIGTERM` or `SIGINT` (Ctrl+C) stops it cleanly: it logs `SIGTERM: shutting down` (or `SIGINT: …`) and exits 0. Leases and the queue are in the database and come back on the next start.
 
 `curl http://<host>:<port>/healthz` answers `{"status":"ok"}` while the server is up, for a container healthcheck.
@@ -56,4 +58,5 @@ Anything else (the port already in use, a data directory it may not write) is lo
 
 - [Server runtime and database: technical](server-technical.md)
 - [Admin CLI](admin-cli-user.md)
+- [Boards and slots](boards-user.md)
 - [The API](api-user.md)

@@ -25,7 +25,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 
 | Arguments | What runs |
 |---|---|
-| none, or `serve` | `startServer(loadConfig(process.env))`, then waits for `SIGTERM` or `SIGINT`, logs `<signal>: shutting down`, closes the server, and resolves 0 (1 when closing fails, logged as `shutdown failed`). |
+| none, or `serve` | `startServer(loadConfig(process.env), { devices })`, where `devices` is `new LinuxDeviceSource({ logger: consoleLogger })` on Linux and left out elsewhere; on another platform it then logs `device detection is off: it reads Linux sysfs and udev, and this is <process.platform>` at `warn`. Then it waits for `SIGTERM` or `SIGINT`, logs `<signal>: shutting down`, closes the server, and resolves 0 (1 when closing fails, logged as `shutdown failed`). |
 | `admin …` | `runAdmin` ([the admin CLI technical document](admin-cli-technical.md#the-client)). |
 | `openapi`, `openapi --out <file>` | Prints the OpenAPI document of an app built with `services: null`, or writes it to the file. Other arguments print the help to stderr and exit 2. The `openapi` script of the package runs `node src/main.ts openapi --out openapi.json`. |
 | `--help`, `-h`, `help` | The help, exit 0. |
@@ -48,16 +48,16 @@ The security headers are Hono's `secureHeaders` with `Content-Security-Policy: d
 
 ### Startup and shutdown
 
-`startServer(config, { logger?, clock?, resolve? })`:
+`startServer(config, { logger?, clock?, resolve?, devices? })`:
 
 1. Throws `StartupError` (`OPEN_MODE_REFUSAL`) unless `config.insecureOpen` ([the auth technical document](auth-technical.md#open-mode)).
 2. `listenAdminSocket(config.adminSocket)`: creates the data directory if needed and binds the admin socket, which answers 503 until step 5. It throws, rethrown as a `StartupError`, when another server answers on the socket or binds it first, or a non-socket is at its path ([the admin CLI technical document](admin-cli-technical.md#the-socket)). Binding comes before the database, so a second server on a data directory never starts a lease engine on it.
-3. `openDatabase({ dataDir })` (below), then `new LeaseEngine({ repo, clock?, onError })` and `engine.start()`. The engine's `onError` logs `lease engine:` with the error.
+3. `openDatabase({ dataDir })` (below), then `new LeaseEngine({ repo, clock?, onError })` and `engine.start()`. The engine's `onError` logs `lease engine:` with the error. Then, when `devices` (a `DeviceSource`) is given, `devices.start(listener)`, which resolves after the events of its first scan: the listener logs every event at `info` with `describeEvent`, and for a `hub-added` calls `recordHub` with the clock's wall time, logging `hub at <path> changed from <vid>:<pid> to <vid>:<pid>; the power settings of its slots start over` at `warn` when another hub was recorded at that path ([the boards technical document](boards-technical.md#hubs-and-slots-in-the-database)). Without `devices` the server sees no device.
 4. Two apps on the same services: one with `resolve` (default `openModeResolver`) for TCP, and one with `adminSocketResolver`, which the admin socket starts serving (`serve`).
 5. The TCP app is served with `node:http` and `getRequestListener` from `@hono/node-server` on `config.host:config.port`.
 6. Logs `openModeWarning(url)` at `warn` and `boardyard <version> listening on <url>; admin socket <path>` at `info`, where `url` is `http://<address>:<port>` as bound (an IPv6 address in brackets).
 
-It resolves to a `RunningServer`: `url`, `port` (the bound one, useful with port 0), `adminSocket`, `engine`, `repo`, and `close()`. `close()` closes the admin socket and the HTTP server (ending open connections), then stops the engine and closes the database. A failure in steps 3 to 6 runs `close()` (closing what was opened so far) before rethrowing.
+It resolves to a `RunningServer`: `url`, `port` (the bound one, useful with port 0), `adminSocket`, `engine`, `repo`, `devices` (the device source, or null), and `close()`. `close()` closes the admin socket and the HTTP server (ending open connections), then stops the device source and the engine and closes the database. A failure in steps 3 to 6 runs `close()` (closing what was opened so far) before rethrowing.
 
 ### The database
 
@@ -212,7 +212,7 @@ Startup failures of the runtime:
 | `packages/server/test/db/repository.test.ts` | `Repository.transaction` commits, rolls back on a throw, and refuses a promise at run time, and at compile time through a `@ts-expect-error` that `pnpm typecheck` checks; a refused promise that rejects later leaves no unhandled rejection and is reported as a process warning; settings round-trip as JSON; event retention, including unread and read notifications; idempotency-key retention; the `lease_item_target` and `lease_end_reason_with_end` CHECKs and a foreign key. |
 | `packages/server/test/db/schema.test.ts` | `schema.ts` matches the last migration's snapshot, using `generateSQLiteMigration` from `drizzle-kit/api`: a schema change without `db:generate` fails it. |
 
-`startServer` itself is exercised by the tests of [the auth](auth-technical.md#tests) and [admin CLI](admin-cli-technical.md#tests) technical documents (open mode, the refusal, the admin socket, a second server on the same data directory), and the app by those of [the API technical document](api-technical.md#tests) (security headers, error format). `test/helpers.ts` starts a server on `127.0.0.1` and port 0 in a temporary data directory, with a `MemoryLogger` that keeps what it logged, and closes it after each test.
+`startServer` itself is exercised by the tests of [the auth](auth-technical.md#tests) and [admin CLI](admin-cli-technical.md#tests) technical documents (open mode, the refusal, the admin socket, a second server on the same data directory) and of [the boards technical document](boards-technical.md#tests) (a device source, `recordHub` at startup, the source stopped by `close`), and the app by those of [the API technical document](api-technical.md#tests) (security headers, error format). `test/helpers.ts` starts a server on `127.0.0.1` and port 0 in a temporary data directory, with a `MemoryLogger` that keeps what it logged, and closes it after each test.
 
 Not covered: the signal handling of `boardyard serve` (the tests call `startServer` and `close` directly); a port already in use; the entry-point check on Node 24.0 and 24.1 (the tests run a Node with `import.meta.main`). Also not covered: the fsyncs of `backups/` and its parent (their effect shows only on a power loss), and the deletion of the backup when that fsync fails (it needs an `EIO`); an unclean shutdown in the middle of a migration (SQLite's rollback is relied on) or of a backup (the test plants the `.partial` file instead of killing a process); a really full disk (the backup failure is provoked with a file in place of `backups/`); and two processes migrating the same database at once, where the applied set read again under the write lock is relied on, because a test of the race would be flaky.
 

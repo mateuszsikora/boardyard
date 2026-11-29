@@ -1,5 +1,5 @@
 // The error contract (docs/spec.md, "Errors"; plan KTD17): every error code the server or a client can
-// produce, with its HTTP status, `farm` exit code, retryable flag, default message, and hint.
+// produce, with its HTTP status, `by` exit code, retryable flag, default message, and hint.
 // Adding a code means adding a full row here; test/errors.test.ts fails on an incomplete one.
 
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { EXIT_CODES, type ExitCode, type ExitCodeName } from "./exit-codes.ts";
 export interface ErrorSpec {
   /** HTTP status the server answers with, or null for codes that only a client produces. */
   readonly status: number | null;
-  /** Name of the `farm` exit code in EXIT_CODES. */
+  /** Name of the `by` exit code in EXIT_CODES. */
   readonly exit: ExitCodeName;
   /**
    * True when sending the same request again later, unchanged, may succeed. A hint, not a promise: a client
@@ -48,7 +48,7 @@ export const ERRORS = {
     exit: "error",
     retryable: false,
     message: "No such resource.",
-    hint: "Check the ID; farm boards lists boards, and GET /api/v1/leases?owner=me lists your leases.",
+    hint: "Check the ID; run by boards to list boards, and GET /api/v1/leases?owner=me lists your leases.",
   },
   lease_not_owned: {
     status: 403,
@@ -286,7 +286,7 @@ export class BoardyardError extends Error {
   readonly known: boolean;
   /** The HTTP status: the one the response carried when built by `fromBody`, else the table's (null if none). */
   readonly status: number | null;
-  /** The `farm` exit code: the table's, or 1 (`EXIT_CODES.error`) for a code this version does not know. */
+  /** The `by` exit code: the table's, or 1 (`EXIT_CODES.error`) for a code this version does not know. */
   readonly exitCode: ExitCode;
 
   /** A code from the table; `retryable` and `hint` come from its row. */

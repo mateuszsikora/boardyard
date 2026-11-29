@@ -280,7 +280,7 @@ The agent sees the board as `rfc2217://localhost:<port>`. Tools that understand 
 
 ### Tunnel
 
-- `farm attach <lease>` opens a local TCP port on the agent's machine (127.0.0.1 only) and connects it to the server via WebSocket with the token.
+- `by attach <lease>` opens a local TCP port on the agent's machine (127.0.0.1 only) and connects it to the server via WebSocket with the token.
 - This guarantees auth, which bare RFC2217 lacks, and that the server closes the tunnel the moment the lease ends.
 - Several parallel local connections per lease: only one writes, the rest read (e.g. monitor + script). To be decided whether in v1.
 
@@ -292,7 +292,7 @@ The agent sees the board as `rfc2217://localhost:<port>`. Tools that understand 
 
 ### Server-side flash
 
-- `farm flash <lease> <file|build dir>` uploads the image, and the server flashes it locally with the board's driver. Faster and more reliable than esptool over the network.
+- `by flash <lease> <file|build dir>` uploads the image, and the server flashes it locally with the board's driver. Faster and more reliable than esptool over the network.
 - The option `--capture <time>` returns the UART log after flashing: ready to diff against the simulator output.
 - For ESP it accepts a single `.bin` with an offset or `flasher_args.json` from an ESP-IDF build directory.
 
@@ -328,7 +328,7 @@ The RPi's WiFi access point and Bluetooth adapter are resources with the same mo
 - The server creates an isolated test network: random SSID and password (or provided by the agent), WPA2, DHCP, by default without access to the LAN or the internet.
 - The network data comes back in the lease response; the agent flashes it into the test firmware. Home network passwords never reach the boards.
 - The API returns the list of clients (MAC, DHCP IP) mapped to farm boards by the MAC from the fingerprint.
-- The agent reaches devices in this network through the tunnel: `farm net forward <lease> <ip>:<port>` or a SOCKS5 proxy.
+- The agent reaches devices in this network through the tunnel: `by net forward <lease> <ip>:<port>` or a SOCKS5 proxy.
 - End of lease: the network disappears, DHCP leases are cleared.
 - The RPi must be on the LAN via Ethernet. The RPi 4's built-in WiFi is one AP at a time; each additional USB WiFi adapter with AP mode is detected automatically as another resource.
 - Regulatory domain from the settings (default PL).
@@ -341,7 +341,7 @@ The RPi's WiFi access point and Bluetooth adapter are resources with the same mo
 
 ## Virtual boards (simulator)
 
-An ESP32 simulator exposed through the same API and tunnel as silicon: `farm run --chip esp32c6` hits a real board once and the simulator once (`--family sim`), and the difference shows in the log diff. In v1 the farm runs the simulators itself, as esp32sim processes on the RPi, and the owner defines virtual boards through an owner operation of the API, used by `boardyard admin` and by a form in the UI. A provider on another machine (below) is an extension after v1.
+An ESP32 simulator exposed through the same API and tunnel as silicon: `by run --chip esp32c6` hits a real board once and the simulator once (`--family sim`), and the difference shows in the log diff. In v1 the farm runs the simulators itself, as esp32sim processes on the RPi, and the owner defines virtual boards through an owner operation of the API, used by `boardyard admin` and by a form in the UI. A provider on another machine (below) is an extension after v1.
 
 - The owner defines the virtual boards in the UI (chip, MAC, initial flash image), on any farm, the production one included; the server has no switch that turns simulation on. A board's simulator starts when a lease needs it, not when the server starts.
 - A virtual board has the family `sim`, set by the farm. A selector gets one only when it asks for it, with `family: sim` (`--family sim`) or the board's ID, so `--chip esp32c6` alone always means silicon, and an agent always sees which kind it got. A virtual board is also where code that may hang a board can be tried first: a hung simulator needs no one to cut its power.
@@ -451,24 +451,24 @@ SQLite in `/data` (WAL mode), migrations at startup. Everything that must surviv
 
 ## Client: CLI and MCP
 
-The `farm` CLI is designed for AI agents: `--json` on every command, predictable exit codes, no interactive prompts.
+The `by` CLI is designed for AI agents: `--json` on every command, predictable exit codes, no interactive prompts.
 
 | Command | Action |
 |---|---|
-| `farm boards` | List boards and their state |
-| `farm acquire --chip esp32c6 [--tag psram] [--wait 10m]` | Lease or wait in the queue; prints the lease ID |
-| `farm attach <lease>` | Tunnel; prints `rfc2217://localhost:<port>` and holds the connection |
-| `farm flash <lease> <image> [--capture 10s]` | Server-side flash + log |
-| `farm monitor <lease>` | Serial on the terminal |
-| `farm reset <lease> [--bootloader]` | Reset |
-| `farm power <lease> off\|on\|cycle` | Power |
-| `farm release <lease>` | Release |
-| `farm run --chip <chip> <image> --capture <time>` | Shortcut: acquire, flash, capture, release in one |
-| `farm exec --chip <chip> -- <command>` | Acquire + tunnel, runs the command with `$FARM_PORT`, then release |
+| `by boards` | List boards and their state |
+| `by acquire --chip esp32c6 [--tag psram] [--wait 10m]` | Lease or wait in the queue; prints the lease ID |
+| `by attach <lease>` | Tunnel; prints `rfc2217://localhost:<port>` and holds the connection |
+| `by flash <lease> <image> [--capture 10s]` | Server-side flash + log |
+| `by monitor <lease>` | Serial on the terminal |
+| `by reset <lease> [--bootloader]` | Reset |
+| `by power <lease> off\|on\|cycle` | Power |
+| `by release <lease>` | Release |
+| `by run --chip <chip> <image> --capture <time>` | Shortcut: acquire, flash, capture, release in one |
+| `by exec --chip <chip> -- <command>` | Acquire + tunnel, runs the command with `$BY_PORT`, then release |
 
 Exit codes: 0 ok, 2 usage error, 3 no matching board, 4 queue timeout, 5 lease ended, 6 board error.
 
-- `farm exec` and `farm run` always release the lease on exit, also after Ctrl+C. This is the main protection against forgotten leases.
+- `by exec` and `by run` always release the lease on exit, also after Ctrl+C. This is the main protection against forgotten leases.
 - Distribution: a single package (e.g. `pipx install` or a single binary). Client language to be decided. (Resolved in Stack: TypeScript, Bun binary.)
 
 ### MCP server
@@ -479,7 +479,7 @@ Exit codes: 0 ok, 2 usage error, 3 no matching board, 4 queue timeout, 5 lease e
 
 ### Agent instructions
 
-- A short file to paste into CLAUDE.md or use as a skill: how to check boards, that leases must be released, preferring `farm run` / `farm exec`.
+- A short file to paste into CLAUDE.md or use as a skill: how to check boards, that leases must be released, preferring `by run` / `by exec`.
 
 ## UI
 
@@ -543,7 +543,7 @@ Per-board settings: "protection against permanent damage" (enabled by default), 
 
 ## Release plan
 
-M1 ends when `farm run --chip <chip> fw.bin --capture 10s` works from a laptop on all four chips; each subsequent stage adds convenience or resources on a working farm.
+M1 ends when `by run --chip <chip> fw.bin --capture 10s` works from a laptop on all four chips; each subsequent stage adds convenience or resources on a working farm.
 
 - M1 without UI: the token is generated with `boardyard admin create-token` in the container, so the core is usable right away.
 - M2 closes the v1 scope for the human; M3 for AI agents. Release 1.0 after M3.

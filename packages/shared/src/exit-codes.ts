@@ -1,5 +1,5 @@
-// Exit codes of the `farm` CLI (docs/spec.md, "Client: CLI and MCP"; plan KTD17).
-// Every error code in errors.ts maps to one of these, so `farm` exits the same way for the same failure
+// Exit codes of the `by` CLI (docs/spec.md, "Client: CLI and MCP"; plan KTD17).
+// Every error code in errors.ts maps to one of these, so `by` exits the same way for the same failure
 // whether the error came from the server or from the CLI itself.
 
 export const EXIT_CODES = {

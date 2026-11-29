@@ -104,9 +104,9 @@ export const RULES: Rule[] = [
   {
     id: "F10",
     src: /^packages\/cli\/src\/(?!mcp\/)/,
-    doc: /^docs\/features\/farm-cli-(user|technical)\.md$/,
+    doc: /^docs\/features\/cli-(user|technical)\.md$/,
     message:
-      "farm CLI changed (commands, flags, output, exit codes): update docs/features/farm-cli-user.md (and farm-cli-technical.md)",
+      "by CLI changed (commands, flags, output, exit codes): update docs/features/cli-user.md (and cli-technical.md)",
   },
   {
     id: "F11",

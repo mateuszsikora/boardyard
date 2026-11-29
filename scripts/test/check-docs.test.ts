@@ -230,10 +230,10 @@ describe("carve-outs and the catch-all rule", () => {
     assertFails(r.check(), "F1");
   });
 
-  test("cli/src/mcp belongs to the MCP server, not to the farm CLI", () => {
+  test("cli/src/mcp belongs to the MCP server, not to the by CLI", () => {
     const r = repo();
     r.write("packages/cli/src/mcp/server.ts", "x\n");
-    r.write("docs/features/farm-cli-user.md", "# farm\n");
+    r.write("docs/features/cli-user.md", "# by\n");
     r.commit("mcp");
     assertFails(r.check(), "F11");
   });

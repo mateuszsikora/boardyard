@@ -48,7 +48,7 @@ export const ERRORS = {
     exit: "error",
     retryable: false,
     message: "No such resource.",
-    hint: "Check the ID; run by boards to list boards, and GET /api/v1/leases?owner=me lists your leases.",
+    hint: "Check the ID; 'by boards' lists boards, and GET /api/v1/leases?owner=me lists your leases.",
   },
   lease_not_owned: {
     status: 403,

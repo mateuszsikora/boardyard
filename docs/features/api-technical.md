@@ -286,7 +286,7 @@ The error body (`ErrorBodySchema`, its inner object `ErrorDetailSchema`) is `{"e
 | `invalid_request` | 400 | 2 | no | `The request is not valid.` | `Fix the fields named in details and send the request again.` |
 | `unauthorized` | 401 | 1 | no | `Authentication is required.` | `Pass a token with --token, BOARDYARD_TOKEN, or ~/.config/boardyard/config.toml.` |
 | `forbidden` | 403 | 1 | no | `This operation needs owner access.` | `Agent tokens cannot call owner operations; the farm owner can, from the web UI or with boardyard admin.` |
-| `not_found` | 404 | 1 | no | `No such resource.` | `Check the ID; run by boards to list boards, and GET /api/v1/leases?owner=me lists your leases.` |
+| `not_found` | 404 | 1 | no | `No such resource.` | `Check the ID; 'by boards' lists boards, and GET /api/v1/leases?owner=me lists your leases.` |
 | `lease_not_owned` | 403 | 1 | no | `The lease belongs to another token.` | `Use the token that created the lease, or request a lease of your own.` |
 | `ticket_not_owned` | 403 | 1 | no | `The ticket belongs to another token.` | `Use the token that created the ticket, or request a lease of your own.` |
 | `lease_ended` | 410 | 5 | no | `The lease has ended.` | `A lease never comes back; request a new one. reason says why it ended.` |

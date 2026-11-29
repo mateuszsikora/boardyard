@@ -4,7 +4,7 @@ Decisions about the agent's command line, the `by` CLI and its `by mcp` subcomma
 
 ## The agent CLI is called by
 
-Status: decided
+Status: decided (#44)
 
 The CLI that agents and people run on their own machines is the binary `by`, short for boardyard: `by boards`, `by run --chip esp32c6 fw.bin --capture 10s`, `by exec --chip esp32 -- esptool --port $BY_PORT chip-id`, and `by mcp` for the MCP server. Agents type it in every command and paste it into their instructions, so a short name costs less, the way `gh` or `jq` does, and no common macOS or Linux command is called `by`. The npm package stays `@kolektiv/boardyard`, so the project's name is what people search for and install.
 

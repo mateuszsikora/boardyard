@@ -106,7 +106,7 @@ export const RULES: Rule[] = [
     src: /^packages\/cli\/src\/(?!mcp\/)/,
     doc: /^docs\/features\/cli-(user|technical)\.md$/,
     message:
-      "by CLI changed (commands, flags, output, exit codes): update docs/features/cli-user.md (and cli-technical.md)",
+      "Agent CLI (by) changed (commands, flags, output, exit codes): update docs/features/cli-user.md (and cli-technical.md)",
   },
   {
     id: "F11",

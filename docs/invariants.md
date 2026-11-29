@@ -19,3 +19,9 @@ Numbered domain rules of boardyard, each enforced by a test it names. How to add
   `packages/server/test/leases/allocator.test.ts::returns null unless every selector gets its own board`
 - **6.** A lease engine command that fails changes neither the database, nor the engine's memory, nor what event subscribers see.
   `packages/server/test/leases/engine.test.ts::changes neither SQLite nor memory nor subscribers when a command fails`
+- **7.** A lease request repeated with the same `Idempotency-Key` and body within 10 minutes gets the lease or ticket of the first request, never a second one, also after a restart.
+  `packages/server/test/api/leases.test.ts::returns the same lease, then the same ticket, for the same key within 10 minutes`
+  `packages/server/test/leases/engine.test.ts::keeps idempotency keys across a restart, stored with the lease or ticket they produced`
+- **8.** A principal without owner scope never gets an event about another owner's lease or ticket, neither live nor read after a cursor.
+  `packages/server/test/api/events.test.ts::sends a client ticket.granted then lease.ended for its lease, and board events, but not other tokens' events`
+  `packages/server/test/api/events.test.ts::lists the caller's events and board events after a cursor, and every event to the owner`

@@ -3,7 +3,10 @@
 
 import { BoardyardError, getOperation, type RouteId } from "@boardyard/shared";
 import { createRoute, type RouteConfig } from "@hono/zod-openapi";
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import type { AppEnv } from "../app.ts";
+import type { Principal } from "../auth/principal.ts";
 import { ERROR_RESPONSE, JSON_BODY_HINT, JSON_BODY_REQUIRED } from "./errors.ts";
 
 type RouteParts = Omit<RouteConfig, "method" | "path" | "operationId" | "summary">;
@@ -57,4 +60,14 @@ export function defineRoute<const P extends RouteParts>(id: RouteId, parts: P) {
 /** A JSON response for the OpenAPI document. */
 export function json<S>(schema: S, description: string) {
   return { description, content: { "application/json": { schema } } } as const;
+}
+
+/**
+ * The principal of a request to an `agent` or `owner` route. The scope check already refused a request without
+ * one, so a missing principal here is a route registered with the wrong scope.
+ */
+export function callerOf(c: Context<AppEnv>): Principal {
+  const principal = c.var.principal;
+  if (principal === null) throw new BoardyardError("unauthorized");
+  return principal;
 }

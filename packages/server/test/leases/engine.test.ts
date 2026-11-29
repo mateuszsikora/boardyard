@@ -617,6 +617,42 @@ describe("transactions", () => {
     restarted.stop();
   });
 
+  it("keeps idempotency keys across a restart, stored with the lease or ticket they produced", async () => {
+    const t = await setup();
+    t.addBoard({ id: "c6-000001" });
+    const lease = leaseOf(t.engine.requestLease(AGENT, C6, { idempotencyKey: "k1" }));
+    const ticket = ticketOf(t.engine.requestLease(OTHER, C6, { idempotencyKey: "k1" }));
+    t.engine.stop();
+
+    const restarted = new LeaseEngine({ repo: t.repo, clock: t.clock, cleanup: t.cleanup });
+    restarted.start();
+    // Within the ticket's heartbeat TTL, so it is still queued.
+    t.clock.advance(30 * SECOND);
+    expect(restarted.requestLease(AGENT, C6, { idempotencyKey: "k1" })).toMatchObject({
+      kind: "lease",
+      replayed: true,
+      lease: { id: lease.id },
+    });
+    const again = restarted.requestLease(OTHER, { ...C6, idleTimeout: 300 }, { idempotencyKey: "k1" });
+    expect(again).toMatchObject({ kind: "ticket", replayed: true, ticket: { id: ticket.id, position: 1 } });
+    // A replay passes no check: the limit and the queue are as the first request left them.
+    expect(restarted.listLeases(undefined)).toHaveLength(1);
+    expect(
+      caught(() => restarted.requestLease(AGENT, { selector: { boardId: "c6-000001" } }, { idempotencyKey: "k1" })),
+    ).toMatchObject({ code: "invalid_request", details: { header: "Idempotency-Key" } });
+    restarted.stop();
+  });
+
+  it("stores nothing for a request that failed, so its retry runs again", async () => {
+    const t = await setup();
+    expect(caught(() => t.engine.requestLease(AGENT, C6, { idempotencyKey: "k1" })).code).toBe("no_matching_board");
+    t.addBoard({ id: "c6-000001" });
+    expect(t.engine.requestLease(AGENT, C6, { idempotencyKey: "k1" })).toMatchObject({
+      kind: "lease",
+      replayed: false,
+    });
+  });
+
   it("restarts the cleanup of a board left cleaning", async () => {
     const t = await setup();
     t.addBoard({ id: "c6-000001" });

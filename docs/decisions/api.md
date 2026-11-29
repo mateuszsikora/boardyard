@@ -161,3 +161,55 @@ A `sim` board is still an ESP board to everything but the transport: the esp dri
 This replaces the explicit dev or CI setting of plan KTD16 and the setting the sim source of plan U36 reads; the transport of plan KTD16 stays (the esp32sim virtual serial transport and the in-process RFC2217 endpoint for esptool). Where a simulator runs, on the RPi as plan U36 builds it or on a provider machine as the specification describes, changes neither how simulated boards are defined nor how they are chosen.
 
 **Rejected:** an environment switch such as `BOARDYARD_SIM_BOARDS`, because it would make simulation a property of the deployment instead of the boards, and adding one simulated model would need a restart. **Rejected:** the tags `physical` and `simulator`, because tags are the owner's labels in `board_settings` and nothing would keep a tag `physical` off a simulated board, while the family is set by the farm and selectors already match it. **Rejected:** simulated boards as candidates for selectors that name no family, because an agent asking for a chip would get a simulator exactly when the farm is busy and report a result silicon never gave. **Rejected:** starting every simulator when the server starts, because each esp32sim process costs memory whether or not anyone leases its board.
+
+## An agent lists only its own leases
+
+Status: decided (#10)
+
+`GET /api/v1/leases` answers the caller's own leases whatever its scope, and `owner=me` (its only value) says so explicitly without changing the answer. Every agent route on one lease refuses another owner's lease with `lease_not_owned`, the owner's included (the leases decision on owner operations), so a list of other tokens' leases would show what no agent route lets the caller use. The owner's view of every active lease is `GET /api/v1/status`. The parameter stays in the contract because the plan and the CLI name `?owner=me`, and an owner listing with another value can be added beside it later without changing what `me` means.
+
+**Rejected:** every owner's leases without `owner=me`, because an agent would then read other tokens' labels and boards through a route while every route on those leases refuses it. **Rejected:** refusing the request without `owner=me`, because it adds an error for a request whose answer is already clear.
+
+## An agent sees the events of its own leases and tickets, and of boards
+
+Status: decided (#10)
+
+`GET /events` and `WS /events` apply one rule. A principal with owner scope sees every event, because the owner's UI (plan R26) shows the whole farm live. Any other principal sees an event whose stored `lease_id` names a lease it owns, else whose `ticket_id` names a ticket it owns, and every event that names neither: the board events (`board.status`, `board.added`, `board.removed`), which the spec's table lists for agents and which say when a busy board may free up. The rule reads the event row's columns, not its `data`, and the scheduler hands the same columns to subscribers, so a live event and the same event read later are seen by the same principals. In M1 the development principal has owner scope, so every HTTP client sees every event.
+
+**Rejected:** every event to every agent, because other tokens' tickets (granted, cancelled, expired, unsatisfiable), renewals and lease ends would reach the stream while the lease and ticket routes refuse them. Who holds a board, with its lease ID, is not the reason: `GET /boards` shows every agent each board's `holder`, and `board.added` carries the same board. **Rejected:** filtering by the IDs in `data`, because each event type would need its own rule and the stored columns already say which lease or ticket an event is about. The cost is that an emitter must set the `lease_id` or `ticket_id` column of an event about a lease or ticket, or every token sees it; `board.interface_changed`, whose `data` names a lease, is the first such case (plan U6, plan U12).
+
+## A cursor below the highest pruned event has expired
+
+Status: decided (#10)
+
+`pruneEvents` records in the `setting` row `events.prunedThrough` the highest event ID it ever deleted, before it deletes, and `GET /events?since=` answers `cursor_expired` (410, not retryable) for a `since` below that mark, because events after it may be gone. A `since` equal to the mark holds although its own row is gone: no ID above the mark was ever deleted. A `since` above the mark must name a stored event, since rows above the mark are never deleted and a missing one never came from this store (a database restored from a backup, another server). The hint tells the client to read again without the cursor.
+
+Pruning is selective: a notification is kept while unread and 30 days after it is read (plan U28), while the events around it go after 30 days. A rule that only asked whether the `since` row still exists would accept a cursor that names a kept notification while the events after it were deleted, and the client would miss them without a sign; it would also refuse the cursor of a client on an idle farm, whose last event aged out while nothing was missed. The mark answers both correctly with one setting read and, above the mark, one primary-key lookup. Writing it before the delete means a crash in between leaves it too high, refusing some cursors needlessly, never too low. It lives in the database, so a backup carries it with the events it describes.
+
+A read without `since` starts after the mark too, not at the oldest stored row, and its cursor is never below the mark (the newest stored ID or the mark, whichever is higher). Otherwise a kept notification below the mark would come back as the cursor, the next read with it would be refused, and a client following the hint (read again without the cursor) would get the same cursor again, forever. Below the mark the stream has gaps anyway; the UI's unread notifications get a route of their own (plan U28) instead of the event stream.
+
+**Rejected:** reading from the oldest stored row without `since`, because of that loop. **Rejected:** accepting any `since` whose row exists, because of the kept notification above. **Rejected:** comparing `since` with the oldest kept ID, because a kept notification can be older than the gap pruning left. **Rejected:** answering an expired cursor with an empty list, because a client would then wait forever on a cursor nothing follows.
+
+## WS /events is live only
+
+Status: decided (#10)
+
+`WS /events` sends the events committed after the socket opened and nothing older; it takes no `since`. A client that must not miss events connects first and then reads `GET /events?since=<last ID it has>`, skipping IDs it already has: the server subscribes before the client can send its next request, so the two overlap and leave no gap. The stream then has a single error path, the close codes, and `cursor_expired` stays an HTTP answer with a body, which a refused WebSocket upgrade cannot carry (the node adapter writes no body). A subscriber with more than 1 MiB unsent is closed with 1013 rather than buffered without bound, and recovers the same way.
+
+**Rejected:** a `since` on the upgrade that replays the gap, because an expired cursor would have to be reported in a frame or by a close code of its own, a second error path for the same case. **Rejected:** buffering without a limit for a slow subscriber, because one stalled client could hold the server's memory.
+
+## An idempotency key names one request, compared after defaults
+
+Status: decided (#10)
+
+A `POST /leases` with an `Idempotency-Key` stores the key with the SHA-256 of the request after the schema's defaults, as JSON with sorted keys, in the transaction that creates the lease or ticket. A repeat with the same hash within 10 minutes gets that lease or ticket as it is now, with the same status code kind (201 for a lease, 202 for a ticket), and passes no check, so a retry never meets a `lease_limit` its first request caused. A repeat with another body is `invalid_request`, because the client reused a key for a different request and would otherwise be handed a lease for a selector it did not send. Comparing after defaults lets a client add `idleTimeout: 300` on a retry without the request counting as different. A request that failed stores nothing, since there is nothing to return the second time.
+
+**Rejected:** a new error code such as `idempotency_key_reused`, because `invalid_request` already means a client error that resending unchanged cannot fix, and the message names the key. **Rejected:** ignoring the body and returning the stored lease for any request with the key, because a client bug that reuses keys would then get the wrong board silently. **Rejected:** storing the key after the lease, in a second transaction, because a crash between the two would let the retry create a second lease (plan KTD11).
+
+## A lease list holds the newest 100 leases by default
+
+Status: decided (#10)
+
+`GET /api/v1/leases` takes `limit` (1 to 1000, 100 by default) and answers the newest `limit` leases that match its filters, oldest first. Leases are never deleted, so without a bound a request without `active` would return every lease a token ever had, built with a few queries per lease on the server's one thread; in M1 every HTTP client is the one `development` token, so that history is the whole farm's. An agent resuming after losing a lease ID asks for its active leases, which the per-token limit keeps to a handful, so the default never cuts that answer short. The route builds the boards and running operations of all listed leases with one query each.
+
+**Rejected:** `active` defaulting to `true`, because `active` absent already means both, and changing that would make `active=false` the only way to see an ended lease while the schema documents three values. **Rejected:** a cursor for paging through all history, because no client needs more than the recent leases yet, and the owner's history view (plan U25) can add one beside `limit` without changing it.

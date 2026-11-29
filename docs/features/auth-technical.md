@@ -77,7 +77,9 @@ The bodies are the shared error format ([the API technical document](api-technic
 |---|---|
 | `packages/server/test/auth/principal.test.ts` | Open mode resolves every request, with or without an `Authorization` header, to the development principal with both scopes; a request without credentials reaches `/api/v1/boards` on a running server and the startup log has exactly the warning; owner routes are reachable over HTTP in open mode; without `BOARDYARD_INSECURE_OPEN=1` `startServer` throws and `node src/main.ts` exits 1 with the refusal on stderr, and a value other than `1` is refused; `unauthorized` for a resolver that returns null, while `/healthz` still answers; `forbidden` for an agent route on the admin socket principal and for an owner route without owner scope; an API path missing from the registry is `not_found` although a handler exists; the startup check fails for a registered route missing from the registry, ignores middleware, and refuses a method the registry does not have on a known path; two principals injected through one header-based resolver get separate leases and `lease_not_owned` on each other's, and an unknown one `unauthorized`; the per-token limit counted per principal. |
 
-Not covered: WebSocket upgrades, since no WebSocket route exists yet (plan U11, plan U12); the `Upgrade` header choice of transport is exercised only through `findOperation`'s own tests in `packages/shared`.
+A WebSocket upgrade goes through the same principal seam and scope check: `packages/server/test/api/events.test.ts` ([the API technical document](api-technical.md#tests)) opens `WS /api/v1/events` with a bearer-token resolver and has an upgrade without credentials refused with `401`.
+
+Not covered: an upgrade refused `forbidden` for lack of scope, which no M1 principal can meet on an agent WebSocket route over TCP.
 
 ## See also
 

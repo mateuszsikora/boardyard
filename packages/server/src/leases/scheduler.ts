@@ -12,11 +12,21 @@ export type EventInput<T extends EventType = EventType> = {
   type: T;
   data: EventOf<T>["data"];
   level?: EventLevel;
-  /** Columns of the event row that `GET /events` and the UI filter on; they do not reach the event itself. */
+  /**
+   * Columns of the event row that `GET /events` and the UI filter on; they do not reach the event itself. An event
+   * about a lease or a ticket must set `leaseId` or `ticketId`: who may see an event is decided from these columns
+   * alone (events/store.ts), so one that names its lease only in `data` reaches every token.
+   */
   boardId?: string | null;
   leaseId?: string | null;
   ticketId?: string | null;
 };
+
+/** The columns of a stored event that `GET /events` filters on, as subscribers get them beside the event. */
+export type EventColumns = { boardId: string | null; leaseId: string | null; ticketId: string | null };
+
+/** What a subscriber is called with for each event after its commit. */
+export type EventListener = (event: FarmEvent, columns: EventColumns) => void;
 
 export interface CommandContext {
   readonly tx: Transaction;
@@ -32,7 +42,7 @@ export interface CommandContext {
   effect(effect: () => void): void;
 }
 
-type Job = { kind: "event"; event: FarmEvent } | { kind: "effect"; run: () => void };
+type Job = { kind: "event"; event: FarmEvent; columns: EventColumns } | { kind: "effect"; run: () => void };
 
 /**
  * Applies one command at a time. `run` refuses to start a command while another one's transaction is open, so a
@@ -46,7 +56,7 @@ export class Scheduler {
   readonly #repo: Repository;
   readonly #clock: Clock;
   readonly #onError: (error: unknown) => void;
-  readonly #subscribers = new Set<(event: FarmEvent) => void>();
+  readonly #subscribers = new Set<EventListener>();
   readonly #queue: Job[] = [];
   #inCommand: string | undefined;
   #draining = false;
@@ -65,8 +75,11 @@ export class Scheduler {
     return this.#clock;
   }
 
-  /** Adds a subscriber for every event after its commit; returns the function that removes it. */
-  subscribe(listener: (event: FarmEvent) => void): () => void {
+  /**
+   * Adds a subscriber for every event after its commit, called with the event and its row's columns; returns the
+   * function that removes it.
+   */
+  subscribe(listener: EventListener): () => void {
     this.#subscribers.add(listener);
     return () => this.#subscribers.delete(listener);
   }
@@ -88,7 +101,7 @@ export class Scheduler {
           tx,
           now,
           mono,
-          emit: (input) => jobs.push({ kind: "event", event: insertEvent(tx, now, input) }),
+          emit: (input) => jobs.push({ kind: "event", ...insertEvent(tx, now, input) }),
           commit: (update) => updates.push(update),
           effect: (run) => jobs.push({ kind: "effect", run }),
         };
@@ -123,7 +136,7 @@ export class Scheduler {
       for (let job = this.#queue.shift(); job !== undefined; job = this.#queue.shift()) {
         try {
           if (job.kind === "effect") job.run();
-          else for (const listener of this.#subscribers) listener(job.event);
+          else for (const listener of this.#subscribers) listener(job.event, job.columns);
         } catch (error) {
           this.#onError(error);
         }
@@ -134,21 +147,23 @@ export class Scheduler {
   }
 }
 
-/** Writes the event row and returns the event as subscribers and `GET /events` see it. */
-function insertEvent(tx: Transaction, now: Date, input: Omit<EventInput, "data"> & { data: unknown }): FarmEvent {
+/** Writes the event row and returns the event as subscribers and `GET /events` see it, with the row's columns. */
+function insertEvent(
+  tx: Transaction,
+  now: Date,
+  input: Omit<EventInput, "data"> & { data: unknown },
+): { event: FarmEvent; columns: EventColumns } {
   const level = input.level ?? "info";
+  const columns: EventColumns = {
+    boardId: input.boardId ?? null,
+    leaseId: input.leaseId ?? null,
+    ticketId: input.ticketId ?? null,
+  };
   const row = tx
     .insert(eventTable)
-    .values({
-      type: input.type,
-      level,
-      at: now,
-      boardId: input.boardId ?? null,
-      leaseId: input.leaseId ?? null,
-      ticketId: input.ticketId ?? null,
-      data: input.data as Record<string, unknown>,
-    })
+    .values({ type: input.type, level, at: now, ...columns, data: input.data as Record<string, unknown> })
     .returning({ id: eventTable.id })
     .get();
-  return { id: String(row.id), type: input.type, at: now.toISOString(), level, data: input.data } as FarmEvent;
+  const event = { id: String(row.id), type: input.type, at: now.toISOString(), level, data: input.data } as FarmEvent;
+  return { event, columns };
 }

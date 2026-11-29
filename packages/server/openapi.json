@@ -738,6 +738,2006 @@
           "failures"
         ]
       },
+      "BoardDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Driver family, e.g. esp or generic-serial."
+          },
+          "chip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Null for generic-serial boards."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "free",
+              "leased",
+              "power_cycling",
+              "cleaning",
+              "probing",
+              "unidentified",
+              "error",
+              "disabled",
+              "powered_off",
+              "tainted",
+              "unreachable",
+              "offline"
+            ]
+          },
+          "unavailableReason": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "leased",
+                  "held",
+                  "reserved",
+                  "cleaning",
+                  "probing",
+                  "power_cycling",
+                  "disabled",
+                  "error",
+                  "flash_worn",
+                  "tainted",
+                  "unreachable",
+                  "offline"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "For people, e.g. `eFuse changed after a lease`."
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "description": "Why the board cannot be granted now; null if it can."
+          },
+          "fingerprint": {
+            "$ref": "#/components/schemas/Fingerprint"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "Slot of the interface the tunnel uses; the last slot while offline."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardInterface"
+            }
+          },
+          "recoverable": {
+            "type": "boolean",
+            "description": "True when the board has a UART bridge, so firmware cannot lock it out."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "power": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "fake",
+                  "uhubctl"
+                ]
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "unverified",
+                  "none",
+                  "per-port",
+                  "ganged"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "on",
+                  "off",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "backend",
+              "verdict",
+              "state"
+            ],
+            "description": "Power of the board's slot; null while offline."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flashSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "Flash size in bytes, when the probe reports it."
+          },
+          "holder": {
+            "$ref": "#/components/schemas/Holder"
+          },
+          "queueLength": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Waiting tickets whose selector matches this board."
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "recentLeases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardLeaseHistoryEntry"
+            },
+            "description": "Newest first."
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "chip",
+          "status",
+          "unavailableReason",
+          "fingerprint",
+          "slot",
+          "interfaces",
+          "recoverable",
+          "capabilities",
+          "power",
+          "tags",
+          "note",
+          "flashSize",
+          "holder",
+          "queueLength",
+          "health",
+          "recentLeases"
+        ]
+      },
+      "BoardLeaseHistoryEntry": {
+        "type": "object",
+        "properties": {
+          "leaseId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Lease ID, opaque."
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long",
+              "hold"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "endReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "released",
+              "expired_idle",
+              "expired_max",
+              "expired_until",
+              "revoked_by_user",
+              "board_removed",
+              "board_replaced",
+              "board_error",
+              "server_restart",
+              null
+            ]
+          }
+        },
+        "required": [
+          "leaseId",
+          "owner",
+          "mode",
+          "createdAt",
+          "endedAt",
+          "endReason"
+        ]
+      },
+      "LeaseRequestResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "lease"
+                ]
+              },
+              "lease": {
+                "$ref": "#/components/schemas/Lease"
+              }
+            },
+            "required": [
+              "kind",
+              "lease"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ticket"
+                ]
+              },
+              "ticket": {
+                "$ref": "#/components/schemas/Ticket"
+              }
+            },
+            "required": [
+              "kind",
+              "ticket"
+            ]
+          }
+        ]
+      },
+      "Lease": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Lease ID, opaque."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "busy",
+              "power_cycling",
+              "reenumerating",
+              "recovering",
+              "ended"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long",
+              "hold"
+            ]
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "claimedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "First call that named the lease; null while unclaimed."
+          },
+          "idleTimeout": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Seconds without activity before the lease ends; null for a hold, and for a long lease once claimed (until then it is the claim window)."
+          },
+          "idleExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the lease ends without activity; null when idleTimeout is null."
+          },
+          "hardExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When maxDuration ends the lease; null for long and hold."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of a long lease."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeaseItem"
+            },
+            "minItems": 1
+          },
+          "operation": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Operation ID, opaque."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "flash",
+                  "reset",
+                  "power"
+                ]
+              },
+              "boardId": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "boardId",
+              "startedAt"
+            ],
+            "description": "The operation running now, if any."
+          },
+          "ended": {
+            "$ref": "#/components/schemas/LeaseEnd"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "mode",
+          "owner",
+          "label",
+          "createdAt",
+          "claimedAt",
+          "idleTimeout",
+          "idleExpiresAt",
+          "hardExpiresAt",
+          "until",
+          "items",
+          "operation",
+          "ended"
+        ]
+      },
+      "LeaseItem": {
+        "type": "object",
+        "properties": {
+          "board": {
+            "$ref": "#/components/schemas/LeaseBoard"
+          },
+          "selector": {
+            "$ref": "#/components/schemas/SelectorInResponse"
+          },
+          "interface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "uart",
+              "usb-serial-jtag",
+              "usb-cdc",
+              null
+            ],
+            "description": "Interface the tunnel uses; null while none is present."
+          },
+          "tunnelConnected": {
+            "type": "boolean"
+          },
+          "logCursor": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Current end of this board's session log."
+          }
+        },
+        "required": [
+          "board",
+          "selector",
+          "interface",
+          "tunnelConnected",
+          "logCursor"
+        ]
+      },
+      "LeaseBoard": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Driver family, e.g. esp or generic-serial."
+          },
+          "chip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Null for generic-serial boards."
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "Slot of the interface the tunnel uses; the last slot while offline."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardInterface"
+            }
+          },
+          "recoverable": {
+            "type": "boolean",
+            "description": "True when the board has a UART bridge, so firmware cannot lock it out."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            }
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "chip",
+          "slot",
+          "interfaces",
+          "recoverable",
+          "capabilities",
+          "tags"
+        ]
+      },
+      "SelectorInResponse": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "boardId": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+              },
+              "allowEfuseWritable": {
+                "type": "boolean",
+                "description": "Allow boards with efuse_writable. Without it, such boards never match, even by boardId."
+              }
+            },
+            "required": [
+              "boardId"
+            ],
+            "additionalProperties": {}
+          },
+          {
+            "type": "object",
+            "properties": {
+              "family": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "description": "Driver family, e.g. esp or generic-serial."
+              },
+              "chip": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                "description": "Chip, e.g. esp32, esp32s3, esp32c3, esp32c6."
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+                  "description": "Tag, e.g. psram or bme280@i2c."
+                },
+                "description": "The board must carry every tag listed, each once."
+              },
+              "interface": {
+                "type": "string",
+                "enum": [
+                  "uart",
+                  "usb-serial-jtag",
+                  "usb-cdc"
+                ],
+                "description": "The board must have an interface of this type."
+              },
+              "allowEfuseWritable": {
+                "type": "boolean",
+                "description": "Allow boards with efuse_writable. Without it, such boards never match, even by boardId."
+              }
+            },
+            "additionalProperties": {}
+          }
+        ]
+      },
+      "LeaseEnd": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "released",
+              "expired_idle",
+              "expired_max",
+              "expired_until",
+              "revoked_by_user",
+              "board_removed",
+              "board_replaced",
+              "board_error",
+              "server_restart"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Refines the reason, e.g. token_expired for revoked_by_user."
+          },
+          "boardId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "The board that caused the end, for board_* reasons."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          }
+        },
+        "required": [
+          "reason",
+          "detail",
+          "boardId",
+          "at"
+        ]
+      },
+      "Ticket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Ticket ID, opaque."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "starving",
+              "allocating",
+              "granted",
+              "expired",
+              "cancelled",
+              "unsatisfiable"
+            ]
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelectorInResponse"
+            },
+            "minItems": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long"
+            ]
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "1 is next in line; null once the ticket left the queue."
+          },
+          "heartbeatExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The ticket expires without a heartbeat by then; null for owner tickets and tickets that left the queue."
+          },
+          "leaseId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "The granted lease; claim it within idleTimeout."
+          },
+          "ended": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "error": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "code": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "invalid_request",
+                          "unauthorized",
+                          "forbidden",
+                          "not_found",
+                          "lease_not_owned",
+                          "ticket_not_owned",
+                          "lease_ended",
+                          "ticket_expired",
+                          "ticket_cancelled",
+                          "no_matching_board",
+                          "long_lease_limit",
+                          "lease_limit",
+                          "board_required",
+                          "board_not_in_lease",
+                          "capability_missing",
+                          "board_busy_operation",
+                          "tunnel_in_use",
+                          "board_unavailable",
+                          "payload_too_large",
+                          "image_rejected",
+                          "flash_failed",
+                          "operation_failed",
+                          "interrupted",
+                          "cursor_expired",
+                          "client_outdated",
+                          "internal_error",
+                          "queue_timeout",
+                          "server_unreachable"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Refines the code, e.g. the end reason for lease_ended."
+                  },
+                  "retryable": {
+                    "type": "boolean",
+                    "description": "Always sent by the server; filled from the code's row when missing."
+                  },
+                  "hint": {
+                    "type": "string",
+                    "description": "Always sent by the server; filled from the code's row when missing."
+                  },
+                  "details": {
+                    "type": "object",
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "description": "Why it ended without a lease, e.g. no_matching_board."
+              }
+            },
+            "required": [
+              "at",
+              "error"
+            ],
+            "description": "Set when the ticket expired, was cancelled, or became unsatisfiable."
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "owner",
+          "items",
+          "mode",
+          "idleTimeout",
+          "until",
+          "label",
+          "createdAt",
+          "position",
+          "heartbeatExpiresAt",
+          "leaseId",
+          "ended"
+        ]
+      },
+      "LeaseRequest": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "$ref": "#/components/schemas/Selector"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Selector"
+            },
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 1800,
+            "default": 300,
+            "description": "Seconds without activity before the lease ends, and before a granted lease must be claimed."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "long"
+            ],
+            "default": "normal"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of a long lease; required with mode long, refused otherwise."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Free text to find the lease again."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Selector": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/BoardIdSelector"
+          },
+          {
+            "$ref": "#/components/schemas/AttributeSelector"
+          }
+        ],
+        "description": "A boardId, or {family, chip, tags, interface, allowEfuseWritable}."
+      },
+      "BoardIdSelector": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "allowEfuseWritable": {
+            "type": "boolean",
+            "description": "Allow boards with efuse_writable. Without it, such boards never match, even by boardId."
+          }
+        },
+        "required": [
+          "boardId"
+        ],
+        "additionalProperties": false,
+        "description": "Selects exactly one board, regardless of its tags."
+      },
+      "AttributeSelector": {
+        "type": "object",
+        "properties": {
+          "family": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Driver family, e.g. esp or generic-serial."
+          },
+          "chip": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Chip, e.g. esp32, esp32s3, esp32c3, esp32c6."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            },
+            "description": "The board must carry every tag listed, each once."
+          },
+          "interface": {
+            "type": "string",
+            "enum": [
+              "uart",
+              "usb-serial-jtag",
+              "usb-cdc"
+            ],
+            "description": "The board must have an interface of this type."
+          },
+          "allowEfuseWritable": {
+            "type": "boolean",
+            "description": "Allow boards with efuse_writable. Without it, such boards never match, even by boardId."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Selects any board whose family, chip, tags, and interfaces match. Omitted fields match anything."
+      },
+      "LeaseList": {
+        "type": "object",
+        "properties": {
+          "leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lease"
+            }
+          }
+        },
+        "required": [
+          "leases"
+        ]
+      },
+      "RenewRequest": {
+        "type": "object",
+        "properties": {
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "New end of a long lease, within the configured maximum."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EventList": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "description": "Oldest first."
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Pass as since to continue after the last event returned; null while no event exists yet, then omit since."
+          }
+        },
+        "required": [
+          "events",
+          "cursor"
+        ]
+      },
+      "Event": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ticket.granted"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "ticketId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Ticket ID, opaque."
+                  },
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  }
+                },
+                "required": [
+                  "ticketId",
+                  "leaseId"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ticket.expired"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "ticketId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Ticket ID, opaque."
+                  }
+                },
+                "required": [
+                  "ticketId"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ticket.cancelled"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "ticketId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Ticket ID, opaque."
+                  },
+                  "by": {
+                    "type": "string",
+                    "enum": [
+                      "client",
+                      "owner",
+                      "token_revoked",
+                      "token_expired"
+                    ]
+                  }
+                },
+                "required": [
+                  "ticketId",
+                  "by"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ticket.ended"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "ticketId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Ticket ID, opaque."
+                  },
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "invalid_request",
+                              "unauthorized",
+                              "forbidden",
+                              "not_found",
+                              "lease_not_owned",
+                              "ticket_not_owned",
+                              "lease_ended",
+                              "ticket_expired",
+                              "ticket_cancelled",
+                              "no_matching_board",
+                              "long_lease_limit",
+                              "lease_limit",
+                              "board_required",
+                              "board_not_in_lease",
+                              "capability_missing",
+                              "board_busy_operation",
+                              "tunnel_in_use",
+                              "board_unavailable",
+                              "payload_too_large",
+                              "image_rejected",
+                              "flash_failed",
+                              "operation_failed",
+                              "interrupted",
+                              "cursor_expired",
+                              "client_outdated",
+                              "internal_error",
+                              "queue_timeout",
+                              "server_unreachable"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        ]
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "description": "Refines the code, e.g. the end reason for lease_ended."
+                      },
+                      "retryable": {
+                        "type": "boolean",
+                        "description": "Always sent by the server; filled from the code's row when missing."
+                      },
+                      "hint": {
+                        "type": "string",
+                        "description": "Always sent by the server; filled from the code's row when missing."
+                      },
+                      "details": {
+                        "type": "object",
+                        "additionalProperties": {}
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "message"
+                    ],
+                    "description": "Usually no_matching_board."
+                  }
+                },
+                "required": [
+                  "ticketId",
+                  "error"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.renewed"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "idleExpiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "Absolute UTC time, ISO 8601 with Z."
+                  },
+                  "until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "Absolute UTC time, ISO 8601 with Z."
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "idleExpiresAt",
+                  "until"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.power"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "on",
+                      "cycle"
+                    ]
+                  },
+                  "emulated": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "on",
+                      "off",
+                      "unknown"
+                    ]
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "boardId",
+                  "action",
+                  "emulated",
+                  "state"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.power_restored"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "boardId"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.ended"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "end": {
+                    "$ref": "#/components/schemas/LeaseEnd"
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "end"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.operation.started"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "operation": {
+                    "$ref": "#/components/schemas/Operation"
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "operation"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lease.operation.finished"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "leaseId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "operationId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Operation ID, opaque."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "flash",
+                      "reset",
+                      "power"
+                    ]
+                  },
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ErrorDetail"
+                      },
+                      {
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      }
+                    ]
+                  },
+                  "logCursor": {
+                    "type": "string",
+                    "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+                    "description": "Log position at the end of the operation."
+                  }
+                },
+                "required": [
+                  "leaseId",
+                  "operationId",
+                  "kind",
+                  "boardId",
+                  "ok",
+                  "error",
+                  "logCursor"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "board.added"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "board": {
+                    "$ref": "#/components/schemas/Board"
+                  }
+                },
+                "required": [
+                  "board"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "board.removed"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  }
+                },
+                "required": [
+                  "boardId"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "board.status"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "free",
+                      "leased",
+                      "power_cycling",
+                      "cleaning",
+                      "probing",
+                      "unidentified",
+                      "error",
+                      "disabled",
+                      "powered_off",
+                      "tainted",
+                      "unreachable",
+                      "offline"
+                    ]
+                  },
+                  "previous": {
+                    "type": "string",
+                    "enum": [
+                      "free",
+                      "leased",
+                      "power_cycling",
+                      "cleaning",
+                      "probing",
+                      "unidentified",
+                      "error",
+                      "disabled",
+                      "powered_off",
+                      "tainted",
+                      "unreachable",
+                      "offline"
+                    ]
+                  },
+                  "unavailableReason": {
+                    "$ref": "#/components/schemas/UnavailableReason"
+                  }
+                },
+                "required": [
+                  "boardId",
+                  "status",
+                  "previous",
+                  "unavailableReason"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "board.interface_changed"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "leaseId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Lease ID, opaque."
+                  },
+                  "interfaces": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/BoardInterface"
+                    }
+                  },
+                  "interface": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "uart",
+                      "usb-serial-jtag",
+                      "usb-cdc",
+                      null
+                    ],
+                    "description": "Interface the tunnel uses now; null if none is present."
+                  }
+                },
+                "required": [
+                  "boardId",
+                  "leaseId",
+                  "interfaces",
+                  "interface"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          }
+        ]
+      },
+      "EventId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "description": "Opaque, increasing event ID; pass as since to read the events after it."
+      },
+      "Operation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Operation ID, opaque."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "flash",
+              "reset",
+              "power"
+            ]
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "boardId",
+          "startedAt"
+        ]
+      },
+      "UnavailableReason": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "leased",
+              "held",
+              "reserved",
+              "cleaning",
+              "probing",
+              "power_cycling",
+              "disabled",
+              "error",
+              "flash_worn",
+              "tainted",
+              "unreachable",
+              "offline"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "For people, e.g. `eFuse changed after a lease`."
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
       "FarmStatus": {
         "type": "object",
         "properties": {
@@ -867,54 +2867,6 @@
           "ended"
         ]
       },
-      "LeaseEnd": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "reason": {
-            "type": "string",
-            "enum": [
-              "released",
-              "expired_idle",
-              "expired_max",
-              "expired_until",
-              "revoked_by_user",
-              "board_removed",
-              "board_replaced",
-              "board_error",
-              "server_restart"
-            ]
-          },
-          "detail": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Refines the reason, e.g. token_expired for revoked_by_user."
-          },
-          "boardId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
-            "description": "The board that caused the end, for board_* reasons."
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Absolute UTC time, ISO 8601 with Z."
-          }
-        },
-        "required": [
-          "reason",
-          "detail",
-          "boardId",
-          "at"
-        ]
-      },
       "LeaseSettings": {
         "type": "object",
         "properties": {
@@ -1036,6 +2988,490 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BoardList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}": {
+      "get": {
+        "operationId": "getBoard",
+        "summary": "Board details and recent lease history",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board, with its most recent leases, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases": {
+      "post": {
+        "operationId": "createLease",
+        "summary": "Request a lease: 201 with a lease or 202 with a ticket",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\x21-\\x7e]{1,255}$",
+              "description": "Makes the request idempotent for 10 minutes: a retry with the same key gets the same lease or ticket."
+            },
+            "required": false,
+            "description": "Makes the request idempotent for 10 minutes: a retry with the same key gets the same lease or ticket.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Free boards matched every item: a lease (kind lease), already claimed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRequestResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No free boards yet: a ticket in the queue (kind ticket); heartbeat it until it is granted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseRequestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listLeases",
+        "summary": "List leases, e.g. the caller's active ones",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "me"
+              ],
+              "description": "Only the caller's own leases."
+            },
+            "required": false,
+            "description": "Only the caller's own leases.",
+            "name": "owner",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "description": "true: only leases that have not ended; false: only ended ones. No other value is accepted."
+            },
+            "required": false,
+            "description": "true: only leases that have not ended; false: only ended ones. No other value is accepted.",
+            "name": "active",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "default": 100,
+              "description": "Most leases to return, the newest ones, 1 to 1000, as a decimal string; 100 by default."
+            },
+            "required": false,
+            "description": "Most leases to return, the newest ones, 1 to 1000, as a decimal string; 100 by default.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's newest leases (limit), oldest first. Not activity on any of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}": {
+      "get": {
+        "operationId": "getLease",
+        "summary": "Lease state and expiry times",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lease. The call claims it and counts as activity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "releaseLease",
+        "summary": "Release a lease",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lease, ended with reason released.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}/renew": {
+      "post": {
+        "operationId": "renewLease",
+        "summary": "Renew a lease explicitly",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The lease with its new idle deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{id}": {
+      "get": {
+        "operationId": "getTicket",
+        "summary": "Ticket state and queue position",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Ticket ID, opaque."
+            },
+            "required": true,
+            "description": "Ticket ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket in any state; a granted one carries its leaseId. Not a heartbeat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelTicket",
+        "summary": "Leave the queue",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Ticket ID, opaque."
+            },
+            "required": true,
+            "description": "Ticket ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket, cancelled; a granted ticket unchanged, with the leaseId to release.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeatTicket",
+        "summary": "Keep a ticket alive",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Ticket ID, opaque."
+            },
+            "required": true,
+            "description": "Ticket ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket with its new heartbeatExpiresAt, or, once granted, with its leaseId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "listEvents",
+        "summary": "Events after a cursor",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Return the events after this ID."
+            },
+            "required": false,
+            "description": "Return the events after this ID.",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "default": 100,
+              "description": "Most events to return, 1 to 1000, as a decimal string; 100 by default."
+            },
+            "required": false,
+            "description": "Most events to return, 1 to 1000, as a decimal string; 100 by default.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's events after since, oldest first, and the cursor to continue from.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventList"
                 }
               }
             }

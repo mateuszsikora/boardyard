@@ -1,0 +1,72 @@
+# Leases, tickets and the queue
+
+A lease is the only way to use a board of the farm: you ask for a board by what it must be (a selector), the farm gives you one that matches, and nobody else can use it until your lease ends. When every matching board is busy, you get a ticket, a place in a queue that turns into a lease when a board frees up. This document describes the lease routes of the HTTP API; the `by` CLI will wrap them. In this milestone (M1) the server has no authentication, so every HTTP client is the same token, `development`, and shares its leases and its limit ([authentication](auth-user.md)).
+
+## Ask for a board
+
+```bash
+curl -X POST http://boardyard.local/api/v1/leases \
+  -H 'content-type: application/json' -H 'Idempotency-Key: 6f1c0a52-9a1e-4c55-8d1e-3f0e2b8f9a10' \
+  -d '{"selector": {"chip": "esp32c6", "tags": ["psram"]}, "label": "blink test"}'
+```
+
+The body takes:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `selector` | | What the board must be: `chip`, `family`, `tags`, `interface`, or one board by `boardId`. |
+| `items` | | Instead of `selector`, up to 8 selectors to get several boards at once, all or nothing. |
+| `idleTimeout` | `300` | Seconds without activity before the lease ends, from 10 to 1800. |
+| `label` | | Up to 100 characters, to recognize the lease later. |
+
+The answer is one of:
+
+- `201` with `{"kind": "lease", "lease": {…}}`: a board was free and is yours now. The lease has its `id`, absolute deadlines (`idleExpiresAt`, `hardExpiresAt`), and per board in `items` the board's slot, interfaces, capabilities and tags, the interface the tunnel uses, and `logCursor`, where its serial log ends now.
+- `202` with `{"kind": "ticket", "ticket": {…}}`: every matching board is busy. The ticket has its `id`, `position` in the queue (1 is next), and `heartbeatExpiresAt`.
+- `409` `no_matching_board`: no board of the farm could ever serve the selector, not even a busy one. `details` lists the families, chips, tags and interfaces that exist and the closest boards, so you can relax the selector.
+- `429` `lease_limit`: your token already holds as many leases and waiting tickets as it may (4 by default): `This token holds <n> leases and <m> queued tickets; the limit is <limit>.`
+
+Send an `Idempotency-Key` (1 to 255 visible ASCII characters, such as a UUID made once per request) whenever you might send the request again, after a timeout or a dropped connection. For 10 minutes, the same key with the same body returns the same lease or ticket, as it is now, instead of a second one, even across a server restart. The same key with another body is refused: `The Idempotency-Key <key> was used for another request in the last 10 minutes; send a new key with a new request.`
+
+`"mode": "long"` is refused for now: `Long leases are not supported by this server yet; request mode normal.`
+
+## Wait in the queue
+
+A ticket needs a heartbeat: `POST /api/v1/tickets/<id>/heartbeat` at least every 60 seconds (`ticketTtl`), or it expires. Each answer has the new `heartbeatExpiresAt`. When a board frees up, it goes to the oldest waiting ticket it can serve, after the board was cleaned. To learn that your ticket was granted, either:
+
+- keep `WS /api/v1/events` open and wait for `ticket.granted` with your `ticketId` ([events](api-user.md#events)), or
+- poll `GET /api/v1/tickets/<id>`: a granted ticket has `state` `granted` and its `leaseId`.
+
+Then claim the lease by calling any lease route with that `leaseId`, such as `GET /api/v1/leases/<leaseId>`, within its `idleTimeout`. Until the claim, the ticket's heartbeat keeps the granted lease alive; after it, only activity on the lease does.
+
+To leave the queue, `DELETE /api/v1/tickets/<id>`. If the ticket was granted in the meantime, the answer is the granted ticket with its `leaseId`: release that lease if you no longer want it.
+
+A ticket ends without a lease when it gets no heartbeat in time (state `expired`), when it was cancelled (`cancelled`), or when no board that could serve it was left for 60 seconds (`unsatisfiable`). `GET /api/v1/tickets/<id>` still shows it, with `ended.error` saying why; a heartbeat or a cancel on it answers that error: `410` `ticket_expired`, `410` `ticket_cancelled` (`reason` says by whom: `client`, `owner`, `token_revoked` or `token_expired`), or `409` `no_matching_board` with `The ticket ended: no board could serve it for 60 s.` A second cancel of your own ticket answers `ticket_cancelled` with `reason` `client`, which means your first cancel had already worked.
+
+## Keep and end a lease
+
+| Request | What it does |
+|---|---|
+| `GET /api/v1/leases/<id>` | The lease now. Counts as activity. |
+| `POST /api/v1/leases/<id>/renew` | Counts as activity, with no body; answers the lease with its new `idleExpiresAt`. |
+| `DELETE /api/v1/leases/<id>` | Releases the lease; the answer is the ended lease. |
+| `GET /api/v1/leases?owner=me&active=true` | Your active leases, oldest first, to find a lease again after losing its ID (`label` helps). Not activity. Without `active` it lists ended leases too; `active=false` only those. At most the newest `limit` (100 by default, up to 1000). |
+
+Every call that names a lease counts as activity and moves `idleExpiresAt` to now plus `idleTimeout`. A lease ends:
+
+| `ended.reason` | When |
+|---|---|
+| `released` | You released it. |
+| `expired_idle` | Nothing named it for `idleTimeout` seconds. |
+| `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
+| `revoked_by_user` | The farm owner ended it. |
+
+The contract has more reasons (`board_removed`, `board_replaced`, `board_error`, `server_restart`, `expired_until`) that this server does not give yet: it does not detect boards so far, and has no long leases.
+
+An ended lease never comes back: every call on it answers `410` `lease_ended` with the reason, for example `The lease has ended: expired_idle.` A second release of the same lease answers `lease_ended` with `reason` `released`, which means your release had already worked. Another token's lease answers `403` `lease_not_owned`, even with its ID.
+
+## See also
+
+- [API](api-user.md): every route, events, and the error format
+- [Admin CLI](admin-cli-user.md): the owner's view of every lease, force release, and the lease settings
+- [Leases, tickets and the queue: technical](leases-technical.md)

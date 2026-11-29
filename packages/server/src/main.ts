@@ -4,13 +4,16 @@
 // docs/features/server-user.md and docs/features/server-technical.md.
 
 import { realpathSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { EXIT_CODES } from "@boardyard/shared";
-import { getRequestListener } from "@hono/node-server";
+import { createAdaptorServer } from "@hono/node-server";
+import { WebSocket, WebSocketServer } from "ws";
 import { runAdmin } from "./admin/cli.ts";
 import { type AdminSocket, listenAdminSocket } from "./admin/socket.ts";
+import { EVENTS_CLOSE } from "./api/events.ts";
+import { emptyLogCursors } from "./api/leases.ts";
 import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
 import { createApp } from "./app.ts";
@@ -24,6 +27,7 @@ import { Repository } from "./db/repository.ts";
 import { recordHub } from "./devices/hubs.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { type DeviceSource, describeEvent, type SourceEvent } from "./devices/source.ts";
+import { EventBus } from "./events/bus.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 
@@ -49,9 +53,43 @@ export type RunningServer = {
   readonly engine: LeaseEngine;
   readonly repo: Repository;
   readonly devices: DeviceSource | null;
-  /** Stops accepting requests, stops the device source and the engine, and closes the database. */
+  /** The live events of `WS /events`. */
+  readonly events: EventBus;
+  /**
+   * Closes the WebSockets, stops accepting requests, stops the device source and the engine, and closes the
+   * database; runs once, however often it is called.
+   */
   close(): Promise<void>;
 };
+
+/** How long a shutdown waits for WebSocket clients to answer the close frame before it cuts them off. */
+export const WEBSOCKET_CLOSE_GRACE_MS = 1000;
+
+/**
+ * Closes every WebSocket of `server` with `1001`, waits up to `graceMs` for the clients to answer, then terminates
+ * the ones left (a dead network, a client that stopped reading), so a shutdown never waits on a client. An upgrade
+ * that completes from now on is terminated at once.
+ */
+async function closeWebSockets(server: WebSocketServer, graceMs: number): Promise<void> {
+  server.on("connection", (socket) => socket.terminate());
+  const open = [...server.clients];
+  for (const socket of open) socket.close(EVENTS_CLOSE.shutdown.code, EVENTS_CLOSE.shutdown.reason);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.all(
+      open.map((socket) =>
+        socket.readyState === WebSocket.CLOSED
+          ? undefined
+          : new Promise<void>((resolve) => socket.once("close", () => resolve())),
+      ),
+    ),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, graceMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  for (const socket of server.clients) socket.terminate();
+}
 
 function listen(server: Server, port: number, host: string): Promise<AddressInfo> {
   return new Promise((resolve, reject) => {
@@ -96,8 +134,19 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let database: Awaited<ReturnType<typeof openDatabase>> | undefined;
   let engine: LeaseEngine | undefined;
   let devices: DeviceSource | undefined;
+  let events: EventBus | undefined;
   let http: Server | undefined;
-  const close = async () => {
+  // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
+  const sockets = new WebSocketServer({ noServer: true });
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    closing ??= shutdown();
+    return closing;
+  };
+  const shutdown = async () => {
+    // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
+    events?.close();
+    await closeWebSockets(sockets, WEBSOCKET_CLOSE_GRACE_MS);
     await Promise.all([
       admin.close(),
       http === undefined
@@ -126,10 +175,15 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       const clock = options.clock ?? systemClock;
       await devices.start((event) => onDeviceEvent(event, repo, clock, logger));
     }
-    const services = { repo, engine };
+    events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
+    const services = { repo, engine, events, logCursor: emptyLogCursors };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
-    http = createServer(getRequestListener(app.fetch));
+    // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.
+    http = createAdaptorServer({
+      fetch: app.fetch,
+      websocket: { server: sockets },
+    }) as Server;
     const address = await listen(http, config.port, config.host);
     const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
     const url = `http://${host}:${address.port}`;
@@ -142,6 +196,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       engine,
       repo,
       devices: devices ?? null,
+      events,
       close,
     };
   } catch (error) {

@@ -7,6 +7,7 @@ import {
   BoardyardError,
   CAPABILITY_NAMES,
   captureSettings,
+  DEFAULT_LEASE_LIST,
   EVENT_TYPES,
   EventListQuerySchema,
   EventSchema,
@@ -18,6 +19,7 @@ import {
   LeaseSchema,
   LogQuerySchema,
   leaseRequestItems,
+  MAX_LEASE_LIST,
   multipartTextFields,
   parseEvent,
   parseEventList,
@@ -218,10 +220,22 @@ describe("LeaseRequestSchema", () => {
 
 describe("LeaseListQuerySchema", () => {
   it("takes active as true or false only", () => {
-    expect(LeaseListQuerySchema.parse({ owner: "me", active: "true" })).toEqual({ owner: "me", active: true });
-    expect(LeaseListQuerySchema.parse({ active: "false" })).toEqual({ active: false });
+    expect(LeaseListQuerySchema.parse({ owner: "me", active: "true" })).toEqual({
+      owner: "me",
+      active: true,
+      limit: 100,
+    });
+    expect(LeaseListQuerySchema.parse({ active: "false" })).toEqual({ active: false, limit: 100 });
     for (const other of ["yes", "1", "off", "TRUE", ""]) {
       expect(LeaseListQuerySchema.safeParse({ active: other }).success, other).toBe(false);
+    }
+  });
+
+  it("takes limit as a decimal string from 1 to MAX_LEASE_LIST, DEFAULT_LEASE_LIST by default", () => {
+    expect(LeaseListQuerySchema.parse({}).limit).toBe(DEFAULT_LEASE_LIST);
+    expect(LeaseListQuerySchema.parse({ limit: "1000" }).limit).toBe(MAX_LEASE_LIST);
+    for (const limit of ["0", "1001", "1e2", "0x10", ""]) {
+      expect(LeaseListQuerySchema.safeParse({ limit }).success, limit).toBe(false);
     }
   });
 });

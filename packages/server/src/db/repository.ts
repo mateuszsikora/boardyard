@@ -1,12 +1,18 @@
 // The repository layer the domain core writes through (plan U3, KTD2): synchronous transactions, settings, and
 // the retention of events and idempotency keys. Documented in docs/features/server-technical.md.
 
-import { and, eq, isNotNull, lt, or } from "drizzle-orm";
+import { and, eq, isNotNull, lt, max, or } from "drizzle-orm";
 import type { Database } from "./client.ts";
 import { event, idempotencyKey, setting } from "./schema.ts";
 
 /** Events are kept 30 days, so `GET /events?since=` has a defined horizon. */
 export const EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The `setting` row holding the highest event ID `pruneEvents` ever deleted: a `GET /events` cursor below it may
+ * have lost events after it. An internal value, not a lease setting.
+ */
+export const EVENTS_PRUNED_THROUGH_KEY = "events.prunedThrough";
 
 /** Idempotency keys of `POST /leases` are remembered 10 minutes (plan KTD11). */
 export const IDEMPOTENCY_KEY_TTL_MS = 10 * 60 * 1000;
@@ -64,19 +70,30 @@ export class Repository {
 
   /**
    * Deletes events older than EVENT_RETENTION_MS. A notification is kept while unread, and until
-   * EVENT_RETENTION_MS after it was read. Returns how many rows were deleted.
+   * EVENT_RETENTION_MS after it was read. Before deleting, raises EVENTS_PRUNED_THROUGH_KEY to the highest ID it
+   * deletes, so a crash in between leaves the mark too high (some cursors refused needlessly) rather than too low.
+   * Returns how many rows were deleted.
    */
   pruneEvents(now: Date, q: Queryable = this.db): number {
     const horizon = new Date(now.getTime() - EVENT_RETENTION_MS);
-    return q
-      .delete(event)
-      .where(
-        and(
-          lt(event.at, horizon),
-          or(eq(event.notification, false), and(isNotNull(event.readAt), lt(event.readAt, horizon))),
-        ),
-      )
-      .run().changes;
+    const expired = and(
+      lt(event.at, horizon),
+      or(eq(event.notification, false), and(isNotNull(event.readAt), lt(event.readAt, horizon))),
+    );
+    const highest = q
+      .select({ id: max(event.id) })
+      .from(event)
+      .where(expired)
+      .get()?.id;
+    if (highest === null || highest === undefined) return 0;
+    if (highest > this.eventsPrunedThrough(q)) this.setSetting(EVENTS_PRUNED_THROUGH_KEY, highest, now, q);
+    return q.delete(event).where(expired).run().changes;
+  }
+
+  /** The highest event ID `pruneEvents` deleted, 0 before it deleted any. */
+  eventsPrunedThrough(q: Queryable = this.db): number {
+    const value = this.getSetting(EVENTS_PRUNED_THROUGH_KEY, q);
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
   }
 
   /** Deletes idempotency keys older than IDEMPOTENCY_KEY_TTL_MS. Returns how many rows were deleted. */

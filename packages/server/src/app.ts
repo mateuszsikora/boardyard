@@ -8,11 +8,15 @@ import { secureHeaders } from "hono/secure-headers";
 import { registerAdminRoutes } from "./api/admin.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
 import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
+import { registerEventRoutes } from "./api/events.ts";
+import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
+import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
 import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
 import type { Repository } from "./db/repository.ts";
+import type { EventBus } from "./events/bus.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 
@@ -26,8 +30,11 @@ export type AppEnv = {
   };
 };
 
-/** The state the handlers work on. */
-export type Services = { repo: Repository; engine: LeaseEngine };
+/**
+ * The state the handlers work on: the database, the lease engine, the live events for `WS /events`, and where each
+ * board's session log ends (`emptyLogCursors` until plan U8).
+ */
+export type Services = { repo: Repository; engine: LeaseEngine; events: EventBus; logCursor: LogCursorSource };
 
 export type AppOptions = {
   resolve: PrincipalResolver;
@@ -75,6 +82,9 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
 
   registerVersionRoutes(app, version);
   registerBoardRoutes(app, services);
+  registerLeaseRoutes(app, services);
+  registerTicketRoutes(app, services);
+  registerEventRoutes(app, services);
   registerAdminRoutes(app, services, version);
   registerOpenApiRoute(app);
 

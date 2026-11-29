@@ -9,17 +9,41 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /healthz` | `{"status":"ok"}` while the server is up. |
 | `GET /api/version` | The server version and the client versions it supports, for example `{"server":"0.0.0","apis":["v1"],"clients":{"min":"0.0.0","below":"0.1.0-0"}}`: a client from `min` (inclusive) to `below` (exclusive) works with this server. |
 | `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length and flash health. |
+| `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
+| `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
+| `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. |
+| `GET /api/v1/tickets/<id>`, `POST /api/v1/tickets/<id>/heartbeat`, `DELETE /api/v1/tickets/<id>` | Read a ticket, keep it in the queue, leave the queue. |
+| `GET /api/v1/events`, `WS /api/v1/events` | The farm's events, read after a cursor or pushed live ([below](#events)). |
 | `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
 | `GET /api/v1/status` | The owner's view: active leases of every mode and the number of waiting tickets. |
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 
-The last three are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. Leases, tickets, flashing, logs, the tunnel and events arrive with the next units of the plan; `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. Resetting, flashing, power, serial logs and the tunnel are not served yet; `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
 ```bash
 curl http://boardyard.local/api/v1/boards
+```
+
+## Events
+
+The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, and `board.status` so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
+
+```json
+{"id":"42","type":"ticket.granted","at":"2026-11-27T10:00:05.000Z","level":"info","data":{"ticketId":"ticket_0XjZ…","leaseId":"lease_Hq2n…"}}
+```
+
+A token sees the events of its own leases and tickets, and the events that name no lease or ticket (a board's status); the owner sees every event. In M1 every HTTP client is the owner-scoped development token, so it sees every event.
+
+- `GET /api/v1/events` returns `{"events":[…],"cursor":"…"}`: up to `limit` events (1 to 1000, 100 by default), oldest first, after `since` if you pass it, and if you do not, from the oldest event the server still keeps in full, at most 30 days back. Pass `cursor` as `since` next time to continue; when nothing new happened, `cursor` stays the same. `cursor` is null only while the farm has no events at all. Events are kept 30 days: a `since` older than that, or one this server never gave, answers `410` `cursor_expired` (`Event <since> is no longer kept (events are kept 30 days), or it is not from this server.`); read again without `since` and continue from the answer's `cursor`.
+- `WS /api/v1/events` (a WebSocket on the same path) sends each new event as one text frame, from the moment it connects; it sends nothing for the past and ignores what you send. To miss nothing across a reconnect, connect first, then read `GET /api/v1/events?since=<last id you have>`, and skip events whose `id` you already have. The server closes the socket with code `1001` (`The server is shutting down.`) when it stops, and with `1013` (`Too many unread events; reconnect and read the gap with GET /api/v1/events?since=.`) when more than 1 MiB of events waits unread.
+
+For example, with [websocat](https://github.com/vi/websocat):
+
+```bash
+websocat ws://boardyard.local/api/v1/events
 ```
 
 ## Errors

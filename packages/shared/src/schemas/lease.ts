@@ -8,6 +8,7 @@ import {
   BoardIdSchema,
   BoardParamSchema,
   fieldFailed,
+  fromDecimalString,
   InterfaceTypeSchema,
   LeaseEndReasonSchema,
   LeaseIdSchema,
@@ -30,6 +31,15 @@ export const MAX_LEASE_ITEMS = 8;
 
 /** Header that makes `POST /leases` idempotent per token for 10 minutes (plan KTD11). */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/**
+ * A value of IDEMPOTENCY_KEY_HEADER: 1 to 255 visible ASCII characters, e.g. a UUID the client makes once per
+ * lease request and sends again with every retry of that request.
+ */
+export const IdempotencyKeySchema = z
+  .string()
+  .regex(/^[\x21-\x7e]{1,255}$/, "Not an idempotency key: 1 to 255 visible ASCII characters, e.g. a UUID.")
+  .describe("Makes the request idempotent for 10 minutes: a retry with the same key gets the same lease or ticket.");
 
 export const LeaseStateSchema = z.enum(["active", "busy", "power_cycling", "reenumerating", "recovering", "ended"]);
 export type LeaseState = z.infer<typeof LeaseStateSchema>;
@@ -162,7 +172,11 @@ export const LeaseRequestResultSchema = z
   .meta({ id: "LeaseRequestResult" });
 export type LeaseRequestResult = z.infer<typeof LeaseRequestResultSchema>;
 
-/** Query of `GET /leases`. */
+/** Most leases `GET /leases` returns, and how many without `limit`. */
+export const MAX_LEASE_LIST = 1000;
+export const DEFAULT_LEASE_LIST = 100;
+
+/** Query of `GET /leases`: the newest `limit` leases that match, answered oldest first. */
 export const LeaseListQuerySchema = z
   .strictObject({
     owner: z.enum(["me"]).optional().describe("Only the caller's own leases."),
@@ -174,6 +188,9 @@ export const LeaseListQuerySchema = z
       .pipe(z.boolean())
       .optional()
       .describe("true: only leases that have not ended; false: only ended ones. No other value is accepted."),
+    limit: fromDecimalString(z.int().positive().max(MAX_LEASE_LIST))
+      .default(DEFAULT_LEASE_LIST)
+      .describe("Most leases to return, the newest ones, 1 to 1000, as a decimal string; 100 by default."),
   })
   .meta({ id: "LeaseListQuery" });
 export type LeaseListQuery = z.infer<typeof LeaseListQuerySchema>;

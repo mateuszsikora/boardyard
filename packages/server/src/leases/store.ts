@@ -3,9 +3,18 @@
 // docs/features/leases-technical.md.
 
 import type { BoardStatus, Owner, Selector, TicketState } from "@boardyard/shared";
-import { and, asc, eq, inArray, isNull, max, sql } from "drizzle-orm";
-import type { Queryable } from "../db/repository.ts";
-import { board, boardInterface, boardSettings, lease, leaseItem, ticket, ticketItem } from "../db/schema.ts";
+import { and, asc, desc, eq, gt, inArray, isNull, max, sql } from "drizzle-orm";
+import { IDEMPOTENCY_KEY_TTL_MS, type Queryable } from "../db/repository.ts";
+import {
+  board,
+  boardInterface,
+  boardSettings,
+  idempotencyKey,
+  lease,
+  leaseItem,
+  ticket,
+  ticketItem,
+} from "../db/schema.ts";
 import type { CandidateBoard } from "./allocator.ts";
 
 export type LeaseRow = typeof lease.$inferSelect;
@@ -89,18 +98,36 @@ export function activeLeases(q: Queryable): LeaseRow[] {
   return q.select().from(lease).where(isNull(lease.endedAt)).orderBy(asc(lease.createdAt), asc(lease.id)).all();
 }
 
-/** The leases of `owner` (every owner when undefined), oldest first; `active` filters on whether they ended. */
-export function listLeases(q: Queryable, owner: Owner | undefined, active: boolean | undefined): LeaseRow[] {
+/**
+ * The leases of `owner` (every owner when undefined), oldest first; `active` filters on whether they ended, and
+ * `limit` keeps the newest that many.
+ */
+export function listLeases(
+  q: Queryable,
+  owner: Owner | undefined,
+  active: boolean | undefined,
+  limit?: number,
+): LeaseRow[] {
   const conditions = [
     owner === undefined ? undefined : and(eq(lease.ownerKind, owner.kind), eq(lease.ownerName, owner.name)),
     active === undefined ? undefined : active ? isNull(lease.endedAt) : sql`${lease.endedAt} IS NOT NULL`,
   ].filter((c) => c !== undefined);
+  if (limit === undefined) {
+    return q
+      .select()
+      .from(lease)
+      .where(and(...conditions))
+      .orderBy(asc(lease.createdAt), asc(lease.id))
+      .all();
+  }
   return q
     .select()
     .from(lease)
     .where(and(...conditions))
-    .orderBy(asc(lease.createdAt), asc(lease.id))
-    .all();
+    .orderBy(desc(lease.createdAt), desc(lease.id))
+    .limit(limit)
+    .all()
+    .reverse();
 }
 
 export function leaseItems(q: Queryable, leaseId: string): LeaseItemRow[] {
@@ -202,4 +229,40 @@ export function boardsNeedingCleanup(q: Queryable): string[] {
     .orderBy(asc(board.id))
     .all()
     .map((row) => row.id);
+}
+
+export type IdempotencyKeyRow = typeof idempotencyKey.$inferSelect;
+
+/** The `POST /leases` idempotency key `key` of `owner`, unless it is older than IDEMPOTENCY_KEY_TTL_MS at `now`. */
+export function findIdempotencyKey(q: Queryable, owner: Owner, key: string, now: Date): IdempotencyKeyRow | undefined {
+  return q
+    .select()
+    .from(idempotencyKey)
+    .where(
+      and(
+        eq(idempotencyKey.ownerKind, owner.kind),
+        eq(idempotencyKey.ownerName, owner.name),
+        eq(idempotencyKey.key, key),
+        gt(idempotencyKey.createdAt, new Date(now.getTime() - IDEMPOTENCY_KEY_TTL_MS)),
+      ),
+    )
+    .get();
+}
+
+/** Remembers what the request with `key` produced, replacing an expired row of the same key not yet pruned. */
+export function rememberIdempotencyKey(
+  q: Queryable,
+  row: Omit<IdempotencyKeyRow, "ownerKind" | "ownerName"> & { owner: Owner },
+): void {
+  const { owner, ...values } = row;
+  const set = {
+    requestHash: values.requestHash,
+    leaseId: values.leaseId,
+    ticketId: values.ticketId,
+    createdAt: values.createdAt,
+  };
+  q.insert(idempotencyKey)
+    .values({ ownerKind: owner.kind, ownerName: owner.name, ...values })
+    .onConflictDoUpdate({ target: [idempotencyKey.ownerKind, idempotencyKey.ownerName, idempotencyKey.key], set })
+    .run();
 }

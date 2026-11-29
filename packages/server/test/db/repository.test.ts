@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../../src/db/client.ts";
-import { EVENT_RETENTION_MS, IDEMPOTENCY_KEY_TTL_MS, Repository } from "../../src/db/repository.ts";
+import {
+  EVENT_RETENTION_MS,
+  EVENTS_PRUNED_THROUGH_KEY,
+  IDEMPOTENCY_KEY_TTL_MS,
+  Repository,
+} from "../../src/db/repository.ts";
 import { board, event, idempotencyKey, lease, leaseItem, setting } from "../../src/db/schema.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -97,7 +102,13 @@ describe("Repository", () => {
         .values(rows.map((row) => ({ level: "info" as const, data: {}, ...row })))
         .run();
 
+      expect(repo.eventsPrunedThrough()).toBe(0);
       expect(repo.pruneEvents(NOW)).toBe(2);
+      // The highest deleted ID: "old-notification-read-long-ago", the fourth row.
+      expect(repo.eventsPrunedThrough()).toBe(4);
+      expect(repo.getSetting(EVENTS_PRUNED_THROUGH_KEY)).toBe(4);
+      expect(repo.pruneEvents(NOW)).toBe(0);
+      expect(repo.eventsPrunedThrough()).toBe(4);
       expect(
         opened.db
           .select({ type: event.type })

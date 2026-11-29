@@ -1,19 +1,26 @@
-// `GET /api/v1/boards` (docs/spec.md, "API"; plan R22): every board as the API returns it, built from SQLite and
-// the lease engine. Documented in docs/features/api-technical.md.
+// `GET /api/v1/boards` and `GET /api/v1/boards/:id` (docs/spec.md, "API"; plan R22): every board as the API
+// returns it, built from SQLite and the lease engine, and the part of a board a lease item carries. Documented in
+// docs/features/api-technical.md.
 
 import {
   type Board,
+  BoardDetailSchema,
+  BoardIdSchema,
+  type BoardLeaseHistoryEntry,
   BoardListSchema,
+  BoardyardError,
   type Capabilities,
   type Health,
   type Holder,
   type InterfaceType,
+  type LeaseBoard,
 } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import type { Queryable } from "../db/repository.ts";
-import { board, boardHealth, boardInterface, boardSettings, slot } from "../db/schema.ts";
+import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, slot } from "../db/schema.ts";
 import { isMatchable } from "../leases/allocator.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { loadBoards, queuedTickets, ticketSelectors } from "../leases/store.ts";
@@ -23,8 +30,19 @@ import { defineRoute, json } from "./route.ts";
 /** Erase cycles a NOR flash sector is rated for (plan KTD24). */
 export const RATED_ERASE_CYCLES = 100_000;
 
+/** How many of a board's leases `GET /boards/:id` lists, newest first. */
+export const RECENT_LEASES = 20;
+
+/** The interface the tunnel prefers first: a UART bridge cannot be taken over by the firmware (plan KTD9). */
+const TUNNEL_ORDER: readonly InterfaceType[] = ["uart", "usb-serial-jtag", "usb-cdc"];
+
 const listBoards = defineRoute("listBoards", {
   responses: { 200: json(BoardListSchema, "Every board the farm knows, present or not, ordered by ID.") },
+});
+
+const getBoard = defineRoute("getBoard", {
+  request: { params: z.object({ id: BoardIdSchema }) },
+  responses: { 200: json(BoardDetailSchema, "The board, with its most recent leases, newest first.") },
 });
 
 /**
@@ -47,63 +65,54 @@ export function capabilitiesOf(family: string, efuseProtection: boolean): Capabi
 
 const iso = (date: Date | null | undefined) => (date === null || date === undefined ? null : date.toISOString());
 
-/** Every board as `GET /boards` returns it, ordered by ID. */
-export function boardViews(q: Queryable, engine: LeaseEngine): Board[] {
-  const rows = q
+type BoardRow = {
+  board: typeof board.$inferSelect;
+  settings: typeof boardSettings.$inferSelect | null;
+  health: typeof boardHealth.$inferSelect | null;
+  slot: typeof slot.$inferSelect | null;
+};
+
+/** The boards with their settings, health and last slot, ordered by ID; only `ids` when given. */
+function boardRows(q: Queryable, ids?: readonly string[]): BoardRow[] {
+  return q
     .select({ board, settings: boardSettings, health: boardHealth, slot })
     .from(board)
     .leftJoin(boardSettings, eq(boardSettings.boardId, board.id))
     .leftJoin(boardHealth, eq(boardHealth.boardId, board.id))
     .leftJoin(slot, eq(slot.id, board.lastSlotId))
+    .where(ids === undefined ? undefined : inArray(board.id, [...ids]))
     .orderBy(asc(board.id))
     .all();
+}
 
+/** Each board's interface rows, the one the tunnel prefers first. */
+function interfaceRows(q: Queryable, ids?: readonly string[]): Map<string, (typeof boardInterface.$inferSelect)[]> {
   const interfaces = new Map<string, (typeof boardInterface.$inferSelect)[]>();
-  for (const row of q.select().from(boardInterface).orderBy(asc(boardInterface.id)).all()) {
+  for (const row of q
+    .select()
+    .from(boardInterface)
+    .where(ids === undefined ? undefined : inArray(boardInterface.boardId, [...ids]))
+    .orderBy(asc(boardInterface.id))
+    .all()) {
     interfaces.set(row.boardId, [...(interfaces.get(row.boardId) ?? []), row]);
   }
-
-  const holders = new Map<string, Holder>();
-  for (const lease of engine.listLeases(undefined, { active: true })) {
-    for (const item of lease.items) {
-      holders.set(item.boardId, {
-        owner: lease.owner,
-        leaseId: lease.id,
-        mode: lease.mode,
-        since: lease.createdAt,
-        idleExpiresAt: lease.idleExpiresAt,
-        hardExpiresAt: lease.hardExpiresAt,
-        until: lease.until,
-      });
-    }
+  for (const list of interfaces.values()) {
+    list.sort((a, b) => TUNNEL_ORDER.indexOf(a.type) - TUNNEL_ORDER.indexOf(b.type));
   }
+  return interfaces;
+}
 
-  const tickets = queuedTickets(q).map((ticket) => ticketSelectors(q, ticket.id));
-  const queueLength = new Map(
-    loadBoards(q).map((candidate) => [
-      candidate.id,
-      tickets.filter((selectors) => selectors.some((selector) => isMatchable(candidate, selector))).length,
-    ]),
-  );
+/** The fields of a board a lease item carries (`LeaseBoard`), and the interface its tunnel uses. */
+type BoardBasics = { board: LeaseBoard; tunnelInterface: InterfaceType | null };
 
-  return rows.map(({ board: row, settings, health, slot: lastSlot }) => {
-    const holder = holders.get(row.id) ?? null;
-    const present = row.status !== "offline";
-    const tunnelOrder: InterfaceType[] = ["uart", "usb-serial-jtag", "usb-cdc"];
-    const own = [...(interfaces.get(row.id) ?? [])].sort(
-      (a, b) => tunnelOrder.indexOf(a.type) - tunnelOrder.indexOf(b.type),
-    );
-    return {
-      id: row.id,
-      family: row.family,
-      chip: row.chip,
-      status: row.status,
-      unavailableReason:
-        settings?.excluded === true && holder === null
-          ? unavailableReason("disabled")
-          : unavailableReason(row.status, row.statusDetail, holder?.mode ?? null),
-      fingerprint: { kind: row.fingerprintKind, value: row.fingerprintValue },
-      slot: own[0]?.slotId ?? row.lastSlotId,
+function basicsOf(row: BoardRow, own: readonly (typeof boardInterface.$inferSelect)[]): BoardBasics {
+  const present = row.board.status !== "offline";
+  return {
+    board: {
+      id: row.board.id,
+      family: row.board.family,
+      chip: row.board.chip,
+      slot: own[0]?.slotId ?? row.board.lastSlotId,
       interfaces: own.map((each) => ({
         type: each.type,
         slot: each.slotId,
@@ -113,20 +122,103 @@ export function boardViews(q: Queryable, engine: LeaseEngine): Board[] {
         tty: null,
         present,
       })),
-      recoverable: row.recoverable,
-      capabilities: capabilitiesOf(row.family, settings?.efuseProtection ?? true),
+      recoverable: row.board.recoverable,
+      capabilities: capabilitiesOf(row.board.family, row.settings?.efuseProtection ?? true),
+      tags: row.settings?.tags ?? [],
+    },
+    tunnelInterface: present ? (own[0]?.type ?? null) : null,
+  };
+}
+
+/** The `LeaseBoard` of each board in `ids`, with the interface its tunnel uses, for lease responses. */
+export function leaseBoards(q: Queryable, ids: readonly string[]): Map<string, BoardBasics> {
+  if (ids.length === 0) return new Map();
+  const interfaces = interfaceRows(q, ids);
+  return new Map(boardRows(q, ids).map((row) => [row.board.id, basicsOf(row, interfaces.get(row.board.id) ?? [])]));
+}
+
+/** Every board as `GET /boards` returns it (only `ids` when given), ordered by ID. */
+export function boardViews(q: Queryable, engine: LeaseEngine, ids?: readonly string[]): Board[] {
+  const rows = boardRows(q, ids);
+  const interfaces = interfaceRows(q, ids);
+
+  const holders = new Map<string, Holder>();
+  for (const active of engine.listLeases(undefined, { active: true })) {
+    for (const item of active.items) {
+      holders.set(item.boardId, {
+        owner: active.owner,
+        leaseId: active.id,
+        mode: active.mode,
+        since: active.createdAt,
+        idleExpiresAt: active.idleExpiresAt,
+        hardExpiresAt: active.hardExpiresAt,
+        until: active.until,
+      });
+    }
+  }
+
+  const tickets = queuedTickets(q).map((queued) => ticketSelectors(q, queued.id));
+  const wanted = ids === undefined ? undefined : new Set(ids);
+  const queueLength = new Map(
+    (wanted === undefined ? loadBoards(q) : loadBoards(q).filter((candidate) => wanted.has(candidate.id))).map(
+      (candidate) => [
+        candidate.id,
+        tickets.filter((selectors) => selectors.some((selector) => isMatchable(candidate, selector))).length,
+      ],
+    ),
+  );
+
+  return rows.map((row) => {
+    const { board: basics } = basicsOf(row, interfaces.get(row.board.id) ?? []);
+    const { board: boardRow, settings, health, slot: lastSlot } = row;
+    const holder = holders.get(boardRow.id) ?? null;
+    const present = boardRow.status !== "offline";
+    return {
+      id: basics.id,
+      family: basics.family,
+      chip: basics.chip,
+      status: boardRow.status,
+      unavailableReason:
+        settings?.excluded === true && holder === null
+          ? unavailableReason("disabled")
+          : unavailableReason(boardRow.status, boardRow.statusDetail, holder?.mode ?? null),
+      fingerprint: { kind: boardRow.fingerprintKind, value: boardRow.fingerprintValue },
+      slot: basics.slot,
+      interfaces: basics.interfaces,
+      recoverable: basics.recoverable,
+      capabilities: basics.capabilities,
       power:
         present && lastSlot !== null
           ? { backend: lastSlot.powerBackend, verdict: lastSlot.powerVerdict, state: lastSlot.powerState }
           : null,
-      tags: settings?.tags ?? [],
+      tags: basics.tags,
       note: settings?.note ?? null,
-      flashSize: row.flashSize,
+      flashSize: boardRow.flashSize,
       holder,
-      queueLength: queueLength.get(row.id) ?? 0,
-      health: healthOf(row, health),
+      queueLength: queueLength.get(boardRow.id) ?? 0,
+      health: healthOf(boardRow, health),
     };
   });
+}
+
+/** The RECENT_LEASES most recent leases of a board, newest first. */
+export function recentLeases(q: Queryable, boardId: string): BoardLeaseHistoryEntry[] {
+  return q
+    .select({ lease })
+    .from(leaseItem)
+    .innerJoin(lease, eq(lease.id, leaseItem.leaseId))
+    .where(eq(leaseItem.boardId, boardId))
+    .orderBy(desc(lease.createdAt), desc(lease.id))
+    .limit(RECENT_LEASES)
+    .all()
+    .map(({ lease: row }) => ({
+      leaseId: row.id,
+      owner: { kind: row.ownerKind, name: row.ownerName },
+      mode: row.mode,
+      createdAt: row.createdAt.toISOString(),
+      endedAt: iso(row.endedAt),
+      endReason: row.endReason,
+    }));
 }
 
 function healthOf(row: typeof board.$inferSelect, health: typeof boardHealth.$inferSelect | null): Health {
@@ -173,5 +265,18 @@ export function registerBoardRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
   app.openapi(listBoards, (c) => {
     const { repo, engine } = services();
     return c.json({ boards: boardViews(repo.db, engine) }, 200);
+  });
+
+  app.openapi(getBoard, (c) => {
+    const { repo, engine } = services();
+    const { id } = c.req.valid("param");
+    const [view] = boardViews(repo.db, engine, [id]);
+    if (view === undefined) {
+      throw new BoardyardError("not_found", {
+        message: `No board ${id}.`,
+        hint: "GET /api/v1/boards lists the boards of this farm.",
+      });
+    }
+    return c.json({ ...view, recentLeases: recentLeases(repo.db, id) }, 200);
   });
 }

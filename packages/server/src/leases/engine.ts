@@ -2,10 +2,11 @@
 // heartbeats, ownership, the per-token limit, end reasons, and the post-end sequence, all as scheduler commands
 // (plan KTD2). Documented in docs/features/leases-technical.md.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   type BoardStatus,
   BoardyardError,
+  compareCodeUnits,
   type ErrorCode,
   type EventLevel,
   errorBody,
@@ -34,6 +35,7 @@ import {
   activeLeases,
   boardsNeedingCleanup,
   countHeld,
+  findIdempotencyKey,
   getBoardStatus,
   getLease,
   getTicket,
@@ -45,6 +47,7 @@ import {
   QUEUED_STATES,
   queuedTickets,
   queuePosition,
+  rememberIdempotencyKey,
   type TicketRow,
   ticketSelectors,
 } from "./store.ts";
@@ -72,7 +75,19 @@ export type LeaseView = Omit<Lease, "items" | "operation"> & { ticketId: string 
 /** The body of `POST /leases` before defaults are applied, as a route or a test passes it. */
 export type LeaseRequestInput = (typeof LeaseRequestSchema)["_zod"]["input"];
 
-export type LeaseRequestOutcome = { kind: "lease"; lease: LeaseView } | { kind: "ticket"; ticket: Ticket };
+/**
+ * What `requestLease` produced. `replayed` is true when the request repeated an idempotency key, so the lease or
+ * ticket is the one the first request with that key produced (in its state now).
+ */
+export type LeaseRequestOutcome =
+  | { kind: "lease"; lease: LeaseView; replayed: boolean }
+  | { kind: "ticket"; ticket: Ticket; replayed: boolean };
+
+/** Options of `requestLease`. */
+export type LeaseRequestOptions = {
+  /** The request's `Idempotency-Key` (plan KTD11), checked by the route with IdempotencyKeySchema. */
+  idempotencyKey?: string;
+};
 
 /** What lease-end listeners get: the tunnel layer closes the lease's tunnels with it (plan U12). */
 export type LeaseEnded = { leaseId: string; end: LeaseEnd; boardIds: string[] };
@@ -266,8 +281,13 @@ export class LeaseEngine {
    * queue (202). Refuses `no_matching_board` when no matchable boards could ever serve the items together,
    * `lease_limit` when a token already holds `leaseLimitPerToken` leases and queued tickets, and `mode: long`
    * until long leases exist (plan U27).
+   *
+   * With `idempotencyKey` (plan KTD11), the key is stored with the lease or ticket in the same transaction, per
+   * owner, for IDEMPOTENCY_KEY_TTL_MS. A request that repeats a stored key gets that lease or ticket back as it is
+   * now (`replayed: true`) without any of the checks above; one that repeats it with another body (compared after
+   * defaults are applied) is `invalid_request`. A request that failed stored nothing, so its retry runs again.
    */
-  requestLease(owner: Owner, input: LeaseRequestInput): LeaseRequestOutcome {
+  requestLease(owner: Owner, input: LeaseRequestInput, options: LeaseRequestOptions = {}): LeaseRequestOutcome {
     this.#assertRunning();
     const request = parseRequest(input);
     if (request.mode === "long") {
@@ -277,36 +297,72 @@ export class LeaseEngine {
       });
     }
     const selectors = leaseRequestItems(request);
-    const result = this.#scheduler.run("requestLease", (ctx): { kind: "lease" | "ticket"; id: string } => {
-      const settings = this.#settings(ctx.tx);
-      if (owner.kind === "token") {
-        const held = countHeld(ctx.tx, owner);
-        if (held.leases + held.tickets >= settings.leaseLimitPerToken) {
-          throw new BoardyardError("lease_limit", {
-            message: `This token holds ${held.leases} leases and ${held.tickets} queued tickets; the limit is ${settings.leaseLimitPerToken}.`,
-            details: { limit: settings.leaseLimitPerToken, ...held },
+    const key = options.idempotencyKey;
+    const hash = key === undefined ? null : requestHash(request);
+    const result = this.#scheduler.run(
+      "requestLease",
+      (ctx): { kind: "lease" | "ticket"; id: string; replayed: boolean } => {
+        if (key !== undefined) {
+          const known = findIdempotencyKey(ctx.tx, owner, key, ctx.now);
+          if (known !== undefined) {
+            if (known.requestHash !== hash) {
+              throw new BoardyardError("invalid_request", {
+                message: `The Idempotency-Key ${key} was used for another request in the last 10 minutes; send a new key with a new request.`,
+                details: { header: "Idempotency-Key" },
+              });
+            }
+            if (known.leaseId !== null) return { kind: "lease", id: known.leaseId, replayed: true };
+            if (known.ticketId !== null) return { kind: "ticket", id: known.ticketId, replayed: true };
+          }
+        }
+        const settings = this.#settings(ctx.tx);
+        if (owner.kind === "token") {
+          const held = countHeld(ctx.tx, owner);
+          if (held.leases + held.tickets >= settings.leaseLimitPerToken) {
+            throw new BoardyardError("lease_limit", {
+              message: `This token holds ${held.leases} leases and ${held.tickets} queued tickets; the limit is ${settings.leaseLimitPerToken}.`,
+              details: { limit: settings.leaseLimitPerToken, ...held },
+            });
+          }
+        }
+        const boards = loadBoards(ctx.tx);
+        if (!isSatisfiable(selectors, boards)) throw noMatchingBoardError(selectors, boards);
+        const assignment = assignBoards(selectors, boards, isAllocatable);
+        const outcome =
+          assignment !== null
+            ? {
+                kind: "lease" as const,
+                id: this.#createLease(ctx, settings, {
+                  owner,
+                  idleTimeout: request.idleTimeout,
+                  label: request.label ?? null,
+                  ticketId: null,
+                  claimed: true,
+                  items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
+                }),
+                replayed: false,
+              }
+            : {
+                kind: "ticket" as const,
+                id: this.#createTicket(ctx, settings, owner, request, selectors),
+                replayed: false,
+              };
+        if (key !== undefined && hash !== null) {
+          rememberIdempotencyKey(ctx.tx, {
+            owner,
+            key,
+            requestHash: hash,
+            leaseId: outcome.kind === "lease" ? outcome.id : null,
+            ticketId: outcome.kind === "ticket" ? outcome.id : null,
+            createdAt: ctx.now,
           });
         }
-      }
-      const boards = loadBoards(ctx.tx);
-      if (!isSatisfiable(selectors, boards)) throw noMatchingBoardError(selectors, boards);
-      const assignment = assignBoards(selectors, boards, isAllocatable);
-      if (assignment !== null) {
-        const id = this.#createLease(ctx, settings, {
-          owner,
-          idleTimeout: request.idleTimeout,
-          label: request.label ?? null,
-          ticketId: null,
-          claimed: true,
-          items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
-        });
-        return { kind: "lease", id };
-      }
-      return { kind: "ticket", id: this.#createTicket(ctx, settings, owner, request, selectors) };
-    });
+        return outcome;
+      },
+    );
     return result.kind === "lease"
-      ? { kind: "lease", lease: this.#leaseView(result.id) }
-      : { kind: "ticket", ticket: this.#ticketView(result.id) };
+      ? { kind: "lease", lease: this.#leaseView(result.id), replayed: result.replayed }
+      : { kind: "ticket", ticket: this.#ticketView(result.id), replayed: result.replayed };
   }
 
   // --- Leases -----------------------------------------------------------------------------------------------
@@ -384,9 +440,12 @@ export class LeaseEngine {
     return getLease(this.#repo.db, leaseId) === undefined ? undefined : this.#leaseView(leaseId);
   }
 
-  /** `GET /leases`: the leases of `owner` (all when undefined), oldest first. Not activity. */
-  listLeases(owner: Owner | undefined, filter: { active?: boolean } = {}): LeaseView[] {
-    return listLeases(this.#repo.db, owner, filter.active).map((row) => this.#leaseView(row.id));
+  /**
+   * `GET /leases`: the leases of `owner` (all when undefined), oldest first; with `limit`, only the newest that
+   * many. Not activity.
+   */
+  listLeases(owner: Owner | undefined, filter: { active?: boolean; limit?: number } = {}): LeaseView[] {
+    return listLeases(this.#repo.db, owner, filter.active, filter.limit).map((row) => this.#leaseView(row.id));
   }
 
   /**
@@ -1094,6 +1153,24 @@ export class LeaseEngine {
       this.#armMaintenance();
     });
   }
+}
+
+/** SHA-256 of the request with its defaults applied, as JSON with sorted keys, so field order never matters. */
+function requestHash(request: LeaseRequest): string {
+  const canonical = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(canonical)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .filter(([, field]) => field !== undefined)
+              .sort(([a], [b]) => compareCodeUnits(a, b))
+              .map(([name, field]) => [name, canonical(field)]),
+          )
+        : value;
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(request)))
+    .digest("hex");
 }
 
 function parseRequest(input: LeaseRequestInput): LeaseRequest {

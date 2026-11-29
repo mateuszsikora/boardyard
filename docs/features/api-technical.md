@@ -1,6 +1,6 @@
 # API contract: technical
 
-How `packages/shared` (`@boardyard/shared`) defines the wire contract of boardyard: the zod schemas of boards, slots, selectors, leases, tickets, events, errors, and log cursors, the error and exit-code tables, the operation registry, and the API version range (plan U2, plan KTD1, plan KTD17). The server validates requests and builds its OpenAPI document from these schemas, the `farm` CLI parses responses with them, and the MCP server derives its tool schemas from them.
+How `packages/shared` (`@boardyard/shared`) defines the wire contract of boardyard: the zod schemas of boards, slots, selectors, leases, tickets, events, errors, and log cursors, the error and exit-code tables, the operation registry, and the API version range (plan U2, plan KTD1, plan KTD17). The server validates requests and builds its OpenAPI document from these schemas, the `by` CLI parses responses with them, and the MCP server derives its tool schemas from them.
 
 The server's routes that serve it so far, the error handler and the OpenAPI document are in [Server routes](#server-routes) below (`packages/server/src/api/`, plan U4); what an API user sees is in [the API user document](api-user.md).
 
@@ -21,7 +21,7 @@ The server's routes that serve it so far, the error handler and the OpenAPI docu
 | `src/schemas/farm.ts` | The farm as a whole: `HealthResponseSchema`, `LeaseSummarySchema`, `FarmStatusSchema`, `LeaseSettingsSchema` and `LeaseSettingsUpdateSchema`. |
 | `src/schemas/version.ts` | `API_VERSION`, `API_BASE_PATH`, `MIN_CLIENT_VERSION`, `SemverSchema`, `ClientRangeSchema`, `VersionResponseSchema`, and the version functions. |
 | `src/errors.ts` | `ERRORS` (the error table), `ErrorCodeSchema`, `ErrorDetailSchema`, `ErrorBodySchema`, `isErrorCode`, `errorBody`, `exitCodeFor`, and the `BoardyardError` class. |
-| `src/exit-codes.ts` | `EXIT_CODES`, the `farm` exit codes. |
+| `src/exit-codes.ts` | `EXIT_CODES`, the `by` exit codes. |
 | `src/operations.ts` | `OPERATIONS`, the operation registry (each route with its scope and whether a client may resend it), with the `RouteId` and `ResendRule` types, `getOperation`, `isDoneAnswer`, `operationResolver`, and `findOperation`. |
 
 The schemas of request and response bodies and their main parts have a TypeScript type of the same name without `Schema` (`Board`, `Lease`, `Ticket`, …), inferred with `z.infer`. The one exception is `EventSchema`, whose type is `FarmEvent`, because `Event` would shadow the DOM's `Event` in the web UI. Those schemas also carry an `id` in zod's metadata (`.meta({ id: "Board" })`), which `z.toJSONSchema` and OpenAPI generators use as the component name. Requests and responses are parsed differently ([the decision](../decisions/api.md#requests-are-strict-responses-are-tolerant)):
@@ -286,7 +286,7 @@ The error body (`ErrorBodySchema`, its inner object `ErrorDetailSchema`) is `{"e
 | `invalid_request` | 400 | 2 | no | `The request is not valid.` | `Fix the fields named in details and send the request again.` |
 | `unauthorized` | 401 | 1 | no | `Authentication is required.` | `Pass a token with --token, BOARDYARD_TOKEN, or ~/.config/boardyard/config.toml.` |
 | `forbidden` | 403 | 1 | no | `This operation needs owner access.` | `Agent tokens cannot call owner operations; the farm owner can, from the web UI or with boardyard admin.` |
-| `not_found` | 404 | 1 | no | `No such resource.` | `Check the ID; farm boards lists boards, and GET /api/v1/leases?owner=me lists your leases.` |
+| `not_found` | 404 | 1 | no | `No such resource.` | `Check the ID; 'by boards' lists boards, and GET /api/v1/leases?owner=me lists your leases.` |
 | `lease_not_owned` | 403 | 1 | no | `The lease belongs to another token.` | `Use the token that created the lease, or request a lease of your own.` |
 | `ticket_not_owned` | 403 | 1 | no | `The ticket belongs to another token.` | `Use the token that created the ticket, or request a lease of your own.` |
 | `lease_ended` | 410 | 5 | no | `The lease has ended.` | `A lease never comes back; request a new one. reason says why it ended.` |
@@ -312,7 +312,7 @@ The error body (`ErrorBodySchema`, its inner object `ErrorDetailSchema`) is `{"e
 | `queue_timeout` | none (client only) | 4 | yes | `No board was granted before the wait ended.` | `Wait longer (--wait), or relax the selector.` |
 | `server_unreachable` | none (client only) | 1 | yes | `The server could not be reached.` | `Check the server address in ~/.config/boardyard/config.toml (default boardyard.local) and the network.` |
 
-The `farm` exit codes (`EXIT_CODES`, from [the specification](../spec.md#client-cli-and-mcp)):
+The `by` exit codes (`EXIT_CODES`, from [the specification](../spec.md#client-cli-and-mcp)):
 
 | Exit | Name | Meaning |
 |---|---|---|

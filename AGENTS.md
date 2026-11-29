@@ -33,7 +33,7 @@ Read `docs/decisions/README.md` and the Key Decisions and Key Technical Decision
 | `packages/server/src/auth/` | `docs/features/auth-technical.md` (and `auth-user.md`) | F7 |
 | `packages/server/src/api/`, `events/`, `packages/shared/src/` | `docs/features/api-technical.md` (and `api-user.md`) | F8 |
 | `packages/server/src/admin/` | `docs/features/admin-cli-user.md` (and `admin-cli-technical.md`) | F9 |
-| `packages/cli/src/` (except `mcp/`) | `docs/features/farm-cli-user.md` (and `farm-cli-technical.md`) | F10 |
+| `packages/cli/src/` (except `mcp/`) | `docs/features/cli-user.md` (and `cli-technical.md`) | F10 |
 | `packages/cli/src/mcp/` | `docs/features/mcp-user.md` (and `mcp-technical.md`) | F11 |
 | `packages/web/src/`, `index.html`, `vite.config.ts` | `docs/features/web-ui-user.md` (and `web-ui-technical.md`) | F12 |
 | `packages/server/src/devices/sim/` | `docs/features/sim-boards-technical.md` (and `sim-boards-user.md`) | F13 |

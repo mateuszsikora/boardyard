@@ -4,6 +4,7 @@
 
 import type {
   LineState,
+  PurgeDirection,
   SerialTransport,
   TransportHandlers,
   TransportOpener,
@@ -14,6 +15,7 @@ import type {
 export type FakeTransportCall =
   | { path: string; op: "open"; baud: number }
   | { path: string; op: "write"; data: Uint8Array }
+  | { path: string; op: "purge"; direction: PurgeDirection }
   | { path: string; op: "baud"; baud: number }
   | { path: string; op: "lines"; lines: LineState }
   | { path: string; op: "close" };
@@ -35,6 +37,10 @@ class FakeTransport implements SerialTransport {
     this.#owner.calls.push({ path: this.path, op: "write", data: data.slice() });
   }
 
+  async purge(direction: PurgeDirection) {
+    this.#check();
+    this.#owner.calls.push({ path: this.path, op: "purge", direction });
+  }
   async setBaud(baud: number): Promise<void> {
     this.#check();
     this.#owner.calls.push({ path: this.path, op: "baud", baud });

@@ -183,3 +183,5 @@ Not covered: the `starving` and `allocating` ticket states and the `busy` and `r
 - [The API technical document](api-technical.md): selectors and `matchesSelector`, the error table, events.
 - [Lease engine decisions](../decisions/leases.md).
 - [Invariants](../invariants.md) 1 to 6.
+
+The tunnel reports connections and traffic to `TunnelActivity`. Its decoder consults `LeaseEngine.acceptsTunnelInput` before applying data or settings while the lease is busy or power cycling.

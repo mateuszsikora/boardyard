@@ -453,6 +453,11 @@ export class LeaseEngine {
     });
   }
 
+  acceptsTunnelInput(id: string): boolean {
+    const runtime = this.#leases.get(id);
+    return runtime !== undefined && !FROZEN.has(runtime.state);
+  }
+
   /** A lease without checks, for owner views and the tunnel layer; undefined for an unknown ID. */
   getLease(leaseId: string): LeaseView | undefined {
     return getLease(this.#repo.db, leaseId) === undefined ? undefined : this.#leaseView(leaseId);

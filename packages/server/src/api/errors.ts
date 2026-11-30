@@ -29,6 +29,11 @@ const HTTP_CODES: Partial<Record<number, ErrorCode>> = {
 };
 
 export function sendError(c: Context, error: BoardyardError): Response {
+  // The Node adapter sends headers and status only when it refuses an upgrade.
+  if (c.req.header("upgrade")?.toLowerCase() === "websocket") {
+    c.header("X-Boardyard-Error", error.code);
+    if (error.code === "lease_ended" && error.reason) c.header("X-Boardyard-Reason", error.reason);
+  }
   return c.json(error.toBody(), (error.status ?? 500) as ContentfulStatusCode);
 }
 

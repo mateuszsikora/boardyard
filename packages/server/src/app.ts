@@ -17,9 +17,12 @@ import { type Principal, type PrincipalResolver, principalMiddleware } from "./a
 import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
 import type { BoardPresence } from "./boards/registry.ts";
 import type { Repository } from "./db/repository.ts";
+import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
+import type { SerialEndpoint } from "./tunnel/endpoint.ts";
+import { registerTunnel } from "./tunnel/ws-tunnel.ts";
 
 /** What the middleware puts on the context for the handlers. */
 export type AppEnv = {
@@ -41,6 +44,11 @@ export type Services = {
   engine: LeaseEngine;
   events: EventBus;
   logCursor: LogCursorSource;
+  tunnel?: {
+    leaseSignal(id: string, boardId: string): AbortSignal | undefined;
+    port(id: string, boardId: string): Promise<SerialEndpoint | undefined>;
+    reset(id: string, boardId: string, kind: ResetKind): Promise<unknown>;
+  };
   presence?: BoardPresence;
 };
 
@@ -91,6 +99,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerVersionRoutes(app, version);
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
+  registerTunnel(app, services);
   registerTicketRoutes(app, services);
   registerEventRoutes(app, services);
   registerAdminRoutes(app, services, version);

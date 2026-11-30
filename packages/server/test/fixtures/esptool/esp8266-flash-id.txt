@@ -1,0 +1,19 @@
+esptool v5.7.0
+Connecting....
+Connected to ESP8266 on /dev/ttyUSB0:
+Chip type:          ESP8266EX
+Features:           Wi-Fi, 160MHz
+Crystal frequency:  26MHz
+MAC:                5c:cf:7f:12:34:56
+
+Uploading stub flasher...
+Running stub flasher...
+Stub flasher running.
+
+Flash Memory Information:
+=========================
+Manufacturer: 20
+Device: 4016
+Detected flash size: 4MB
+
+Hard resetting via RTS pin...

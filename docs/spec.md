@@ -124,7 +124,7 @@ A board's identity is a pair: slot (where it is) and fingerprint (what it is). C
 
 | Driver | Match | Identification | Capabilities |
 |---|---|---|---|
-| esp | Espressif `303a:*`, CP210x `10c4:ea60`, CH340 `1a86:7523/55d4` | esptool `chip_id` / `read_mac` | serial, reset, bootloader, flash, power, (jtag) |
+| esp | Espressif `303a:*`, CP210x `10c4:ea60`, CH340 `1a86:7523`, CH9102 `1a86:55d4`, CH343 `1a86:55d3` | esptool `chip_id` / `read_mac` | serial, reset, bootloader, flash, power, (jtag) |
 | avr | Arduino `2341:*`, `2a03:*`, CH340 after a failed esp probe | avrdude signature read | serial, reset (DTR), flash, power |
 | rp2040 | `2e8a:*` | USB serial (unique), BOOTSEL mode | serial, bootloader, flash (picotool), power |
 | generic-serial | any other tty | none | serial, power |

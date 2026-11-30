@@ -1,4 +1,4 @@
-// A driver for tests (plan U6, KTD15): it matches what the esp driver will (docs/spec.md, "Drivers") and answers
+// A driver for tests (plan U6, KTD15): it matches what the esp driver does (docs/spec.md, "Drivers") and answers
 // probes from a script the test writes per USB path: a chip with its MAC, a failure, a probe that hangs until its
 // deadline, or one the test ends by hand. Like the esp driver, it fingerprints an Espressif USB-Serial/JTAG
 // interface by the MAC in its USB serial. Every call is recorded. Documented in docs/features/boards-technical.md.
@@ -15,12 +15,7 @@ import {
   type FlashImage,
   type ProbeResult,
 } from "./contract.ts";
-
-/** Espressif's own VID (native USB), the CP2102 and the CH340 / CH9102, as the esp driver matches them. */
-export const ESP_USB_IDS: readonly string[] = ["303a:*", "10c4:ea60", "1a86:7523", "1a86:55d4"];
-
-/** The Espressif USB-Serial/JTAG controller, whose USB serial is the chip's MAC. */
-const USB_SERIAL_JTAG = "303a:1001";
+import { ESP_USB_IDS, matchesUsbIds, usbSerialJtagFingerprint } from "./esp/driver.ts";
 
 /** A chip that answers probes. */
 export type FakeChip = {
@@ -52,10 +47,6 @@ export type FakeDriverOptions = {
   /** Whether the driver can read eFuses (has `readEfuse`); default true. */
   efuse?: boolean;
 };
-
-export function matchesUsbIds(ids: readonly string[], device: SerialDevice): boolean {
-  return ids.some((id) => id === `${device.vid}:${device.pid}` || id === `${device.vid}:*`);
-}
 
 export class FakeDriver implements Driver {
   readonly family: string;
@@ -119,9 +110,7 @@ export class FakeDriver implements Driver {
   }
 
   fingerprintOf(device: SerialDevice): Fingerprint | null {
-    if (`${device.vid}:${device.pid}` !== USB_SERIAL_JTAG) return null;
-    const mac = normalizeMac(device.serial);
-    return mac === null ? null : { kind: "mac", value: mac };
+    return usbSerialJtagFingerprint(device);
   }
 
   async probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult> {

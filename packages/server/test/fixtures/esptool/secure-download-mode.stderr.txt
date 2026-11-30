@@ -1,0 +1,1 @@
+ERROR: A fatal error occurred: The 'flash-id' command is not available in Secure Download Mode.

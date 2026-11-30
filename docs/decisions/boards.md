@@ -54,7 +54,9 @@ Plan U5 asks for tests built on a sysfs tree and a hotplug log captured from the
 
 ## Until the esp driver, every tty is a generic-serial board
 
-Status: decided
+Status: superseded
+
+Replaced by [ESP boards known from before the esp driver leave their generic-serial boards offline](#esp-boards-known-from-before-the-esp-driver-leave-their-generic-serial-boards-offline).
 
 Plan U6 builds the driver contract, the board registry and the generic-serial driver; the esp driver is plan U7. The registry runs in `boardyard serve` from plan U6 on, with generic-serial as its only driver, so every tty in a slot becomes an `unidentified` board `serial-<6 hex>` that only generic-serial selectors get. Plan U6's verification asks for `GET /boards` to list the plugged boards on the RPi, and the identity rules (slots, weak and strong fingerprints, removal, `offline`) already hold for these boards. The ESP paths (probe, MAC fingerprints, the eFuse baseline, native USB) run in the tests with the fake driver, which matches what the esp driver will. When plan U7 adds the esp driver, an ESP board that was a generic-serial board gets a new board (a MAC fingerprint, `<chip>-<6 hex>`), and the generic-serial board stays `offline`, because board rows are never deleted. Nothing is lost with it: tags and notes can be set only from the UI (plan U26, M2), and M1 is not deployed, so these rows carry no settings and no real lease history.
 
@@ -107,3 +109,67 @@ Status: decided
 `GET /boards` and lease answers take, per interface, `present` and `tty` from the board registry, which knows which devices are plugged in now, and the capabilities from the family's driver. A board counts as present while one of its interfaces is, and also during a re-enumeration window, so its `power` and status stay as they were through a native-USB reset. Route tests that build `Services` without a registry keep the earlier rule: a board that is not `offline` has every interface present, on no known tty, and capabilities from the family.
 
 **Rejected:** storing presence and the tty in `board_interface`, because a tty name means nothing after a restart, and presence is runtime state that the first scan rebuilds.
+
+## ESP boards known from before the esp driver leave their generic-serial boards offline
+
+Status: decided
+
+From plan U7 on, `boardyard serve` runs the esp driver, so an ESP board is probed and becomes a board with its MAC as fingerprint and an ID `<chip>-<6 hex>`. A board the server knew while generic-serial was its only driver (plan U6) was a generic-serial board `serial-<6 hex>`: on its next plug-in, or the first scan after the upgrade, its device goes through the probe queue, the old board is the probe's candidate (`probing`), and when the probe finds the MAC, a new board is added and the old one goes back to `offline`, where it stays, since board rows are never deleted. Nothing is lost with it: tags and notes can be set only from the UI (plan U26, M2), and M1 was never deployed, so these rows carry no settings and no real lease history. The test paths of plan U6 (probe, MAC fingerprints, the eFuse baseline, native USB) ran on the fake driver, which now takes its USB IDs and its USB-Serial/JTAG fingerprint from the esp driver, so the two cannot drift apart.
+
+**Rejected:** moving the old rows onto the ESP boards, because nothing links a `slot` or `usb-serial` fingerprint to a MAC except a probe, and the rows hold nothing worth moving. **Rejected:** offering the fake driver in production, because its answers are scripted.
+
+## The esp driver resets boards through esptool
+
+Status: decided
+
+`reset` and `enterBootloader` run `esptool --before <reset into the bootloader> --after <hard-reset or no-reset> --no-stub chip-id`: esptool resets the chip into its ROM bootloader, reads the chip ID without loading its flasher stub, then resets it into its firmware with an RTS pulse (`run`) or leaves it in the bootloader (`bootloader`). esptool has no command that only resets, so a reset takes about a second and the chip passes through the bootloader once, which the firmware never sees. Going through esptool keeps every operation on one path: the port may be an `rfc2217://` URL for a simulated board (plan KTD16), which only esptool's pyserial opens; esptool already knows the reset sequences of a UART bridge and of USB-Serial/JTAG and their timings; and the port has one owner at a time, as esptool's exclusive lock needs (plan KTD6). The choices per interface are in `resetStrategy` (`usb-reset` before on USB-Serial/JTAG, so esptool does not have to recognise the port's USB ID; a watchdog reset after on `usb-cdc`, where RTS reaches no reset line).
+
+**Rejected:** toggling DTR and RTS from the server with a serial port library, for now: it would add a native dependency before the serial layer of plan U8 exists, could not reach a simulated board's `rfc2217://` port, and would duplicate esptool's sequences. Plan U8's `SerialTransport` and plan U12's reset detection run sequences on an open port themselves; when a reset must happen while the server holds the port (a capture that starts before the reset, plan U13), that is the place to do it.
+
+## The esp driver takes ESP32 chips only
+
+Status: decided
+
+esptool 5 knows the ESP8266 as well as the ESP32 family, and the boards that carry one (NodeMCU, Wemos D1 mini) sit on the CH340 and CP2102 the esp driver matches. espefuse reads the eFuses of the ESP32 family only, so an ESP8266 would pass its probe, fail its eFuse baseline, and be `error` (`efuse_baseline_failed`) on every plug-in, out of the pool for good. The probe refuses any chip whose esptool name does not start with `esp32` (`esptool flash-id found an esp8266; the esp driver takes ESP32 chips only, whose eFuses espefuse reads`), so the board registry falls back to generic-serial and the board is an `unidentified` board that generic-serial selectors still get for its serial port.
+
+**Rejected:** taking ESP8266 boards without an eFuse baseline, because every protection after a lease (plan R15) rests on that baseline and the ESP8266 would be the one board without it; it needs its own decision, with the spec, if the farm ever wants ESP8266 boards. **Rejected:** only writing the limit down, because the board would still end in `error` with no way back.
+
+## The esp driver takes the CH343 too
+
+Status: decided
+
+The spec's Drivers table listed the bridges of the esp driver as CP210x `10c4:ea60` and CH340 `1a86:7523/55d4` (`55d4` is the CH9102). Some Espressif DevKits put a CH343 (`1a86:55d3`) on their UART port (TODO(owner): confirm which of the farm's boards do, with `lsusb`; tracked in #47), and a bridge the driver does not take is never probed: a DevKit plugged in through it alone would be an `unidentified` generic-serial board that cannot be flashed or reset, and one plugged in through both connectors would be an ESP board on its native USB without `recoverable`, next to a separate generic-serial board for its UART. `ESP_USB_IDS` and the spec's table therefore include the CH343. The cost is the one the spec already accepts for the CP2102 and CH340, which also sit in plain USB-serial adapters: such an adapter is probed with esptool (DTR and RTS toggled, up to the 30 s probe deadline) before it falls back to generic-serial.
+
+**Rejected:** keeping the spec's list, because the boards it would leave out are ESP DevKits. **Rejected:** taking every bridge `interfaceTypeOf` knows (FTDI, PL2303), because ESP boards rarely carry them and every plain adapter with one would pay for a probe.
+
+## The esp driver needs esptool 5
+
+Status: decided
+
+Plan KTD6 pins esptool 5, which names commands and options with hyphens (`flash-id`, `--before default-reset`); esptool 4 knows only the underscored names and its espefuse has no `--after`, so a dump of the eFuses would leave the chip in its bootloader. Rather than keep two command syntaxes, the driver runs `esptool version` before its first run and refuses an esptool below 5 with `esptool <version> is too old; the esp driver needs esptool 5 or later`. The check is remembered only when it passes, so installing esptool on a running server needs no restart. The output parser still reads esptool 4's banner (`Chip is`, `Detecting chip type...`), which costs two patterns and keeps a minor format change from breaking probes.
+
+**Rejected:** supporting esptool 4 by version-dependent names, because espefuse 4 cannot reset the chip after a read, and the container pins 5 anyway. **Rejected:** no version check, because esptool 4 would fail every run with a usage error that does not say what is wrong.
+
+## An ESP board's fingerprint is its 6-byte base MAC
+
+Status: decided
+
+esptool prints a chip's MAC as `MAC:`, except on chips with an IEEE 802.15.4 radio (ESP32-C6, ESP32-H2), where `MAC:` is the 8-byte EUI-64 and the 6-byte MAC follows as `BASE MAC:`. The probe takes `BASE MAC` when esptool prints it, and `MAC` otherwise, because the 6-byte MAC is what the chip's USB-Serial/JTAG reports as its USB serial: a DevKit seen on UART and native USB must give one fingerprint on both, or its native interface would not be linked to the board without a probe (plan KTD4).
+
+**Rejected:** the EUI-64, because no USB descriptor carries it.
+
+## An eFuse dump is each eFuse's raw value
+
+Status: decided
+
+The board's eFuse baseline, and every dump compared with it after a lease (plan U15), is an object of each eFuse's name and its `raw_value` from `espefuse summary --format json` (`"WR_DIS": "0x00000000"`), or the JSON of its `value` for an entry without a raw value. The raw value is the bits as stored, so any write changes it, including the write and read protection bits, which are eFuses themselves (`WR_DIS`, `RD_DIS`). The rest of espefuse's entry (description, category, position, readable and writeable flags derived from those bits) is the same for every chip of a kind and would only make the stored dump ten times larger.
+
+**Rejected:** storing espefuse's whole JSON, because a change in its descriptions between espefuse versions would look like a written eFuse. **Rejected:** `espefuse dump` (the raw blocks, or one `EFSR:` token for all of them), because a diff of blocks would not name the eFuse that changed, and the owner who rebaselines a `tainted` board needs that name.
+
+## The esptool outputs are written from esptool's source until recorded on the RPi
+
+Status: postponed
+
+Plan U7 asks for tests on recorded esptool outputs per chip. No board was attached while the driver was built, so `packages/server/test/fixtures/esptool/` holds `flash-id` outputs of an ESP32, -S3, -C3 and -C6 written after the format strings of esptool 5.7.0, with made-up MACs; the ESP32-C6 eFuse summary is real output of `espefuse --virt`, and the signed images of `packages/server/test/fixtures/images/` are real output of `espsecure sign-data`. Recording the four `flash-id` outputs on the RPi is left to the hardware checklist (plan U21), tracked in #47.
+
+**Rejected:** waiting for hardware before writing the driver, because the parser follows esptool's source, which the fixtures copy, and plan U13 builds on the driver.

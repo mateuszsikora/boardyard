@@ -370,6 +370,8 @@ export const logSegment = sqliteTable(
     startedMonoUs: integer("started_mono_us").notNull(),
     endedAt: time("ended_at"),
     sizeBytes: integer("size_bytes").notNull().default(0),
+    lostBytes: integer("lost_bytes").notNull().default(0),
+    gapUs: integer("gap_us"),
   },
   (t) => [uniqueIndex("log_segment_seq").on(t.leaseId, t.boardId, t.seq)],
 );

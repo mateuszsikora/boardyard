@@ -33,7 +33,7 @@ export type AppEnv = {
 
 /**
  * The state the handlers work on: the database, the lease engine, the live events for `WS /events`, where each
- * board's session log ends (`emptyLogCursors` until plan U8), and which board interfaces are present (the board
+ * board's session log ends, and which board interfaces are present (the board
  * registry, plan U6; without one, every board that is not `offline` counts as present).
  */
 export type Services = {

@@ -15,6 +15,13 @@
       "when": 1795823848357,
       "tag": "0001_ticket_end_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796050837259,
+      "tag": "0002_session_log_gaps",
+      "breakpoints": true
     }
   ]
 }

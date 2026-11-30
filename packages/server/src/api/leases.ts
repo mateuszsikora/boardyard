@@ -31,8 +31,7 @@ import { callerOf, defineRoute, json } from "./route.ts";
 export type LogCursorSource = (leaseId: string, boardId: string) => LogCursor;
 
 /**
- * The cursor of an empty session log, which every lease item reports until plan U8 records session logs and
- * replaces `emptyLogCursors` with the log's own cursor.
+ * The start of a session log. Tests without a recorder use this cursor for every lease item.
  */
 export const EMPTY_LOG_CURSOR: LogCursor = "c_0";
 

@@ -1,5 +1,7 @@
 # Leases, tickets and the queue: technical
 
+The engine calls `onLeaseStarted` listeners after a new grant commits and when startup restores an active lease. The serial recorder subscribes before startup and uses the board IDs to open a log for each item. Lease end schedules each recording to close.
+
 How the lease engine in `packages/server/src/leases/` decides who gets which board and when a lease ends: lease requests, allocation of one or several boards all at once, the FIFO queue of tickets, ticket heartbeats, idle and `maxDuration` expiry, activity accounting, ownership, the per-token limit, the end reasons, and the order of things after a lease ends (plan U9, plan R5, plan R6, plan KTD2, plan KTD3, plan KTD10, plan KTD11, plan KTD12). It is the domain core that later units call: the API routes (plan U11), the board registry (plan U6), the tunnel (plan U12), power (plan U16), cleanup (plan U15) and restart recovery (plan U10).
 
 `startServer` constructs and starts the engine with the default reset-only cleanup ([the server technical document](server-technical.md#startup-and-shutdown)). The agent's lease and ticket routes ([the API technical document](api-technical.md#lease-and-ticket-routes)) call it for every request, the board list and the owner routes read and end leases through it (`listLeases`, `endLease`), and `WS /events` hears its events through the scheduler. What an agent sees is in [the leases user document](leases-user.md).

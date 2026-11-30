@@ -10,4 +10,4 @@ Everything about boardyard that is not code lives here. Every fact lives in one 
 | [guides/](guides/) | How-tos: [development](guides/development.md), [testing](guides/testing.md), [documentation](guides/documentation.md). |
 | [invariants.md](invariants.md) | Numbered domain rules, each enforced by a named test. |
 | [decisions/](decisions/README.md) | Why things are the way they are: decisions, rejected alternatives, postponed scope. The index is generated. |
-| `<format>-v<N>.md` | Specifications of wire or file formats, one per format, versioned: [idle-heartbeat-v1.md](idle-heartbeat-v1.md), the idle firmware's heartbeat and commands. |
+| `<format>-v<N>.md` | Specifications of wire or file formats, one per format, versioned: [idle-heartbeat-v1.md](idle-heartbeat-v1.md), the idle firmware's heartbeat and commands; [session-log-v1.md](session-log-v1.md), the segment files of serial session logs and their cursors. |

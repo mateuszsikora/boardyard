@@ -13,7 +13,6 @@ import { WebSocket, WebSocketServer } from "ws";
 import { runAdmin } from "./admin/cli.ts";
 import { type AdminSocket, listenAdminSocket } from "./admin/socket.ts";
 import { EVENTS_CLOSE } from "./api/events.ts";
-import { emptyLogCursors } from "./api/leases.ts";
 import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
 import { createApp } from "./app.ts";
@@ -33,6 +32,9 @@ import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
+import { LeaseRecordings } from "./serial/lease-recordings.ts";
+import { openSerialportTransport } from "./serial/serialport-transport.ts";
+import type { TransportOpener } from "./serial/transport.ts";
 
 /** A reason the server does not start, printed as `boardyard: <message>` before exiting 1. */
 export class StartupError extends Error {
@@ -40,6 +42,7 @@ export class StartupError extends Error {
 }
 
 export type StartOptions = {
+  openTransport?: TransportOpener;
   logger?: Logger;
   clock?: Clock;
   /** Replaces open mode's resolver on the HTTP server; tests inject several principals with it. */
@@ -63,6 +66,7 @@ export type RunningServer = {
   readonly devices: DeviceSource | null;
   /** Turns device events into boards (plan U6). */
   readonly boards: BoardRegistry;
+  readonly recordings: LeaseRecordings;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
   /**
@@ -71,6 +75,12 @@ export type RunningServer = {
    */
   close(): Promise<void>;
 };
+
+/**
+ * The libuv thread pool size `boardyard serve` sets when `UV_THREADPOOL_SIZE` is unset: serial reads and control
+ * calls of up to seven boards, session log writes and SQLite backups share the pool, whose default is 4 threads.
+ */
+export const THREADPOOL_SIZE = 16;
 
 /** How long a shutdown waits for WebSocket clients to answer the close frame before it cuts them off. */
 export const WEBSOCKET_CLOSE_GRACE_MS = 1000;
@@ -133,6 +143,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let engine: LeaseEngine | undefined;
   let devices: DeviceSource | undefined;
   let boards: BoardRegistry | undefined;
+  let recordings: LeaseRecordings | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -160,6 +171,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     boards?.stop();
     await boards?.settled();
     engine?.stop();
+    await recordings?.close();
     database?.close();
   };
 
@@ -171,15 +183,27 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       onError: (error) => logger.error("lease engine:", error),
     });
-    engine.start();
     const registry = new BoardRegistry({
       repo,
       engine,
+      onInterface: (boardId, device, present, previous) =>
+        recordings?.interfaceChanged(boardId, device, present, previous),
       drivers: new DriverRegistry(options.drivers ?? []),
       clock: options.clock ?? systemClock,
       logger,
     });
     boards = registry;
+    const serial = new LeaseRecordings({
+      dataDir: config.dataDir,
+      db: repo.db,
+      engine,
+      logger,
+      clock: options.clock ?? systemClock,
+      open: options.openTransport ?? openSerialportTransport,
+      preferredInterface: (boardId) => registry.preferredInterface(boardId),
+    });
+    recordings = serial;
+    engine.start();
     if (options.devices !== undefined) {
       devices = options.devices;
       await devices.start((event) => {
@@ -189,7 +213,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     }
     registry.reconcile();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
-    const services = { repo, engine, events, logCursor: emptyLogCursors, presence: registry };
+    const services = { repo, engine, events, logCursor: serial.cursor.bind(serial), presence: registry };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
     // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.
@@ -210,6 +234,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       repo,
       devices: devices ?? null,
       boards: registry,
+      recordings: serial,
       events,
       close,
     };
@@ -252,6 +277,8 @@ export async function main(args: readonly string[]): Promise<number> {
     process.stderr.write(HELP);
     return EXIT_CODES.usage;
   }
+  // Read by libuv when the pool is first used, which nothing has done yet: module loading does not use it.
+  process.env.UV_THREADPOOL_SIZE ||= String(THREADPOOL_SIZE);
   let server: RunningServer;
   try {
     const config = loadConfig(process.env);

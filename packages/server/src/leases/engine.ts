@@ -89,6 +89,12 @@ export type LeaseRequestOptions = {
   idempotencyKey?: string;
 };
 
+/**
+ * What lease-start listeners get: the serial sessions open each board's port and session log with it (plan U8).
+ * `restored` is true for a lease that was active when the engine started (a server restart).
+ */
+export type LeaseStarted = { leaseId: string; boardIds: string[]; restored: boolean };
+
 /** What lease-end listeners get: the tunnel layer closes the lease's tunnels with it (plan U12). */
 export type LeaseEnded = { leaseId: string; end: LeaseEnd; boardIds: string[] };
 
@@ -162,6 +168,7 @@ export class LeaseEngine {
   readonly #newId: (kind: "lease" | "ticket") => string;
   readonly #leases = new Map<string, LeaseRuntime>();
   readonly #tickets = new Map<string, TicketRuntime>();
+  readonly #leaseStartedListeners = new Set<(started: LeaseStarted) => void>();
   readonly #leaseEndedListeners = new Set<(ended: LeaseEnded) => void>();
   readonly #cleanups = new Map<string, Promise<void>>();
   /** Per board, a counter that every cleanup start and every exit from `cleaning` moves on. */
@@ -200,6 +207,15 @@ export class LeaseEngine {
     this.#cleanup = handler;
   }
 
+  /**
+   * Listens for lease starts: a new lease after its commit, before `ticket.granted` reaches event subscribers, and
+   * every active lease when `start` rebuilds them. Register before `start` to get the restored ones.
+   */
+  onLeaseStarted(listener: (started: LeaseStarted) => void): () => void {
+    this.#leaseStartedListeners.add(listener);
+    return () => this.#leaseStartedListeners.delete(listener);
+  }
+
   /** Listens for lease ends; listeners run after the commit, before `lease.ended` reaches event subscribers. */
   onLeaseEnded(listener: (ended: LeaseEnded) => void): () => void {
     this.#leaseEndedListeners.add(listener);
@@ -235,6 +251,8 @@ export class LeaseEngine {
           writtenAt: ctx.mono,
         };
         ctx.commit(() => this.#addLeaseRuntime(row.id, runtime));
+        const boardIds = leaseItems(ctx.tx, row.id).map((item) => item.boardId);
+        ctx.effect(() => this.#leaseStarted({ leaseId: row.id, boardIds, restored: true }));
       }
       for (const row of queuedTickets(ctx.tx)) {
         const heartbeat = row.lastHeartbeatAt;
@@ -663,7 +681,19 @@ export class LeaseEngine {
       writtenAt: ctx.mono,
     };
     ctx.commit(() => this.#addLeaseRuntime(id, runtime));
+    const boardIds = spec.items.map((item) => item.boardId);
+    ctx.effect(() => this.#leaseStarted({ leaseId: id, boardIds, restored: false }));
     return id;
+  }
+
+  #leaseStarted(started: LeaseStarted): void {
+    for (const listener of this.#leaseStartedListeners) {
+      try {
+        listener(started);
+      } catch (error) {
+        this.#onError(error);
+      }
+    }
   }
 
   #addLeaseRuntime(leaseId: string, runtime: LeaseRuntime): void {

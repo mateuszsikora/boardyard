@@ -29,13 +29,13 @@ curl http://boardyard.local/api/v1/boards
 
 ## Events
 
-The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, and `board.status` so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
+The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, and `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID) so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
 
 ```json
 {"id":"42","type":"ticket.granted","at":"2026-11-27T10:00:05.000Z","level":"info","data":{"ticketId":"ticket_0XjZ…","leaseId":"lease_Hq2n…"}}
 ```
 
-A token sees the events of its own leases and tickets, and the events that name no lease or ticket (a board's status); the owner sees every event. In M1 every HTTP client is the owner-scoped development token, so it sees every event.
+A token sees the events of its own leases and tickets, and the events that name no lease or ticket (a board added, removed, or its status; `board.interface_changed` of a leased board names the lease, so only its owner sees it); the owner sees every event. In M1 every HTTP client is the owner-scoped development token, so it sees every event.
 
 - `GET /api/v1/events` returns `{"events":[…],"cursor":"…"}`: up to `limit` events (1 to 1000, 100 by default), oldest first, after `since` if you pass it, and if you do not, from the oldest event the server still keeps in full, at most 30 days back. Pass `cursor` as `since` next time to continue; when nothing new happened, `cursor` stays the same. `cursor` is null only while the farm has no events at all. Events are kept 30 days: a `since` older than that, or one this server never gave, answers `410` `cursor_expired` (`Event <since> is no longer kept (events are kept 30 days), or it is not from this server.`); read again without `since` and continue from the answer's `cursor`.
 - `WS /api/v1/events` (a WebSocket on the same path) sends each new event as one text frame, from the moment it connects; it sends nothing for the past and ignores what you send. To miss nothing across a reconnect, connect first, then read `GET /api/v1/events?since=<last id you have>`, and skip events whose `id` you already have. The server closes the socket with code `1001` (`The server is shutting down.`) when it stops, and with `1013` (`Too many unread events; reconnect and read the gap with GET /api/v1/events?since=.`) when more than 1 MiB of events waits unread.

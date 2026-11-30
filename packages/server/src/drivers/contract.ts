@@ -1,0 +1,145 @@
+// The driver contract (plan U6, R4, R33, KTD6): what every board family implements, the deadline and abort
+// signal every call takes, and `withDeadline`, which ends a call at its deadline whether the driver listens to the
+// signal or not. A new family is a new module behind this contract. Documented in docs/features/boards-technical.md.
+
+import type { Fingerprint } from "@boardyard/shared";
+import type { Clock, TimeoutHandle } from "../clock.ts";
+import type { SerialDevice } from "../devices/topology.ts";
+
+/**
+ * What every driver call gets: `deadline`, a time on the server's monotonic clock (`Clock.monotonic()`) by which
+ * it must be done, and `signal`, which aborts at the deadline or when the caller gives up. A driver that runs a
+ * subprocess kills it when `signal` aborts (plan KTD6).
+ */
+export type DriverCall = { readonly deadline: number; readonly signal: AbortSignal };
+
+/** The serial interface a call goes through. */
+export type DriverTarget = {
+  /** What the driver opens: the tty, `/dev/ttyUSB0` (an `rfc2217://` URL for simulated boards, plan KTD16). */
+  port: string;
+  device: SerialDevice;
+};
+
+/** What a probe found out about the board behind an interface (docs/spec.md, "Flow after plug-in", step 3). */
+export type ProbeResult = {
+  family: string;
+  /** As esptool names it, e.g. `esp32c6`; null when the family has no chips. */
+  chip: string | null;
+  fingerprint: Fingerprint;
+  /** Flash size in bytes, when the probe reports it. */
+  flashSize: number | null;
+};
+
+/** What the boards of a driver can do, before slot power and settings are taken into account. */
+export type DriverCapabilities = {
+  reset: boolean;
+  bootloader: boolean;
+  flash: boolean;
+  /** `emulated`: an RTS reset stands in for a power cycle on slots that cannot cut VBUS (plan KTD14). */
+  power_cycle: "emulated" | "none";
+};
+
+/** An image to write: each part at its flash offset. Plan U7 builds it from a `.bin` or `flasher_args.json`. */
+export type FlashImage = { parts: { offset: number; data: Uint8Array }[] };
+
+export interface Driver {
+  /** The family of the boards it identifies, e.g. `esp`; used in selectors and in the board ID's prefix. */
+  readonly family: string;
+  readonly capabilities: DriverCapabilities;
+  /** Whether the device is one this driver may handle, from its USB descriptors alone (VID/PID). */
+  match(device: SerialDevice): boolean;
+  /**
+   * The fingerprint the device's USB descriptors prove without opening the port (an Espressif USB-Serial/JTAG
+   * interface reports the chip's MAC as its USB serial, plan KTD4), or null when only a probe can tell.
+   */
+  fingerprintOf?(device: SerialDevice): Fingerprint | null;
+  /** Identifies the board behind the interface. May reset it, so it never runs on a leased board. */
+  probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult>;
+  reset(target: DriverTarget, call: DriverCall): Promise<void>;
+  enterBootloader(target: DriverTarget, call: DriverCall): Promise<void>;
+  flash(target: DriverTarget, image: FlashImage, call: DriverCall): Promise<void>;
+  /** Erases the flash; the region is plan U15's (only the flash in use). */
+  erase?(target: DriverTarget, call: DriverCall): Promise<void>;
+  /** The eFuse dump that is the board's baseline on first sight (docs/spec.md, "Protection against permanent damage"). */
+  readEfuse?(target: DriverTarget, call: DriverCall): Promise<unknown>;
+}
+
+/** Why a driver call failed: past its deadline, given up by the caller, or failed on its own. */
+export type DriverErrorKind = "timeout" | "aborted" | "failed";
+
+export class DriverError extends Error {
+  override readonly name = "DriverError";
+  readonly kind: DriverErrorKind;
+  /** The call, e.g. `probe`. */
+  readonly operation: string;
+
+  constructor(kind: DriverErrorKind, operation: string, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.kind = kind;
+    this.operation = operation;
+  }
+}
+
+/**
+ * Runs one driver call with a deadline `timeoutMs` from now on `clock`'s monotonic clock. At the deadline the
+ * signal aborts and the returned promise rejects with a `timeout` DriverError, even when the driver ignores the
+ * signal, so a hung driver never blocks a board (plan R33); when `abort` (the caller's own signal) fires first, it
+ * rejects with an `aborted` one. A driver error other than a DriverError becomes a `failed` one.
+ */
+export function withDeadline<T>(
+  clock: Clock,
+  operation: string,
+  timeoutMs: number,
+  run: (call: DriverCall) => Promise<T>,
+  abort?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const deadline = clock.monotonic() + timeoutMs;
+  return new Promise<T>((resolve, reject) => {
+    let handle: TimeoutHandle | undefined;
+    const stop = (error: DriverError) => {
+      if (controller.signal.aborted) return;
+      settle();
+      controller.abort(error);
+      reject(error);
+    };
+    const onAbort = () => stop(new DriverError("aborted", operation, `${operation} was cancelled`));
+    function settle() {
+      if (handle !== undefined) clock.clearTimeout(handle);
+      abort?.removeEventListener("abort", onAbort);
+    }
+    if (abort?.aborted === true) {
+      onAbort();
+      return;
+    }
+    abort?.addEventListener("abort", onAbort, { once: true });
+    handle = clock.setTimeout(
+      () => stop(new DriverError("timeout", operation, `${operation} did not finish within ${timeoutMs / 1000} s`)),
+      timeoutMs,
+    );
+    let started: Promise<T>;
+    try {
+      started = run({ deadline, signal: controller.signal });
+    } catch (error) {
+      started = Promise.reject(error);
+    }
+    started.then(
+      (value) => {
+        settle();
+        if (!controller.signal.aborted) resolve(value);
+      },
+      (error: unknown) => {
+        settle();
+        if (controller.signal.aborted) return;
+        controller.abort(error);
+        reject(
+          error instanceof DriverError
+            ? error
+            : new DriverError("failed", operation, error instanceof Error ? error.message : String(error), {
+                cause: error,
+              }),
+        );
+      },
+    );
+  });
+}

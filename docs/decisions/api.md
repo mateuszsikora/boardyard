@@ -142,7 +142,9 @@ The specification wants the OpenAPI document generated from the backend and also
 
 ## The board list is built from the database until drivers report boards
 
-Status: decided
+Status: superseded
+
+Replaced by [the API shows presence and ttys from the board registry](boards.md#the-api-shows-presence-and-ttys-from-the-board-registry).
 
 `GET /api/v1/boards` exists from plan U4, because the principal seam and the admin socket need a route to prove that a request without credentials reaches the API and that an admin command shows without a restart. Until the device layer and the drivers exist (plan U5, plan U6), `boardViews` derives what they will report: capabilities from the family (an ESP board resets, enters the bootloader, flashes and power cycles by RTS reset), `present` from the status, and no tty. The response already has the shape of `BoardSchema`, so plan U6 replaces the derivations without changing the contract.
 

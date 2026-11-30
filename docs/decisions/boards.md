@@ -1,6 +1,6 @@
 # Board and device decisions
 
-Decisions taken while building the device layer in `packages/server/src/devices/` (plan U5): which ports are slots, which kernel links pair the halves of a USB3 hub, how hotplug events are read, and what the hub record means. How it works is in [the boards technical document](../features/boards-technical.md).
+Decisions taken while building the device layer in `packages/server/src/devices/` (plan U5) and the drivers and board registry in `packages/server/src/drivers/` and `packages/server/src/boards/` (plan U6): which ports are slots, which kernel links pair the halves of a USB3 hub, how hotplug events are read, what the hub record means, and how devices become boards. How it works is in [the boards technical document](../features/boards-technical.md).
 
 ## The host's own sockets are not slots
 
@@ -51,3 +51,59 @@ Status: postponed
 Plan U5 asks for tests built on a sysfs tree and a hotplug log captured from the RPi with the UH720. The RPi was not reachable while the unit was built, so `packages/server/test/fixtures/sysfs-uh720/` is written by hand after the kernel's layout and the spec's port map. A capture from a Linux laptop with the UH720 and one ESP32 board came later (`packages/server/test/fixtures/sysfs-uh720-captured/`): its hub tree, `peer` links and slots are those of the hand-written tree, which stays for the cases one board cannot show. What only the RPi can show (the VL805 as a hub of the host, the Pi's `peer` links) still has no capture; it is left to the hardware checklist (plan U21), and a capture with another layout changes the expected slot names in the tests.
 
 **Rejected:** waiting for the capture before writing the device layer, because the layer's rules come from the kernel's sysfs layout, which the hand-written tree follows, and the board registry (plan U6) needs the source.
+
+## Until the esp driver, every tty is a generic-serial board
+
+Status: decided
+
+Plan U6 builds the driver contract, the board registry and the generic-serial driver; the esp driver is plan U7. The registry runs in `boardyard serve` from plan U6 on, with generic-serial as its only driver, so every tty in a slot becomes an `unidentified` board `serial-<6 hex>` that only generic-serial selectors get. Plan U6's verification asks for `GET /boards` to list the plugged boards on the RPi, and the identity rules (slots, weak and strong fingerprints, removal, `offline`) already hold for these boards. The ESP paths (probe, MAC fingerprints, the eFuse baseline, native USB) run in the tests with the fake driver, which matches what the esp driver will. When plan U7 adds the esp driver, an ESP board that was a generic-serial board gets a new board (a MAC fingerprint, `<chip>-<6 hex>`), and the generic-serial board stays `offline`, because board rows are never deleted. Nothing is lost with it: tags and notes can be set only from the UI (plan U26, M2), and M1 is not deployed, so these rows carry no settings and no real lease history.
+
+**Rejected:** starting the registry in `boardyard serve` only with plan U7, because the board list would stay built from rows nothing writes, and the registry would first meet real hotplug timing together with esptool. **Rejected:** offering the fake driver in production, because its answers are scripted.
+
+## A USB serial identifies a board only when it is unique
+
+Status: decided
+
+A generic-serial board is fingerprinted by its USB descriptors alone, since its driver identifies nothing. Its USB serial is its fingerprint (`usb-serial`, `<vid>:<pid>:<serial>`, roaming across slots) only when the serial can tell it from others: at least 4 characters, not one character repeated (`0000`, `FFFFFFFF`), and not a known shared value (`0001`, which most CP2102 report, and runs of digits such as `1234567890`). Otherwise the fingerprint is the slot with the VID/PID (`slot`, `<slot>:<vid>:<pid>`), so two CH340 boards without a serial in two slots are two boards and one moved to another slot is a new board (plan KTD4). The VID/PID is part of it so a different adapter plugged into the slot is a different board. A second serial interface of one USB device (a CP2105's two UARTs) appends its interface number, so each is a board.
+
+**Rejected:** the USB serial whenever there is one, because `0001` on every CP2102 would make all of them one board. **Rejected:** detecting non-unique serials by seeing two devices with one serial at the same time, because a junk serial is usually seen on one board at a time, and the next board with it would take over the first one's ID, tags and history.
+
+## A tainted board stays tainted while it is unplugged
+
+Status: decided
+
+A board whose last interface goes away becomes `offline`, and comes back `free` (or `unidentified`, or `leased` for a hold). A `tainted` board stays `tainted` instead: its eFuses changed after a lease, only the owner can put it back (plan U15, rebaseline), and the status is the only place the taint is kept. Unplugging it and plugging it back must not return it to the pool. An `error` board is not kept: the plan's board lifecycle retries it on a replug, and the next cleanup or healthcheck finds a fault that is still there.
+
+**Rejected:** `offline` for every board with the taint kept in `status_detail`, because every reader of statuses (the allocator, the API, the UI) would need to look at the detail too.
+
+## A leased board is the same board unless its descriptors prove another
+
+Status: decided
+
+The registry never probes a leased board, because a probe resets it (docs/spec.md, "Drivers"). So a device in the slot of a leased board, during its 10 s re-enumeration window, is that board, whatever its VID/PID or interface type (docs/spec.md, "Firmware that takes over native USB"); a board whose lease outlived its absence (a manual hold, a lease restart recovery keeps) returns to its lease when a device with its old VID/PID and USB serial appears in its slot (plan U10). The one exception is a device whose USB descriptors prove a strong fingerprint other than the board's (an Espressif USB-Serial/JTAG interface with another MAC): it is another board, and the lease ends `board_replaced`. A device that is identified as another board after a probe, in the slot of a leased board that is away, ends that lease `board_replaced` too. A manual hold never ends this way: it outlives the board's absence (plan R9), and its board may come back in another slot.
+
+**Rejected:** probing a device that returns during a lease to check its fingerprint, because the probe resets the board under the agent's firmware. **Rejected:** ending a hold when another board takes its slot, because the owner who holds a board may have moved it to the desk and used the slot for another one.
+
+## board.added and board.removed follow presence
+
+Status: decided
+
+Board rows are never deleted: a board unplugged stays as `offline` with its tags and history keyed by its fingerprint. `board.added` is emitted when a board is first written and every time an absent board gets an interface again, with the full board; `board.removed` when its last interface is gone and no re-enumeration window is open. An interface that comes and goes while the board stays present gives `board.interface_changed` instead, and a window that closes with the interface back as it was gives no event at all. So a client that keeps a list of present boards needs only the two events, and a native-USB reset during a lease shows as nothing.
+
+**Rejected:** `board.added` only for boards never seen before, because a client would then have to read `board.status` `offline` to tell that a board left and any status after it to tell that it came back.
+
+## A failed eFuse baseline takes the board out of the pool
+
+Status: decided
+
+A board first seen by a driver that reads eFuses gets its eFuse dump as its baseline before it becomes `free` (plan board lifecycle: probe ok, eFuse baseline on first sight). When that read fails or passes its deadline, the board becomes `error` with detail `efuse_baseline_failed`, because without a baseline the comparison after a lease (plan R15) cannot tell whether an agent wrote an eFuse. When the board comes back after an unplug, the read is tried again.
+
+**Rejected:** `free` without a baseline and a baseline from the first cleanup, because a lease granted in between could write eFuses that the farm would then take as the board's normal state.
+
+## The API shows presence and ttys from the board registry
+
+Status: decided
+
+`GET /boards` and lease answers take, per interface, `present` and `tty` from the board registry, which knows which devices are plugged in now, and the capabilities from the family's driver. A board counts as present while one of its interfaces is, and also during a re-enumeration window, so its `power` and status stay as they were through a native-USB reset. Route tests that build `Services` without a registry keep the earlier rule: a board that is not `offline` has every interface present, on no known tty, and capabilities from the family.
+
+**Rejected:** storing presence and the tty in `board_interface`, because a tty name means nothing after a restart, and presence is runtime state that the first scan rebuilds.

@@ -1,0 +1,211 @@
+import { randomUUID } from "node:crypto";
+import type { LogCursor } from "@boardyard/shared";
+import { and, eq } from "drizzle-orm";
+import type { Clock, TimeoutHandle } from "../clock.ts";
+import type { Queryable } from "../db/repository.ts";
+import { leaseItem } from "../db/schema.ts";
+import type { LeaseEngine } from "../leases/engine.ts";
+import type { Logger } from "../log.ts";
+import { DiskGuard } from "./disk-guard.ts";
+import { encodeCursor, segmentEndOffset } from "./log-format.ts";
+import { type ReadLogOptions, readLog } from "./log-reader.ts";
+import { openSessionLog, type SessionLogWriter } from "./log-writer.ts";
+import { LogicalPort, type PortDevice } from "./logical-port.ts";
+import { SqliteSegmentIndex } from "./segment-index.ts";
+import type { TransportOpener } from "./transport.ts";
+
+const INIT_RETRY_MS = 1000;
+
+type Recording = {
+  leaseId: string;
+  boardId: string;
+  retry?: TimeoutHandle;
+  writer?: SessionLogWriter;
+  port?: LogicalPort;
+  unguard?: () => void;
+};
+
+type Options = {
+  dataDir: string;
+  db: Queryable;
+  clock: Clock;
+  engine: LeaseEngine;
+  logger: Logger;
+  open: TransportOpener;
+  preferredInterface: (boardId: string) => PortDevice | undefined;
+};
+
+/** Serializes port ownership changes per board, including release followed immediately by another grant. */
+export class LeaseRecordings {
+  readonly #active = new Map<string, Recording>();
+  readonly #writers = new Map<string, SessionLogWriter>();
+  readonly #index: SqliteSegmentIndex;
+  readonly #pending = new Map<string, Promise<void>>();
+  readonly #runId = randomUUID();
+  readonly #guard: DiskGuard;
+  readonly #unsubscribe: (() => void)[];
+  readonly #options: Options;
+
+  constructor(options: Options) {
+    this.#options = options;
+    this.#index = new SqliteSegmentIndex(options.db);
+    this.#guard = new DiskGuard({ path: options.dataDir, clock: options.clock, logger: options.logger });
+    this.#guard.start();
+    this.#unsubscribe = [
+      options.engine.onLeaseStarted(({ leaseId, boardIds }) => {
+        for (const boardId of boardIds) this.#start({ leaseId, boardId });
+      }),
+      options.engine.onLeaseEnded(({ boardIds }) => {
+        for (const boardId of boardIds) this.#end(boardId);
+      }),
+    ];
+  }
+
+  #queue(boardId: string, work: () => Promise<void>) {
+    const next = (this.#pending.get(boardId) ?? Promise.resolve()).then(work).catch((error: unknown) => {
+      this.#options.logger.error(`serial recording for ${boardId}:`, error);
+    });
+    this.#pending.set(boardId, next);
+    void next.then(() => {
+      if (this.#pending.get(boardId) === next) this.#pending.delete(boardId);
+    });
+  }
+
+  #start(session: Recording) {
+    this.#active.set(session.boardId, session);
+    this.#queue(session.boardId, () => this.#attach(session));
+  }
+
+  #cancelRetry(session: Recording) {
+    if (session.retry === undefined) return;
+    this.#options.clock.clearTimeout(session.retry);
+    delete session.retry;
+  }
+
+  async #attach(session: Recording, device?: PortDevice, previous?: PortDevice) {
+    const { boardId, leaseId } = session;
+    if (this.#active.get(boardId) !== session) return;
+    if (session.port) {
+      if (device) await session.port.deviceAdded(device, previous);
+      return;
+    }
+
+    const { dataDir, clock, logger } = this.#options;
+    this.#cancelRetry(session);
+    try {
+      if (!session.writer) {
+        session.writer = await openSessionLog({
+          dataDir,
+          index: this.#index,
+          clock,
+          boardId,
+          leaseId,
+          runId: this.#runId,
+          onError: (error) => logger.error(`serial log for ${boardId}:`, error),
+        });
+        this.#writers.set(boardId, session.writer);
+        session.unguard = this.#guard.add(session.writer);
+        // Lease end queues the close behind this attempt.
+        if (this.#active.get(boardId) !== session) return;
+      }
+      device ??= this.#options.preferredInterface(boardId);
+      if (!device) return;
+      session.port = await this.#openPort(session.writer, device);
+    } catch (error) {
+      if (this.#active.get(boardId) === session) {
+        session.retry = clock.setTimeout(() => {
+          delete session.retry;
+          this.#queue(boardId, () => this.#attach(session));
+        }, INIT_RETRY_MS);
+      }
+      throw error;
+    }
+  }
+
+  #openPort(writer: SessionLogWriter, device: PortDevice) {
+    const db = this.#options.db;
+    const item = and(eq(leaseItem.leaseId, writer.leaseId), eq(leaseItem.boardId, writer.boardId));
+    const saved = db
+      .select({ baud: leaseItem.baud, dtr: leaseItem.dtr, rts: leaseItem.rts })
+      .from(leaseItem)
+      .where(item)
+      .get();
+    return LogicalPort.open(
+      {
+        boardId: writer.boardId,
+        open: this.#options.open,
+        ...(saved?.baud != null && { baud: saved.baud }),
+        ...(saved?.dtr != null && saved.rts != null && { lines: { dtr: saved.dtr, rts: saved.rts } }),
+        onSettings: (settings) => db.update(leaseItem).set(settings).where(item).run(),
+        logger: this.#options.logger,
+        recorder: writer,
+      },
+      device,
+    );
+  }
+
+  interfaceChanged(boardId: string, device: PortDevice, present: boolean, previous?: PortDevice) {
+    const session = this.#active.get(boardId);
+    if (!session) return;
+    this.#queue(boardId, async () => {
+      if (this.#active.get(boardId) !== session) return;
+      if (present) await this.#attach(session, device, previous);
+      else session.port?.deviceRemoved(device);
+    });
+  }
+
+  #end(boardId: string) {
+    const session = this.#active.get(boardId);
+    if (!session) return;
+    this.#active.delete(boardId);
+    this.#cancelRetry(session);
+    session.port?.record(null);
+    this.#queue(boardId, async () => {
+      session.unguard?.();
+      try {
+        await Promise.all([session.port?.close(), session.writer?.close()]);
+      } finally {
+        this.#writers.delete(boardId);
+      }
+    });
+  }
+
+  /** Flush the live writer before resolving a cursor, which can include bytes queued in memory. */
+  async read(options: Omit<ReadLogOptions, "dataDir" | "index" | "ended">) {
+    const { leaseId, boardId } = options;
+    await this.#pending.get(boardId);
+    const writer = this.#writers.get(boardId);
+    if (writer?.leaseId === leaseId) await writer.flush();
+    return readLog({
+      ...options,
+      dataDir: this.#options.dataDir,
+      index: this.#index,
+      ended: this.#active.get(boardId)?.leaseId !== leaseId,
+    });
+  }
+
+  port(leaseId: string, boardId: string) {
+    const session = this.#active.get(boardId);
+    return session?.leaseId === leaseId ? session.port : undefined;
+  }
+
+  cursor(leaseId: string, boardId: string): LogCursor {
+    const writer = this.#writers.get(boardId);
+    if (writer?.leaseId === leaseId) return writer.cursor();
+    const segment = this.#index.list(leaseId, boardId).at(-1);
+    return segment
+      ? encodeCursor({
+          seq: segment.seq,
+          offset: segmentEndOffset(segment.sizeBytes, segment.loss?.bytes),
+          skip: 0,
+        })
+      : "c_0";
+  }
+
+  async close() {
+    for (const unsubscribe of this.#unsubscribe) unsubscribe();
+    this.#guard.stop();
+    for (const boardId of this.#active.keys()) this.#end(boardId);
+    await Promise.all(this.#pending.values());
+  }
+}

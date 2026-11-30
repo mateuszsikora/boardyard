@@ -57,6 +57,7 @@ export interface BoardPresence {
 }
 
 export type BoardRegistryOptions = {
+  onInterface?: (boardId: string, device: SerialDevice, present: boolean, previous?: SerialDevice) => void;
   repo: Repository;
   engine: LeaseEngine;
   drivers: DriverRegistry;
@@ -143,7 +144,10 @@ export class BoardRegistry implements BoardPresence {
   /** Aborts the registry's own driver operations (the eFuse baseline) on `stop`. */
   readonly #stopping = new AbortController();
 
+  readonly #onInterface: BoardRegistryOptions["onInterface"];
+
   constructor(options: BoardRegistryOptions) {
+    this.#onInterface = options.onInterface;
     this.#repo = options.repo;
     this.#engine = options.engine;
     this.#drivers = options.drivers;
@@ -636,6 +640,7 @@ export class BoardRegistry implements BoardPresence {
     const boardId = tracked.boardId;
     const present = this.#interfaces.get(boardId);
     if (present?.get(device.interfaceType)?.key === device.key) present.delete(device.interfaceType);
+    this.#onInterface?.(boardId, device, false);
     const active = activeLeaseOf(this.#repo.db, boardId);
     const waits = removalWaits({
       interfaceType: device.interfaceType,
@@ -810,6 +815,7 @@ export class BoardRegistry implements BoardPresence {
       throw error;
     }
     this.#devices.set(device.key, { kind: "board", boardId });
+    this.#onInterface?.(boardId, device, true);
     const what = result.chip === null ? result.family : `${result.family} ${result.chip}`;
     this.#logger.info(
       `board added: ${boardId}, ${what}, ${result.fingerprint.kind} ${result.fingerprint.value}, ${device.interfaceType} in slot ${device.slot} on ${device.tty}`,
@@ -847,6 +853,7 @@ export class BoardRegistry implements BoardPresence {
       this.#forget(device);
       throw error;
     }
+    this.#onInterface?.(boardId, device, true, previous);
     if (wasAbsent || changed) {
       this.#logger.info(`board ${boardId}: ${device.interfaceType} interface in slot ${device.slot} on ${device.tty}`);
     }

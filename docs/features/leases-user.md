@@ -1,5 +1,7 @@
 # Leases, tickets and the queue
 
+Recording starts when a board is granted and continues while the lease is active, including while its tunnel is disconnected. [Serial session logs](serial-logs-user.md)
+
 A lease is the only way to use a board of the farm: you ask for a board by what it must be (a selector), the farm gives you one that matches, and nobody else can use it until your lease ends. When every matching board is busy, you get a ticket, a place in a queue that turns into a lease when a board frees up. This document describes the lease routes of the HTTP API; the `by` CLI will wrap them. In this milestone (M1) the server has no authentication, so every HTTP client is the same token, `development`, and shares its leases and its limit ([authentication](auth-user.md)).
 
 ## Ask for a board

@@ -728,7 +728,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Edge case: the transport disappears (re-enumeration) and returns; the log has an interface-change marker and no duplicated bytes.
 - Error path: free space below the floor writes a gap marker and stops recording; recording resumes with a second marker when space returns.
 - Integration: a simulated restart writes a restart gap marker at the start of the new segment (R7).
-- Integration: seven synthetic transports at 921600 for 5 minutes lose no bytes and keep event-loop lag under 50 ms.
+- Integration: seven synthetic transports at 921600 baud for 5 minutes preserve every byte in order and keep p99 event-loop delay below 50 ms. Report the maximum delay and the number of samples above 50 ms. Use measurements on the Raspberry Pi 4 in hardware checklist #47 to set a limit for individual pauses.
 
 **Verification:** On the RPi, a board printing at 115200 for 10 minutes produces a log whose `lines` export matches what `idf.py monitor` shows locally.
 

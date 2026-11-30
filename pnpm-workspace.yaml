@@ -8,3 +8,4 @@ engineStrict: true
 # in its script, and the binary comes from an optional dependency anyway, so its script stays off.
 allowBuilds:
   esbuild: false
+  "@serialport/bindings-cpp": false

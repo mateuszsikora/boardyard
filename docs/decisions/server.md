@@ -1,6 +1,6 @@
 # Server and database decisions
 
-Decisions taken while building the server's storage (plan U3) and runtime (plan U4): the SQLite schema, the migration runner, the pre-migration backup, the configuration, the principal of open mode, and the admin socket. What the server does is in [the server technical document](../features/server-technical.md).
+Decisions taken while building the server's storage (plan U3), runtime (plan U4) and serial layer (plan U8): the SQLite schema, the migration runner, the pre-migration backup, the configuration, the principal of open mode, the admin socket, and the serial ports and session logs. What the server does is in [the server technical document](../features/server-technical.md).
 
 ## Times are stored as UTC milliseconds in integer columns
 
@@ -99,3 +99,39 @@ Status: decided (#10)
 `@hono/node-server` 2.x upgrades WebSockets itself (it replaces `@hono/node-ws`) once it is given a WebSocket server created with `noServer: true`, so `startServer` builds the HTTP server with `createAdaptorServer` and a `WebSocketServer` of the `ws` package. An upgrade then runs through the same app as any request: the principal seam, the scope check of `subscribeEvents` and the error handler apply, and the route calls `upgradeWebSocket`. `ws` has no install script and no required native code. Shutdown closes the subscribers first, because the HTTP server's `close` waits for upgraded sockets and `closeAllConnections` does not reach them.
 
 **Rejected:** Node's own WebSocket, because Node has a client only. **Rejected:** a WebSocket server on a second port, because it would need its own authentication and scope checks outside the app.
+
+## Serial ports use serialport's native bindings without its stream
+
+Status: decided
+
+`openSerialportTransport` opens ttys with `@serialport/bindings-cpp` 13, the native layer that the `serialport` package wraps in a Node stream. The logical port already does what the stream adds (ordering writes, delivering reads to listeners), and the bindings' promise API (`read`, `write`, `set`, `update`, `close`) maps one to one onto `SerialTransport`, with one copy per read and no stream buffering between the tty and the session log. The bindings ship prebuilt binaries for Linux on arm64 and x64 (glibc and musl) and for macOS, loaded by `node-gyp-build` at run time, so their install script, which only rebuilds when no binary fits, is denied in `allowBuilds` like esbuild's.
+
+**Rejected:** the `serialport` package, because its stream, parsers and mock binding would be a second buffer and a second ordering layer on the path plan R32 measures, and it pulls in ten parser packages and a mock binding the server does not use.
+
+## The session log clock continues across a restart from wall time
+
+Status: decided
+
+A session log's `us` counts microseconds since the start of the board's log in the lease, from the monotonic clock, which starts over with every server process. The first segment a restarted server writes starts at the later of the last recorded `us` and the previous segment's start plus the wall time since it started, so `us` never goes back and the gap in it is about as long as the server was down. Each process generates a run ID and stores it in `log_segment.boot_id`; a last segment with another run ID is what makes the writer start with a `restart` marker. The column keeps its name from plan U3, which meant a boot of the server.
+
+**Rejected:** the kernel's boot ID (`/proc/sys/kernel/random/boot_id`), because a container restart keeps it while the process's monotonic clock starts over, so it cannot tell whether two segments' monotonic anchors are comparable. **Rejected:** starting `us` from 0 in every run, because readers order entries by it and a capture spanning a restart would go back in time.
+
+## Session log lines are assembled per direction
+
+Status: decided
+
+Board output can span an agent write. The reader keeps one unfinished line per direction and encodes its starting position in the continuation cursor. A poll can return completed lines while the other direction waits for a newline. A 64 KiB line limit and a 1 MiB lookback bound the amount of earlier data the next poll must revisit.
+
+## The disk floor is 256 MiB, checked every 10 s
+
+Status: decided
+
+The disk guard stops recording session logs below 256 MiB free on the data directory's file system and resumes at 320 MiB (the floor plus a 64 MiB margin), checking every 10 s. At the plan's peak rate, seven boards at 921600 baud, the logs grow by about 650 KiB/s, so 10 s between checks is under 7 MiB, far from the floor; 256 MiB keeps room for SQLite's WAL, the pre-migration backups and the container's own writes on a small SD card. The margin keeps recording from flapping on and off around the floor while retention (plan U30) frees space. Each stop and resume is a `gap` marker, so a reader sees the hole and how many bytes it lost.
+
+**Rejected:** a floor in percent of the disk, because the space SQLite needs does not grow with the card's size. **Rejected:** checking on every write, because a `statfs` per chunk at the peak rate would cost more than the writes themselves.
+
+## The serial throughput spike checks byte integrity and p99 event-loop delay
+
+Status: decided
+
+Both the short CI run and the five-minute U8 spike require byte-for-byte integrity on each port and p99 event-loop delay below 50 ms. They also report the longest interval and the fraction of samples above 50 ms as a count and total. A single stall on a shared host can affect even an idle process. The synthetic source catches up after a pause, so it cannot establish how long a physical tty can buffer input. At 921600 baud with 8N1 framing, 50 ms corresponds to 4608 arriving bytes per port. Set a single-pause limit from the Raspberry Pi 4 measurements in [the hardware checklist](https://github.com/mateuszsikora/boardyard/issues/47).

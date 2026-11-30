@@ -31,6 +31,7 @@ On Linux it also watches the USB hubs: every hub and serial device already plugg
 | `BOARDYARD_HOST` | `0.0.0.0` | Address the HTTP server listens on; `0.0.0.0` is every IPv4 interface. |
 | `BOARDYARD_PORT` | `80` | TCP port of the HTTP server, so `http://boardyard.local` works without a port. Use a port above 1023 to run without root on Linux. `0` picks a free port. |
 | `BOARDYARD_INSECURE_OPEN` | unset | Must be `1` for the server to start in M1 ([authentication](auth-user.md#starting-a-server-without-authentication)). |
+| `UV_THREADPOOL_SIZE` | `16` | Node's worker thread pool, which serial ports and file writes use. `boardyard serve` sets 16 when it is unset; a value you set is kept. |
 
 An empty variable counts as unset. Lease settings (`maxDuration`, `ticketTtl`, `leaseLimitPerToken`) are not environment variables: they are stored in the database and changed with [`boardyard admin settings set`](admin-cli-user.md#changing-the-lease-settings).
 

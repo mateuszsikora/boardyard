@@ -1,0 +1,334 @@
+// The logical port of a board (plan U8, R12, KTD9): owns the board's serial transport, follows the interface by
+// USB path through re-enumeration and reopens it under its new tty, applies baud and line changes, fans board
+// bytes out to subscribers, records both directions and markers to the session log, and lends the port to a
+// driver operation, dropping agent writes and control changes meanwhile. Documented in
+// docs/features/serial-logs-technical.md.
+
+import type { InterfaceType, LogCursor, LogDirection, LogMarkerKind } from "@boardyard/shared";
+import type { Logger } from "../log.ts";
+import type { LineState, SerialTransport, TransportOpener } from "./transport.ts";
+
+/** The baud rate a port opens at until something sets another (docs/spec.md, both capture rates default to it). */
+export const DEFAULT_BAUD = 115200;
+
+/** The interface a logical port follows; a `SerialDevice` of the device source is one. */
+export type PortDevice = { tty: string; usbPath: string; interfaceNumber: number; interfaceType: InterfaceType };
+
+/** Where a port records: a `SessionLogWriter`. */
+export interface PortRecorder {
+  write(dir: LogDirection, data: Uint8Array): void;
+  mark(kind: LogMarkerKind, detail?: string | null): void;
+  cursor(): LogCursor;
+}
+
+/**
+ * `open`: the transport is open. `gone`: the device went away (or could not be opened) and the port waits for it
+ * to be added again. `yielded`: a driver operation holds the port. `closed`: for good.
+ */
+export type PortState = "open" | "gone" | "yielded" | "closed";
+
+export type LogicalPortOptions = {
+  boardId: string;
+  open: TransportOpener;
+  baud?: number;
+  recorder?: PortRecorder;
+  lines?: LineState;
+  onSettings?: (change: { baud: number } | LineState) => void;
+  logger?: Logger;
+};
+
+/** What `yieldTo` returns: the operation's result and the log position where the operation's output starts. */
+export type Yielded<T> = { value: T; cursor: LogCursor | null };
+
+const sameInterface = (a: PortDevice, b: PortDevice) =>
+  a.usbPath === b.usbPath && a.interfaceNumber === b.interfaceNumber;
+const describe = (device: PortDevice) => `${device.tty} (${device.interfaceType})`;
+
+export class LogicalPort {
+  readonly boardId: string;
+  readonly #open: TransportOpener;
+  readonly #logger: Logger | undefined;
+  readonly #onSettings: LogicalPortOptions["onSettings"];
+  #device: PortDevice;
+  #present = true;
+  #transport: SerialTransport | null = null;
+  /** The transport being closed on purpose; its `closed` callback is not a loss. */
+  #closing: SerialTransport | null = null;
+  #baud: number;
+  /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
+  #lines: LineState | null = null;
+  #yielded = false;
+  #closed = false;
+  #recorder: PortRecorder | null = null;
+  readonly #listeners = new Set<(chunk: Uint8Array) => void>();
+  /** Writes and control changes, in order. */
+  #chain: Promise<void> = Promise.resolve();
+
+  /** Creates the port for `device` and opens it. Use `LogicalPort.open`. */
+  private constructor(options: LogicalPortOptions, device: PortDevice) {
+    this.boardId = options.boardId;
+    this.#open = options.open;
+    this.#logger = options.logger;
+    this.#device = device;
+    this.#onSettings = options.onSettings;
+    this.#lines = options.lines ?? null;
+    this.#recorder = options.recorder ?? null;
+    this.#baud = options.baud ?? DEFAULT_BAUD;
+  }
+
+  /** A port following `device`, opened at once; when the open fails, the port is `gone` until the device returns. */
+  static async open(options: LogicalPortOptions, device: PortDevice): Promise<LogicalPort> {
+    const port = new LogicalPort(options, device);
+    await port.#openTransport();
+    return port;
+  }
+
+  get state(): PortState {
+    if (this.#closed) return "closed";
+    if (this.#yielded) return "yielded";
+    return this.#transport === null ? "gone" : "open";
+  }
+
+  /** The interface the port follows, with its current tty. */
+  get device(): PortDevice {
+    return this.#device;
+  }
+
+  get baud(): number {
+    return this.#baud;
+  }
+
+  /** Records from now on to `recorder`, or stops recording with null. Recording does not depend on subscribers. */
+  record(recorder: PortRecorder | null): void {
+    this.#recorder = recorder;
+  }
+
+  /** The end of the session log, or null while nothing records. */
+  cursor(): LogCursor | null {
+    return this.#recorder?.cursor() ?? null;
+  }
+
+  /** Writes a marker to the session log, when one is recorded. */
+  mark(kind: LogMarkerKind, detail: string | null = null): void {
+    this.#recorder?.mark(kind, detail);
+  }
+
+  /** Calls `listener` with every chunk of bytes from the board until the returned function is called. */
+  subscribe(listener: (chunk: Uint8Array) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * Sends bytes to the board. Returns false, and the bytes are dropped rather than buffered (plan Key Decision),
+   * when the port is not open: during a driver operation, while the device is gone, or after `close`.
+   */
+  write(data: Uint8Array): boolean {
+    const transport = this.#transport;
+    if (transport === null || this.#yielded || this.#closed) return false;
+    const bytes = new Uint8Array(data);
+    this.#recorder?.write("tx", bytes);
+    this.#enqueue(`write to ${transport.path}`, () => transport.write(bytes));
+    return true;
+  }
+
+  /**
+   * Changes the baud rate, records a `baud` marker, and keeps it for reopening. Dropped (false) during a driver
+   * operation and after `close`; while the device is gone, it applies when the device returns.
+   */
+  setBaud(baud: number): boolean {
+    if (this.#yielded || this.#closed) return false;
+    this.#onSettings?.({ baud });
+    this.#baud = baud;
+    this.#recorder?.mark("baud", String(baud));
+    const transport = this.#transport;
+    if (transport !== null) this.#enqueue(`baud ${baud} on ${transport.path}`, () => transport.setBaud(baud));
+    return true;
+  }
+
+  /**
+   * Sets DTR and RTS, both always (plan KTD9), and keeps them for reopening. Dropped (false) during a driver
+   * operation and after `close`; while the device is gone, they apply when the device returns.
+   */
+  setLines(lines: LineState): boolean {
+    if (this.#yielded || this.#closed) return false;
+    const state = { ...lines };
+    this.#onSettings?.(state);
+    this.#lines = state;
+    const transport = this.#transport;
+    if (transport && this.#device.interfaceType !== "usb-serial-jtag")
+      this.#enqueue(`lines on ${transport.path}`, () => transport.setLines(state));
+    return true;
+  }
+
+  /** Resolves when the writes and control changes made so far are handed to the transport. */
+  settled(): Promise<void> {
+    return this.#chain;
+  }
+
+  /**
+   * A serial device appeared. When it is the interface this port follows (same USB path and interface number),
+   * the port takes it, under its new tty if that changed, records an `interface_changed` marker, and reopens unless
+   * a driver operation holds the port. Returns whether the port took it.
+   */
+  async deviceAdded(device: PortDevice, previous?: PortDevice): Promise<boolean> {
+    if (this.#closed || this.#present || device.usbPath !== this.#device.usbPath) return false;
+    // Only the registry can identify a different USB interface number as the successor of this port.
+    if (!sameInterface(previous ?? device, this.#device)) return false;
+    this.#device = device;
+    this.#present = true;
+    this.#recorder?.mark("interface_changed", describe(device));
+    await this.#chain;
+    if (this.#present && !this.#yielded && !this.#closed) await this.#openTransport();
+    return true;
+  }
+
+  /** A serial device went away. When it is this port's, the transport is lost until the device is added again. */
+  deviceRemoved(device: PortDevice): void {
+    if (this.#closed || !sameInterface(device, this.#device) || !this.#present) return;
+    this.#lost();
+  }
+
+  /**
+   * Lends the port to a driver operation (esptool opens the tty itself): waits for pending writes, closes the
+   * transport, runs `run` with the tty, and reopens. Agent writes and control changes are dropped meanwhile. When
+   * the device re-enumerates during the operation, the port reopens under the new tty, or waits for it. The cursor
+   * is taken after the operation and before the reopen, so a read from it starts with `marker`, when given, and
+   * then exactly what the board sent after the operation.
+   */
+  async yieldTo<T>(
+    run: (tty: string) => Promise<T>,
+    marker?: { kind: LogMarkerKind; detail?: string },
+  ): Promise<Yielded<T>> {
+    if (this.#closed) throw new Error(`the port of ${this.boardId} is closed`);
+    if (this.#yielded) throw new Error(`the port of ${this.boardId} is held by another operation`);
+    this.#yielded = true;
+    try {
+      await this.#chain;
+      await this.#closeTransport();
+      const value = await run(this.#device.tty);
+      return { value, cursor: this.#afterOperation(marker) };
+    } catch (error) {
+      if (marker) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.#recorder?.mark(marker.kind, `${marker.detail ? `${marker.detail}; ` : ""}failed: ${reason}`);
+      }
+      throw error;
+    } finally {
+      this.#yielded = false;
+      if (!this.#closed && this.#present) await this.#openTransport();
+    }
+  }
+
+  /** Closes the transport for good. The recorder is the caller's to close. */
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#listeners.clear();
+    await this.#chain;
+    await this.#closeTransport();
+    this.#recorder = null;
+  }
+
+  #afterOperation(marker: { kind: LogMarkerKind; detail?: string } | undefined): LogCursor | null {
+    const cursor = this.cursor();
+    if (marker !== undefined) this.#recorder?.mark(marker.kind, marker.detail ?? null);
+    return cursor;
+  }
+
+  #enqueue(what: string, run: () => Promise<void>): void {
+    this.#chain = this.#chain.then(run).catch((error: unknown) => {
+      this.#logger?.warn(
+        `serial ${this.boardId}: ${what} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+
+  async #openTransport(): Promise<void> {
+    if (this.#transport !== null) return;
+    const device = this.#device;
+    let transport: SerialTransport;
+    try {
+      transport = await this.#open(
+        { path: device.tty, baud: this.#baud },
+        {
+          data: (chunk) => this.#received(transport, chunk),
+          closed: (error) => this.#transportClosed(transport, error),
+        },
+      );
+    } catch (error) {
+      this.#logger?.warn(
+        `serial ${this.boardId}: cannot open ${device.tty}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      this.#recorder?.mark(
+        "interface_changed",
+        `${device.tty} cannot be opened: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      this.#present = false;
+      return;
+    }
+    if (this.#closed || this.#yielded || device !== this.#device || !this.#present) {
+      // Closed, lent or gone while it opened: this transport is not wanted any more.
+      this.#closing = transport;
+      await transport.close().catch(() => {});
+      return;
+    }
+    this.#transport = transport;
+    const lines = this.#lines;
+    if (lines !== null && device.interfaceType !== "usb-serial-jtag")
+      this.#enqueue(`lines on ${transport.path}`, () => transport.setLines({ ...lines }));
+  }
+
+  async #closeTransport(): Promise<void> {
+    const transport = this.#transport;
+    if (transport === null) return;
+    this.#transport = null;
+    this.#closing = transport;
+    try {
+      await transport.close();
+    } catch (error) {
+      this.#logger?.warn(
+        `serial ${this.boardId}: closing ${transport.path} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  #received(transport: SerialTransport, chunk: Uint8Array): void {
+    if (transport !== this.#transport) return;
+    try {
+      this.#recorder?.write("rx", chunk);
+    } catch (error) {
+      this.#logger?.error(`serial ${this.boardId}: recording received bytes failed:`, error);
+    }
+    for (const listener of this.#listeners) {
+      try {
+        listener(chunk);
+      } catch (error) {
+        this.#logger?.error(`serial ${this.boardId}: a subscriber failed:`, error);
+      }
+    }
+  }
+
+  #transportClosed(transport: SerialTransport, error: Error | null): void {
+    if (transport === this.#closing) {
+      this.#closing = null;
+      return;
+    }
+    if (transport !== this.#transport) return;
+    if (error !== null) this.#logger?.warn(`serial ${this.boardId}: ${transport.path} lost: ${error.message}`);
+    this.#lost();
+  }
+
+  /** The device is gone: drop the transport, record it, and wait for `deviceAdded`. */
+  #lost(): void {
+    this.#present = false;
+    const transport = this.#transport;
+    this.#transport = null;
+    this.#recorder?.mark("interface_changed", `${this.#device.tty} disconnected`);
+    if (transport !== null) {
+      this.#closing = transport;
+      const closing = transport.close().catch(() => {});
+      this.#chain = Promise.all([this.#chain, closing]).then(() => {});
+    }
+  }
+}

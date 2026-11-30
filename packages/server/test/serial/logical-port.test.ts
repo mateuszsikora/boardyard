@@ -1,0 +1,336 @@
+// The logical port (plan U8, R12, KTD9): fan-out, recording, baud and line changes, re-enumeration by USB path,
+// and lending the port to a driver operation, against fake transports.
+
+import { setImmediate } from "node:timers/promises";
+import type { LogEntry, LogRead } from "@boardyard/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeClock } from "../../src/clock.ts";
+import { FakeTransports } from "../../src/serial/fake-transport.ts";
+import { readLog } from "../../src/serial/log-reader.ts";
+import { openSessionLog } from "../../src/serial/log-writer.ts";
+import { DEFAULT_BAUD, LogicalPort, type PortDevice } from "../../src/serial/logical-port.ts";
+import { MemorySegmentIndex } from "../../src/serial/segment-index.ts";
+import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
+import type { TransportOpener } from "../../src/serial/transport.ts";
+import { tempDir } from "../db/helpers.ts";
+import { MemoryLogger } from "../helpers.ts";
+
+const bindingOpen = vi.hoisted(() => vi.fn());
+vi.mock("@serialport/bindings-cpp", () => ({ autoDetect: () => ({ open: bindingOpen }) }));
+
+const cleanup: (() => Promise<void>)[] = [];
+const BOARD = "c6-a1b2c3";
+const JTAG: PortDevice = {
+  tty: "/dev/ttyACM0",
+  usbPath: "1-2.1.3",
+  interfaceNumber: 0,
+  interfaceType: "usb-serial-jtag",
+};
+
+async function setup(
+  device: PortDevice = JTAG,
+  { open, ...logOptions }: { open?: TransportOpener; segmentBytes?: number } = {},
+) {
+  const transports = new FakeTransports();
+  const logger = new MemoryLogger();
+  const dataDir = tempDir("boardyard-port-");
+  const index = new MemorySegmentIndex();
+  const clock = new FakeClock();
+  const errors: unknown[] = [];
+  const log = await openSessionLog({
+    dataDir,
+    index,
+    clock,
+    leaseId: "l_1",
+    boardId: BOARD,
+    runId: "run",
+    ...logOptions,
+    onError: (error) => errors.push(error),
+  });
+  cleanup.push(() => log.close());
+  const port = await LogicalPort.open({ boardId: BOARD, open: open ?? transports.open, logger }, device);
+  cleanup.push(() => port.close());
+  port.record(log);
+  const read = async (format: "raw" | "lines", since?: string): Promise<LogRead> => {
+    await log.flush();
+    return readLog({ dataDir, index, leaseId: "l_1", boardId: BOARD, format, since });
+  };
+  return { transports, logger, port, log, clock, read, index, errors };
+}
+
+const text = (s: string) => new TextEncoder().encode(s);
+const raw = (read: LogRead) => (read.format === "raw" ? Buffer.from(read.data, "base64").toString() : "");
+const entries = (read: LogRead): string[] =>
+  (read.format === "lines" ? read.entries : []).map((e: LogEntry) =>
+    e.kind === "line" ? `${e.dir}:${e.text}` : `[${e.marker}${e.detail === undefined ? "" : ` ${e.detail}`}]`,
+  );
+
+describe("LogicalPort", () => {
+  afterEach(async () => {
+    for (const close of cleanup.splice(0).reverse()) await close();
+  });
+
+  it("keeps delivering native reads across a failed index insert and records the gap before later bytes", async () => {
+    let next = Promise.withResolvers<string>();
+    const binding = {
+      isOpen: true,
+      async read(buffer: Buffer) {
+        const chunk = await next.promise;
+        if (!binding.isOpen) throw new Error("read cancelled");
+        next = Promise.withResolvers<string>();
+        return { bytesRead: buffer.write(chunk) };
+      },
+      close: vi.fn(async () => {
+        binding.isOpen = false;
+        next.resolve("");
+      }),
+    };
+    bindingOpen.mockResolvedValueOnce(binding);
+    const { port, index, read, errors } = await setup(JTAG, { open: openSerialportTransport, segmentBytes: 52 });
+    const received: string[] = [];
+    port.subscribe((data) => received.push(Buffer.from(data).toString()));
+    const error = new Error("SQLITE_BUSY");
+    vi.spyOn(index, "add").mockImplementationOnce(() => {
+      throw error;
+    });
+    for (const chunk of ["abcd", "efgh", "ok\n"]) {
+      next.resolve(chunk);
+      await setImmediate();
+    }
+    expect(received).toEqual(["abcd", "efgh", "ok\n"]);
+    expect(port.state).toBe("open");
+    expect(binding.close).not.toHaveBeenCalled();
+    expect(errors).toEqual([error]);
+    expect(raw(await read("raw"))).toBe("abcdok\n");
+    expect(entries(await read("lines"))).toEqual([
+      "rx:abcd",
+      "[gap segment index unavailable; 20 encoded bytes were lost]",
+      "rx:ok",
+    ]);
+  });
+
+  it("opens the device at 115200 and fans board bytes out to every subscriber and the log", async () => {
+    const { transports, port, read } = await setup();
+    expect(transports.calls).toEqual([{ path: "/dev/ttyACM0", op: "open", baud: DEFAULT_BAUD }]);
+    expect(port.state).toBe("open");
+    const a: string[] = [];
+    const b: string[] = [];
+    port.subscribe((chunk) => a.push(Buffer.from(chunk).toString()));
+    const unsubscribe = port.subscribe((chunk) => b.push(Buffer.from(chunk).toString()));
+    transports.emit("/dev/ttyACM0", "hello\n");
+    unsubscribe();
+    transports.emit("/dev/ttyACM0", "world\n");
+    expect(a).toEqual(["hello\n", "world\n"]);
+    expect(b).toEqual(["hello\n"]);
+    expect(raw(await read("raw"))).toBe("hello\nworld\n");
+  });
+
+  it("records without any subscriber, and keeps going when a subscriber throws", async () => {
+    const { transports, port, logger, read } = await setup();
+    port.subscribe(() => {
+      throw new Error("broken preview");
+    });
+    transports.emit("/dev/ttyACM0", "one\n");
+    transports.emit("/dev/ttyACM0", "two\n");
+    expect(entries(await read("lines"))).toEqual(["rx:one", "rx:two"]);
+    expect(logger.lines.filter((l) => l.level === "error").map((l) => l.message)).toEqual([
+      `serial ${BOARD}: a subscriber failed:`,
+      `serial ${BOARD}: a subscriber failed:`,
+    ]);
+  });
+
+  it("delivers the chunk to subscribers when the recorder throws", async () => {
+    const { transports, port, logger, log } = await setup();
+    const listener = vi.fn();
+    port.subscribe(listener);
+    vi.spyOn(log, "write").mockImplementationOnce(() => {
+      throw new Error("recorder failed");
+    });
+    transports.emit(JTAG.tty, "abcd");
+    expect(listener).toHaveBeenCalledWith(text("abcd"));
+    expect(logger.lines.at(-1)?.message).toBe(`serial ${BOARD}: recording received bytes failed:`);
+  });
+
+  it("writes agent bytes in order and records them as tx", async () => {
+    const { transports, port, read } = await setup();
+    const buffer = Buffer.from("AT\r\n");
+    expect(port.write(buffer)).toBe(true);
+    buffer.fill(0);
+    expect(port.write(text("ATI\r\n"))).toBe(true);
+    await port.settled();
+    expect(Buffer.from(transports.written("/dev/ttyACM0")).toString()).toBe("AT\r\nATI\r\n");
+    expect(entries(await read("lines"))).toEqual(["tx:AT", "tx:ATI"]);
+  });
+
+  it("applies baud changes with a marker, and DTR and RTS always together", async () => {
+    const { transports, port, read } = await setup({ ...JTAG, interfaceType: "uart" });
+    expect(port.setBaud(921600)).toBe(true);
+    const state = { dtr: false, rts: true };
+    expect(port.setLines(state)).toBe(true);
+    state.rts = false;
+    await port.settled();
+    expect(transports.calls.slice(1)).toEqual([
+      { path: "/dev/ttyACM0", op: "baud", baud: 921600 },
+      { path: "/dev/ttyACM0", op: "lines", lines: { dtr: false, rts: true } },
+    ]);
+    expect(port.baud).toBe(921600);
+    expect(entries(await read("lines"))).toEqual(["[baud 921600]"]);
+  });
+
+  it("follows the device through re-enumeration under a new tty, with interface markers and no duplicated bytes", async () => {
+    const { transports, port, read } = await setup();
+    port.setBaud(460800);
+    port.setLines({ dtr: true, rts: false });
+    transports.emit("/dev/ttyACM0", "before\n");
+    transports.lose("/dev/ttyACM0");
+    expect(port.state).toBe("gone");
+    port.deviceRemoved(JTAG);
+    expect(port.write(text("dropped"))).toBe(false);
+
+    const other = { ...JTAG, usbPath: "1-2.1.4", tty: "/dev/ttyACM1" };
+    expect(await port.deviceAdded(other)).toBe(false);
+    const back = { ...JTAG, interfaceNumber: 2, tty: "/dev/ttyACM2", interfaceType: "usb-cdc" as const };
+    expect(await port.deviceAdded(back)).toBe(false);
+    expect(await port.deviceAdded(back, { ...JTAG, interfaceNumber: 1 })).toBe(false);
+    expect(await port.deviceAdded(back, JTAG)).toBe(true);
+    expect(port.state).toBe("open");
+    expect(port.device.tty).toBe("/dev/ttyACM2");
+    transports.emit("/dev/ttyACM2", "after\n");
+    await port.settled();
+
+    expect(transports.calls.filter((c) => c.path === "/dev/ttyACM2")).toEqual([
+      { path: "/dev/ttyACM2", op: "open", baud: 460800 },
+      { path: "/dev/ttyACM2", op: "lines", lines: { dtr: true, rts: false } },
+    ]);
+    expect(entries(await read("lines"))).toEqual([
+      "[baud 460800]",
+      "rx:before",
+      "[interface_changed /dev/ttyACM0 disconnected]",
+      "[interface_changed /dev/ttyACM2 (usb-cdc)]",
+      "rx:after",
+    ]);
+    expect(raw(await read("raw"))).toBe("before\nafter\n");
+    expect(transports.written("/dev/ttyACM0")).toHaveLength(0);
+  });
+
+  it("closes the transport itself when the device is removed before the transport noticed", async () => {
+    const { transports, port, read } = await setup();
+    port.deviceRemoved(JTAG);
+    expect(port.state).toBe("gone");
+    expect(transports.isOpen("/dev/ttyACM0")).toBe(false);
+    port.deviceRemoved(JTAG);
+    expect(entries(await read("lines"))).toEqual(["[interface_changed /dev/ttyACM0 disconnected]"]);
+  });
+
+  it("does not change DTR or RTS on open or reopen unless something set them", async () => {
+    const { transports, port } = await setup();
+    port.deviceRemoved(JTAG);
+    await port.deviceAdded(JTAG);
+    await port.yieldTo(async () => undefined);
+    await port.settled();
+    expect(transports.calls.map((c) => c.op)).toEqual(["open", "close", "open", "close", "open"]);
+  });
+
+  it("is gone when the device cannot be opened, and opens when it is added again", async () => {
+    const transports = new FakeTransports();
+    const logger = new MemoryLogger();
+    transports.lose("/dev/ttyUSB0");
+    const uart = { ...JTAG, tty: "/dev/ttyUSB0", interfaceType: "uart" as const };
+    const port = await LogicalPort.open({ boardId: BOARD, open: transports.open, logger }, uart);
+    expect(port.state).toBe("gone");
+    expect(logger.lines.map((l) => l.message)).toEqual([
+      `serial ${BOARD}: cannot open /dev/ttyUSB0: /dev/ttyUSB0: no such device`,
+    ]);
+    transports.restore("/dev/ttyUSB0");
+    expect(await port.deviceAdded(uart)).toBe(true);
+    expect(port.state).toBe("open");
+  });
+
+  it("lends the tty to a driver operation, drops agent writes and control changes meanwhile, and reopens", async () => {
+    const { transports, port, read } = await setup();
+    transports.emit("/dev/ttyACM0", "app running\n");
+    const result = await port.yieldTo(
+      async (tty) => {
+        expect(tty).toBe("/dev/ttyACM0");
+        expect(port.state).toBe("yielded");
+        expect(transports.isOpen("/dev/ttyACM0")).toBe(false);
+        expect(port.write(text("agent bytes"))).toBe(false);
+        expect(port.setBaud(9600)).toBe(false);
+        expect(port.setLines({ dtr: false, rts: false })).toBe(false);
+        return "flashed";
+      },
+      { kind: "reset", detail: "normal" },
+    );
+    expect(result.value).toBe("flashed");
+    expect(port.state).toBe("open");
+    expect(port.baud).toBe(DEFAULT_BAUD);
+    transports.emit("/dev/ttyACM0", "ESP-ROM:esp32c6\n");
+    await port.settled();
+
+    expect(transports.written("/dev/ttyACM0")).toHaveLength(0);
+    expect(raw(await read("raw", result.cursor ?? undefined))).toBe("ESP-ROM:esp32c6\n");
+    expect(entries(await read("lines", result.cursor ?? undefined))).toEqual(["[reset normal]", "rx:ESP-ROM:esp32c6"]);
+  });
+
+  it("waits for pending writes before lending the port", async () => {
+    const { transports, port } = await setup();
+    port.write(text("last words"));
+    await port.yieldTo(async () => {
+      expect(Buffer.from(transports.written("/dev/ttyACM0")).toString()).toBe("last words");
+    });
+  });
+
+  it("reopens under the new tty when the device re-enumerates during the operation", async () => {
+    const { transports, port, read } = await setup();
+    const moved = { ...JTAG, tty: "/dev/ttyACM1" };
+    const result = await port.yieldTo(async () => {
+      port.deviceRemoved(JTAG);
+      expect(await port.deviceAdded(moved)).toBe(true);
+      expect(transports.isOpen("/dev/ttyACM1")).toBe(false);
+    });
+    expect(port.state).toBe("open");
+    expect(transports.isOpen("/dev/ttyACM1")).toBe(true);
+    transports.emit("/dev/ttyACM1", "booted\n");
+    expect(entries(await read("lines"))).toEqual([
+      "[interface_changed /dev/ttyACM0 disconnected]",
+      "[interface_changed /dev/ttyACM1 (usb-serial-jtag)]",
+      "rx:booted",
+    ]);
+    expect(raw(await read("raw", result.cursor ?? undefined))).toBe("booted\n");
+  });
+
+  it("stays gone after an operation during which the device left and did not return", async () => {
+    const { port } = await setup();
+    await port.yieldTo(async () => port.deviceRemoved(JTAG));
+    expect(port.state).toBe("gone");
+  });
+
+  it("reopens after a failed operation, which still gets its marker, and refuses a second operation at once", async () => {
+    const { port, read } = await setup();
+    let inner: Promise<unknown> | undefined;
+    await expect(
+      port.yieldTo(
+        async () => {
+          inner = port.yieldTo(async () => undefined);
+          throw new Error("esptool failed");
+        },
+        { kind: "reset" },
+      ),
+    ).rejects.toThrow("esptool failed");
+    await expect(inner).rejects.toThrow(`the port of ${BOARD} is held by another operation`);
+    expect(port.state).toBe("open");
+    expect(entries(await read("lines"))).toEqual(["[reset failed: esptool failed]"]);
+  });
+
+  it("drops everything after close, and returns a null cursor without a recorder", async () => {
+    const { transports, port } = await setup();
+    await port.close();
+    expect(port.state).toBe("closed");
+    expect(transports.isOpen("/dev/ttyACM0")).toBe(false);
+    expect(port.write(text("x"))).toBe(false);
+    expect(port.setBaud(9600)).toBe(false);
+    expect(port.cursor()).toBeNull();
+    expect(await port.deviceAdded(JTAG)).toBe(false);
+    await expect(port.yieldTo(async () => undefined)).rejects.toThrow(`the port of ${BOARD} is closed`);
+  });
+});

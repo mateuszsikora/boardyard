@@ -1,8 +1,8 @@
 # Boards and slots: technical
 
-How `packages/server/src/devices/` turns the kernel's USB devices and ttys into slot-addressed device events: the snapshot of the USB tree read from sysfs, the topology that names slots (`1-2.1:3`) and applies the UH720 rules (a port that leads to a hub is not a slot, a USB3 port is never a slot of its own and is named after its USB2 twin when the kernel's link between them can be trusted, the host's own sockets are not slots), the sources that produce events (the Linux one with `udevadm monitor`, and a fake for tests), and the hub and slot rows recorded on first sight (plan U5, plan R1, plan KTD5). What a user sees is in [the boards user document](boards-user.md).
+How `packages/server/src/devices/` turns the kernel's USB devices and ttys into slot-addressed device events: the snapshot of the USB tree read from sysfs, the topology that names slots (`1-2.1:3`) and applies the UH720 rules (a port that leads to a hub is not a slot, a USB3 port is never a slot of its own and is named after its USB2 twin when the kernel's link between them can be trusted, the host's own sockets are not slots), the sources that produce events (the Linux one with `udevadm monitor`, and a fake for tests), and the hub and slot rows recorded on first sight (plan U5, plan R1, plan KTD5). Then how `packages/server/src/drivers/` and `packages/server/src/boards/` turn those events into boards: the driver contract with its deadlines, the driver registry, the generic-serial and fake drivers, and the board registry, which probes devices through one global queue and applies the identity rules of plan KTD4 (plan U6, plan R1 to R4, plan R33). What a user sees is in [the boards user document](boards-user.md).
 
-The events reach the server log and the `hub` and `slot` tables. Nothing turns a device into a board yet: there is no driver or board registry, and `GET /boards` is still built from the `board` table alone ([the decision](../decisions/api.md#the-board-list-is-built-from-the-database-until-drivers-report-boards)).
+The events reach the server log and the board registry, which records hubs and slots and makes every serial device in a slot an interface of a board. The esp driver is plan U7's: until it exists, `boardyard serve` has generic-serial alone, so every tty becomes an `unidentified` generic-serial board with an ID `serial-<6 hex>`; the tests exercise the ESP paths with the fake driver ([the decision](../decisions/boards.md#until-the-esp-driver-every-tty-is-a-generic-serial-board)).
 
 ## Data flow
 
@@ -14,10 +14,16 @@ The events reach the server log and the `hub` and `slot` tables. Nothing turns a
 | `src/devices/linux-source.ts` | `LinuxDeviceSource`, `UdevMonitorParser`, `UDEVADM_MONITOR_ARGS`, `SYSFS_RESCAN_INTERVAL_MS`, `SETTLE_MS`, `UDEVADM_RESTART_MIN_MS`, `UDEVADM_RESTART_MAX_MS`, and the types `MonitorProcess`, `LinuxDeviceSourceOptions`, `UdevEvent`. |
 | `src/devices/fake-source.ts` | `FakeDeviceSource` and its `FakePlug` and `FakeHub` inputs. |
 | `src/devices/hubs.ts` | `recordHub(repo, hub, now)` and its result `HubRecord`. |
+| `src/drivers/contract.ts` | The `Driver` interface, `DriverCall`, `DriverTarget`, `ProbeResult`, `DriverCapabilities`, `FlashImage`, `DriverError` with its `DriverErrorKind`, and `withDeadline(clock, operation, timeoutMs, run, abort?)`. |
+| `src/drivers/registry.ts` | `DriverRegistry`: the drivers in the order they are tried, generic-serial last. |
+| `src/drivers/generic-serial.ts` | `genericSerialDriver`. |
+| `src/drivers/fake.ts` | `FakeDriver`, `ESP_USB_IDS`, `matchesUsbIds`, and the types `FakeChip`, `FakeAnswer`, `FakeCall`, `FakeDriverOptions`. For tests. |
+| `src/boards/identity.ts` | Pure rules: `boardIdFor`, `shortChip`, `descriptorFingerprint`, `isUniqueSerial`, `JUNK_SERIALS`, `normalizeMac`, `isStrong`, `removalWaits`, `returningStatus`, `REENUMERATION_GRACE_MS` (10 000), `NATIVE_INTERFACES`, `GENERIC_SERIAL`. |
+| `src/boards/registry.ts` | `BoardRegistry`, the `BoardPresence` interface it implements for `GET /boards`, `activeLeaseOf(q, boardId)`, `PROBE_TIMEOUT_MS` (30 000), `EFUSE_TIMEOUT_MS` (30 000), and `BoardRegistryOptions`. |
 
 Both sources hold a `TopologyTracker`. Every time they have a new `UsbSnapshot` (a sysfs scan, or a change a test makes), `tracker.apply(snapshot)` builds its `Topology`, logs every newly ignored device with `describeIgnored` and every newly skipped hub with `describeSkipped`, and returns `diffTopology(previous, next)`; the source hands those events to its listener with `deliver`, which logs a listener that throws as `device event listener failed:` with the error and goes on with the next event. A scan at startup, a hotplug event and a periodic scan therefore produce the same events.
 
-`startServer` starts the source it is given in `StartOptions.devices` after the lease engine, logs every event with `describeEvent` at `info`, and calls `recordHub` for every `hub-added` ([the server technical document](server-technical.md#startup-and-shutdown)). `boardyard serve` gives it a `LinuxDeviceSource` on Linux and none elsewhere.
+`startServer` starts the source it is given in `StartOptions.devices` after the lease engine and the board registry, logs every event with `describeEvent` at `info`, and hands it to `BoardRegistry.handle`, which calls `recordHub` for every `hub-added` and turns `added` and `removed` into boards (see The board registry). After the first scan it calls `reconcile()` ([the server technical document](server-technical.md#startup-and-shutdown)). `boardyard serve` gives it a `LinuxDeviceSource` on Linux and none elsewhere.
 
 ### The snapshot
 
@@ -92,10 +98,119 @@ When udevadm exits, it is restarted after `UDEVADM_RESTART_MIN_MS` (1 s), doubli
 `recordHub(repo, hub, now)` runs in one `Repository.transaction`:
 
 - A hub path not in `hub` is inserted with its VID/PID and `first_seen_at` = `now`.
-- A hub path recorded with another VID/PID is a different hub at the same place: the row gets the new VID/PID and `first_seen_at` = `now`, and every slot of that hub starts over as a new slot does: `power_backend` `none`, `power_verdict` `unverified`, `power_verdict_at` null, `power_state` `unknown`, because what was learnt about power holds for one hub ([the decision](../decisions/boards.md#a-different-hub-at-a-recorded-path-starts-its-slots-power-over)). `startServer` then logs a warning (see Failure modes).
+- A hub path recorded with another VID/PID is a different hub at the same place: the row gets the new VID/PID and `first_seen_at` = `now`, and every slot of that hub starts over as a new slot does: `power_backend` `none`, `power_verdict` `unverified`, `power_verdict_at` null, `power_state` `unknown`, because what was learnt about power holds for one hub ([the decision](../decisions/boards.md#a-different-hub-at-a-recorded-path-starts-its-slots-power-over)). The board registry then logs a warning (see Failure modes).
 - Each slot is inserted (`first_seen_at` = `now`, the defaults of [the `slot` table](server-technical.md#topology)) unless its ID exists; an existing one gets the current `usb3_twin`. Slot rows are never deleted, since boards and their history refer to them, so a port that leads to a hub today may still have the row it got when it was a slot.
 
 It returns `{ created, replaced, newSlots }`. The writes are synchronous and run on the event loop between the lease engine's commands, which are synchronous too, so they never interleave with one; the engine does not read `hub` or `slot` yet.
+
+## Drivers
+
+A driver handles one family of boards (plan R4). `Driver` (`src/drivers/contract.ts`):
+
+| Member | What it does |
+|---|---|
+| `family` | The family of its boards, `esp` or `generic-serial`; a board names its driver by family. |
+| `capabilities` | `DriverCapabilities`: `reset`, `bootloader`, `flash` (booleans) and `power_cycle` (`emulated` or `none`), which `GET /boards` reports ([the API technical document](api-technical.md#server-routes)). |
+| `match(device)` | Whether the driver may handle the device, from its USB descriptors alone (VID/PID). |
+| `fingerprintOf?(device)` | The fingerprint the descriptors prove without opening the port, or null. An Espressif USB-Serial/JTAG interface (`303a:1001`) reports the chip's MAC as its USB serial (plan KTD4). |
+| `probe(target, call)` | Identifies the board: a `ProbeResult` with `family`, `chip`, `fingerprint` and `flashSize` (bytes, or null). It may reset the board, so the registry never probes a leased one. |
+| `reset`, `enterBootloader`, `flash(target, image, call)` | The board operations of plan U7 and plan U13. `FlashImage` is `{ parts: { offset, data }[] }`. |
+| `erase?`, `readEfuse?` | Optional. `readEfuse` returns the eFuse dump that becomes the board's baseline on first sight. |
+
+Every call gets a `DriverTarget`, `{ port, device }` (`port` is the tty, `/dev/ttyUSB0`), and a `DriverCall`, `{ deadline, signal }`: `deadline` is a time on the server's monotonic clock (`Clock.monotonic()`), and `signal` aborts at the deadline or when the caller gives up (plan R33). A driver that runs a subprocess kills it when `signal` aborts (plan KTD6).
+
+`withDeadline(clock, operation, timeoutMs, run, abort?)` makes the call: it builds the `DriverCall` with `deadline` `timeoutMs` from now, arms a timeout on `clock`, and settles with the first of three things. The driver resolves: its value. The deadline passes: the signal aborts and the promise rejects with a `DriverError` of kind `timeout` and the message `<operation> did not finish within <s> s`, whether or not the driver listened to the signal, so a hung driver never holds a board. The caller's own `abort` signal fires: kind `aborted`, `<operation> was cancelled`. A driver that throws or rejects with anything but a `DriverError` gets a `failed` one with its message. The timeout is cleared on every outcome.
+
+`DriverRegistry` (`new DriverRegistry(drivers)`) holds the drivers most specific first, in the order given, with `genericSerialDriver` always appended last (and dropped from `drivers` if it is there); two drivers of one family throw `DriverRegistry: two drivers for family <family>`. `driversFor(device)` lists the drivers whose `match` holds, in that order, so it always ends with generic-serial; `byFamily(family)` finds a board's driver; `fallback` is generic-serial.
+
+`genericSerialDriver` (docs/spec.md, "Drivers") matches every tty, never opens the port, and identifies nothing: `fingerprintOf` and `probe` both answer `descriptorFingerprint(device)` (see Identity), with `chip` null. Its capabilities are all false (`power_cycle` `none`), and `reset`, `enterBootloader` and `flash` reject with `capability_missing` (`A generic-serial board cannot be reset.`, `… cannot enter a bootloader.`, `… cannot be flashed.`).
+
+`FakeDriver` stands in for the esp driver in tests. It matches `ESP_USB_IDS` (`303a:*`, `10c4:ea60`, `1a86:7523`, `1a86:55d4`, the esp driver's list in docs/spec.md, "Drivers") unless `match` says otherwise, has family `esp` and the capabilities `reset`, `bootloader`, `flash` and `power_cycle` `emulated` by default, and fingerprints a `303a:1001` device whose serial is a MAC by that MAC, as the esp driver will. `answer(usbPath, answer)` scripts how the device at a USB path answers probes: a `FakeChip` (`{ chip, mac, flashSize?, efuse?, efuseFails? }`), `{ fail: message }`, `{ hang: true }` (until the call's signal aborts), or `{ hold: true }` (until the test calls `release(usbPath, answer)`; `held` lists the paths waiting). `readEfuse` (left out with `efuse: false`) answers `efuse`, or `{ mac }`, for the chip the path's last probe found, and fails with `efuseFails`. Every call is recorded in `calls` (`{ op, usbPath, port, aborted }`, `aborted` set once its signal aborts); `callsOf(op)` filters them.
+
+## Identity
+
+A board is its fingerprint (plan KTD4); `src/boards/identity.ts` holds the rules as pure functions.
+
+- Fingerprints are `{ kind, value }`. `mac` (`7c:df:a1:e0:12:34`, lowercase with colons, `normalizeMac`) and `usb-serial` are strong: they follow the board to any slot. `slot` is weak and bound to its slot (`isStrong`).
+- `descriptorFingerprint(device)`, the fingerprint of a board only its USB descriptors identify (generic-serial): `usb-serial` `<vid>:<pid>:<serial>` when the serial is unique, else `slot` `<slot>:<vid>:<pid>`, so two such boards in two slots are two boards and one moved to another slot is a new board. A serial interface other than interface 0 of its USB device (the second port of a CP2105) appends `:<interface number>`, so it is a board of its own.
+- `isUniqueSerial(serial)` is false for a missing serial, one shorter than 4 characters, one character repeated (`0000`, `FFFFFFFF`), and the serials in `JUNK_SERIALS` (`0001`, `0123456789`, `1234`, `123456`, `12345678`, `123456789`, `1234567890`), compared trimmed and case-insensitively ([the decision](../decisions/boards.md#a-usb-serial-identifies-a-board-only-when-it-is-unique)).
+- `boardIdFor(family, chip, fingerprint, attempt = 0)` is `<short chip>-<the first 6 hex digits of the SHA-256 of "<kind>:<value>">`, `c6-a1b2c3`; `attempt` > 0 hashes `<kind>:<value>#<attempt>`, which the registry uses when another fingerprint already has the ID. `shortChip(family, chip)`: `esp32` stays `esp32`, any other `esp32<x>` becomes `<x>` (`s3`, `c3`, `c6`, `h2`), generic-serial is `serial`, and a board without a chip uses its family without characters other than letters and digits.
+- `removalWaits({ interfaceType, leased, operation })`: a removed interface waits `REENUMERATION_GRACE_MS` (10 s) before it counts while a driver operation runs on its board, and while the board has an active lease and the interface is native USB (`NATIVE_INTERFACES`: `usb-serial-jtag`, `usb-cdc`), which goes away on every reset of the chip.
+- `returningStatus({ status, family, leased })`, the status of a board that comes back: `tainted` stays `tainted`, a board with an active lease is `leased`, a generic-serial board `unidentified`, any other `free`. The lease engine turns `free` and `unidentified` into `cleaning` for a board with `needs_cleanup` ([the leases technical document](leases-technical.md)).
+
+## The board registry
+
+`new BoardRegistry({ repo, engine, drivers, clock?, logger?, probeTimeoutMs?, efuseTimeoutMs?, graceMs? })` (defaults `systemClock`, `consoleLogger`, `PROBE_TIMEOUT_MS` 30 s, `EFUSE_TIMEOUT_MS` 30 s, `REENUMERATION_GRACE_MS` 10 s). It writes board rows through the lease engine's scheduler, so each change is one transaction whose events reach subscribers after the commit (plan KTD2); statuses change through `engine.setBoardStatus` and leases end through `engine.endLease`, so the queue and cleanup react as for any other change. In memory it keeps the devices it follows by key, the present interfaces of each board (one device per interface type), the probe queue, the open re-enumeration windows, and the driver operations running per board.
+
+`handle(event)` is the device source's listener and never throws: a failure is logged as `board registry: <event type> failed:` with the error. `hub-added` calls `recordHub`; `hub-removed` changes nothing; `added` and `removed` follow the rules below.
+
+### A device appears
+
+The first rule that applies decides, for a device whose key the registry does not follow yet:
+
+1. A re-enumeration window is open in the device's slot (see A device goes away). For a device that was being probed, the probe goes on with the new appearance. For a board, the device is that board's interface, even with another VID/PID or interface type (docs/spec.md, "Firmware that takes over native USB"), unless the first matching driver's `fingerprintOf` proves a strong fingerprint other than the board's: the board then counts as gone from the slot (its lease ends `board_replaced`) and the device goes on to the next rules.
+2. A board with an active lease and no interface present had an interface of the device's type, VID/PID and USB serial last seen in this slot, and the descriptors prove no other strong fingerprint: the device is that board's interface, without a probe, and the board gets `returningStatus` (`leased`, or `tainted` for a tainted one). This is a manual hold whose board was unplugged, or a lease that restart recovery keeps (plan U10 matches leased boards by slot and USB serial only).
+3. The first driver in `driversFor(device)` proves a fingerprint with `fingerprintOf` and a board has it: the device is linked to that board without a probe. A board that was absent gets `returningStatus`; one that is present gets another interface (the native interface of a DevKit whose UART was probed). A board that has no eFuse baseline yet, is absent and has no active lease, and whose driver reads eFuses, goes through the probe queue instead, so its baseline is read first.
+4. The first driver is generic-serial (no other matches): a new generic-serial board with `descriptorFingerprint(device)`, `probing`, then `unidentified`, without a probe. (A known one was linked by rule 3.)
+5. Otherwise the device joins the probe queue, with the drivers that match it other than generic-serial.
+
+After rules 2, 3 and 4, and after a probe, the slot is checked for a replaced board (see Replaced boards).
+
+### The probe queue
+
+One queue for the whole farm, probed one at a time, because only a probe tells that two unknown devices are the same chip (plan KTD4). The queue starts on a microtask after the event that filled it, so the whole first scan is queued before the first probe. The next entry is one whose probe already ended while its device was away (below), else the oldest whose descriptors prove no fingerprint, else the oldest: on a DevKit plugged in through UART and native USB, the UART is probed first and the native interface, whose serial is the MAC the probe found, is then linked without a second probe.
+
+For each entry:
+
+1. If its descriptors prove a fingerprint that a board now has, it is linked as in rule 3 (the eFuse baseline read first if the board needs one).
+2. The candidate, a board with no interface present and no active lease, not `tainted`, whose interface of this type and VID/PID was last seen in this slot, is set `probing` (`offline` → `probing`).
+3. Each matching driver's `probe` runs through `withDeadline` with `probeTimeoutMs`, on the device's tty, until one succeeds. A failure is logged and the next driver is tried; generic-serial is the fallback when none succeeds (docs/spec.md, "Flow after plug-in", step 6): the board gets `descriptorFingerprint(device)` and becomes `unidentified`. A probe past its deadline is aborted and counts as a failure, so the device never stays in `probing`.
+4. The board with the probed fingerprint gets the device as an interface, its `chip` and `flash_size` updated when the probe reports others, or a new board is added in `probing`. The candidate, if it was another board and is still `probing`, goes back to `offline`.
+5. A board that was absent or is new then settles: when it has no active lease, is not `tainted`, has no `efuse_baseline` and its driver has `readEfuse`, the eFuse dump is read with `operate` (`efuseTimeoutMs`) and stored in `efuse_baseline` and `efuse_baseline_at`; a failure makes it `error` with detail `efuse_baseline_failed`. Then it gets `returningStatus`: a new ESP board goes `probing` → `free`.
+
+A device removed while queued leaves the queue. One removed while it is probed gets a 10 s window like a known board (plan KTD4); a device back in its slot within it continues the probe. A probe that ends while its device is away (esptool's reset at the end of a probe re-enumerates native USB) keeps its result in the entry, and nothing is written until the device comes back: within the window, the entry goes first in the queue and steps 4 and 5 apply to the new appearance. When the window ends without the device, the probe is aborted (if it still runs) and its result dropped, and the candidate returns to `offline`. When the registry stops during a probe, nothing is written.
+
+### New boards
+
+A new board gets its ID from `boardIdFor` (the next `attempt` while another board has the ID), and is written in one command with status `probing`, `recoverable` true when its first interface is `uart`, `flash_size`, `last_slot_id`, `first_seen_at` and `last_seen_at`; a `board_settings` row with the defaults (no tags); a `board_health` row with `scope` `fingerprint`, or `slot` for a slot fingerprint, and `since` now; and its `board_interface` row. It emits `board.added`.
+
+### Board interfaces
+
+Each board has one `board_interface` row per interface type (`board_interface_board_type`), written on every attach with the device's slot, VID/PID, USB serial and `last_seen_at`; the row of an interface type the board no longer shows stays, with `present: false` in `GET /boards`. Attaching also sets the board's `last_slot_id` to the slot of its preferred present interface, `last_seen_at`, and `recoverable` true once the board has a `uart` interface. A device of an interface type for which the board already has another device present is ignored with a warning (two boards cannot share a strong fingerprint, so this means two devices report the same serial).
+
+`preferredInterface(boardId)` is the first present interface in `TUNNEL_ORDER` (`uart`, `usb-serial-jtag`, `usb-cdc`). `BoardPresence`, which `GET /boards` reads ([the API technical document](api-technical.md#server-routes)): `isPresent(boardId)` (an interface present, or a re-enumeration window open), `interfaceOf(boardId, type)` (the device while present, with its tty), and `capabilities(family)` (the family's driver's `DriverCapabilities`).
+
+### A device goes away
+
+A device the registry does not follow is ignored. For an interface of a board, the interface is no longer present, and:
+
+- When `removalWaits` holds (a driver operation runs on the board, or the board has an active lease and the interface is native USB), a window of `graceMs` opens in the slot. A lease in state `active` becomes `reenumerating` (plan, lease lifecycle) and `active` again when the window closes. No event is emitted while the window is open, and the board still counts as present. A device back in the slot within the window is the same board (rule 1): there is no `board.removed`, and `board.interface_changed` only when the interface's type, slot, VID/PID or tty differ from before. When the window ends, the interface counts as gone.
+- Otherwise the interface is gone at once.
+
+An interface that is gone leaves a board with another interface present with `board.interface_changed`. A board with none left becomes `offline` (a `tainted` one stays `tainted`, [the decision](../decisions/boards.md#a-tainted-board-stays-tainted-while-it-is-unplugged)), its `last_seen_at` is set and `board.removed` is emitted; then its active lease ends `board_removed` (`board_replaced` when rule 1 found another board), unless it is a manual hold, which outlives the board's absence (plan R9). The status changes before the lease ends, so the engine marks the board `needs_cleanup` without starting a cleanup on an absent board; the cleanup runs when it comes back.
+
+### Replaced boards
+
+After a device in a slot turned out to be a board (rules 3 and 4, a probe), every other board with an active lease that is not a hold, no interface present, and an interface last seen in that slot was replaced: its lease ends `board_replaced` (docs/spec.md, "Flow after plug-in", step 5), with a warning in the log. Rule 1 covers the same case inside a window.
+
+### Startup
+
+`reconcile()`, called once the first scan has been handled, sets every board that is not present and not `offline` or `tainted` to `offline`, except a board whose active lease is not a hold: restart recovery (plan U10) decides about those. A board whose device waits in the probe queue is set `offline` too, and `probing` when its probe starts.
+
+### Driver operations
+
+`operate(boardId, operation, timeoutMs, run, signal?)` runs `run(driver, target, call)` through `withDeadline` on the board's preferred present interface with the board's driver (generic-serial for a family without one), and rejects with a `failed` `DriverError` `board <id> has no interface present` without one. While it runs, any removed interface of the board waits 10 s, because the operation may reset the board. The registry uses it for the eFuse baseline; plan U7 and plan U13 use it for flash and reset.
+
+`settled()` resolves once the probe queue is empty and no probe or eFuse read runs. `stop()` stops handling events, clears every window, and aborts queued and running probes (including one whose device is away in its window) and the eFuse read of the baseline; an aborted probe writes nothing. `startServer`'s `close` calls `stop()` and waits for `settled()` before it stops the engine and closes the database.
+
+### Events of boards
+
+| Event | Emitted when | `board_id` / `lease_id` columns |
+|---|---|---|
+| `board.added` (the full board) | A new board is written (status `probing`), and a board that was absent gets an interface again. | the board / none |
+| `board.removed` | A board's last interface is gone (no window open). | the board / none |
+| `board.interface_changed` | A present board gets another interface, loses one while another stays, or gets one back from a window with another type, slot, VID/PID or tty. `leaseId` is its active lease or null, `interfaces` as `GET /boards` shows them, `interface` the preferred present one. | the board / its active lease, so only the lease's owner sees the event ([the decision](../decisions/api.md#an-agent-sees-the-events-of-its-own-leases-and-tickets-and-of-boards)) |
+| `board.status` | Every status change, emitted by the lease engine. | the board / none |
 
 ## Interfaces
 
@@ -126,6 +241,23 @@ type SourceEvent =
 
 `HubInfo` is `{ path, vid, pid, product, usb3Twin, slots }`; `SlotInfo` is `{ id, hubPath, port, usb3Twin }`, where `usb3Twin` is written `<hub path>:<port>` (`2-2.1:3`), the form uhubctl needs as `-l <hub> -p <port>`. `IgnoredDevice` is `{ tty, usbPath, vid, pid, reason }` and `SkippedHub` is `{ path, vid, pid, reason }`. `Topology` is `{ hubs, slots, devices, ignored, skippedHubs }`.
 
+```ts
+interface Driver {
+  readonly family: string;
+  readonly capabilities: DriverCapabilities;
+  match(device: SerialDevice): boolean;
+  fingerprintOf?(device: SerialDevice): Fingerprint | null;
+  probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult>;
+  reset(target: DriverTarget, call: DriverCall): Promise<void>;
+  enterBootloader(target: DriverTarget, call: DriverCall): Promise<void>;
+  flash(target: DriverTarget, image: FlashImage, call: DriverCall): Promise<void>;
+  erase?(target: DriverTarget, call: DriverCall): Promise<void>;
+  readEfuse?(target: DriverTarget, call: DriverCall): Promise<unknown>;
+}
+
+type DriverCall = { deadline: number; signal: AbortSignal };
+```
+
 `LinuxDeviceSourceOptions`: `sysRoot` (default `/sys`), `logger` (default `consoleLogger`), `clock` (default `systemClock`; timers are unref'd), `spawnMonitor` (default spawns `udevadm`), `rescanIntervalMs` (default 30000), `settleMs` (default 100), `read` (default `readSysfs`). `LinuxDeviceSource.scan()` is public so tests can run a scan and wait for it.
 
 ## Configuration
@@ -151,7 +283,15 @@ Log lines, verbatim (`<…>` is filled in):
 | warn | `udevadm monitor failed: <message>; restarting it in <s> s` | Spawning it failed for another reason. |
 | warn | `udevadm: <line>` | A line udevadm wrote to stderr. |
 | error | `sysfs scan of <sysRoot> failed:` with the error | A read threw; the previous topology stays, and a scan asked for meanwhile still runs. |
-| error | `device event listener failed:` with the error | The listener threw (in the server: `recordHub` failed); the other events are still delivered. |
+| error | `device event listener failed:` with the error | The listener threw; the other events are still delivered. The server's listener does not throw: the board registry logs its own failures (below). |
+| info | `board added: <id>, <family>[ <chip>], <kind> <value>, <type> in slot <slot> on <tty>`, e.g. `board added: c6-1a2b3c, esp esp32c6, mac 7c:df:a1:00:00:01, uart in slot 1-2.1:3 on /dev/ttyUSB0` | A new board was written. |
+| info | `board <id>: <type> interface in slot <slot> on <tty>` | A known board came back, got another interface, or shows a re-enumerated one differently. |
+| info | `board removed: <id> from slot <slot>` | A board's last interface is gone. |
+| warn | `probe of <tty> in slot <slot> by the <family> driver failed: <message>`, e.g. `… failed: probe did not finish within 30 s` | A probe failed or passed its deadline; the next driver, or generic-serial, follows. |
+| warn | `eFuse baseline of board <id> failed: <message>` | The eFuse read of a board without a baseline failed; the board is `error`, detail `efuse_baseline_failed`. |
+| warn | `board <id> in slot <slot> was replaced by board <id>; lease <lease> ends` | Another board turned up in the slot of a leased board that is away (see Replaced boards). |
+| warn | `device ignored: <tty> in slot <slot>, because board <id> already has a <type> interface on <tty> in slot <slot>` | Two devices report the same strong fingerprint. |
+| error | `board registry: <event type> failed:`, `board registry: probe of <tty> in slot <slot> failed:`, `board registry: re-enumeration window failed:`, `board registry:`, each with the error | A failure inside the registry (a database error, a call the lease engine refused); the next event is handled. |
 
 On a platform other than Linux, `boardyard serve` starts no source and logs `device detection is off: it reads Linux sysfs and udev, and this is <platform>` ([the server technical document](server-technical.md#the-boardyard-command)).
 
@@ -162,11 +302,14 @@ On a platform other than Linux, `boardyard serve` starts no source and logs `dev
 | `packages/server/test/devices/topology.test.ts` | `readSysfs` on the fixture (devices, hub ports with their peers, only USB ttys, the interface number and driver; an empty snapshot without sysfs). `buildTopology` on it: the seven UH720 slots `1-2:2..4` and `1-2.1:1..4` and no `1-2:1`; the hubs' identity and USB3 twins, the USB3 halves not listed; the CP2102 at `1-2.1.3` in slot `1-2.1:3` with every field; an ESP32-S3 on UART (CH343) and native USB as two devices in `1-2:2` and `1-2:3` with their interface types; the FTDI adapter in a root port ignored and the USB stick absent; a device on the USB3 side (`2-2.1.4`) in slot `1-2.1:4`; a tty whose device is missing neither a device nor ignored. Two Raspberry Pi 4 trees on `FakeDeviceSource`, plus a two-chip VIA hub (`2109:2817`/`2109:0817`) in socket 1, which gets no twins although it shares the VL805's vendor: the UH720 in socket 2 without peer links (seven slots without twins, the VL805 and both USB3 halves skipped, a device on the USB3 side and one in a socket of the Pi ignored) and in socket 1 with the peers the kernel inherits from `usb1-port1` (no link trusted, seven slots). A peer of another vendor or on another SuperSpeed hub not trusted; a hub in a `hardwired` root port taken for the host's, one in a `hotplug` one-port root hub for the farm's. The capture from a Linux laptop: the seven slots with their twins, the hubs' identity, the CH340 board in `1-2.1:3`, nothing ignored or skipped, the `connect_type` values; its `udevadm monitor` log, parsed with `UdevMonitorParser`, has one tty `add` and `remove` per socket from left to right, each in a slot. `parentPort`, `compareSlotIds`, `compareTtys`, `interfaceTypeOf`. |
 | `packages/server/test/devices/fake-source.test.ts` | The events of `FakeDeviceSource`: hubs and slots at start, devices present at start after their hubs, `added` for a CP2102 at `1-2.1.3` with its log line, `removed` on unplug, the ESP32-S3 case, the USB3 side, a root-port device ignored and logged once, a re-enumeration with another VID/PID as `removed` then `added`, two ttys of one device, unplugging the UH720 (devices first, then both hubs), a port that becomes a slot when the hub behind it goes, a listener that throws, everything reported again on a start after `stop`, a skipped hub and a device in a socket of the host logged, nothing after `stop`. |
 | `packages/server/test/devices/linux-source.test.ts` | `UdevMonitorParser` on the recorded log, split across chunks. `LinuxDeviceSource` on a copy of the fixture with a fake udevadm and `FakeClock`: the first scan before `start` resolves (and the ignored device logged); a udev event followed by a scan after `SETTLE_MS`, for an unplug and a plug into another port; a change without an event found by the periodic scan; restarts after an exit with 1 s then 2 s; no udevadm (`ENOENT`) with the periodic scan still working; udevadm's stderr logged; the whole first scan again on a start after `stop`; a scan asked for during one whose read failed still run; nothing after `stop`. |
+| `packages/server/test/boards/identity.test.ts` | Board IDs of the form `<short chip>-<6 hex>`, the same for the same fingerprint and parsed by `BoardIdSchema`, another for a later attempt; the short chips; junk, short and repeated serials; `normalizeMac`; slot-bound fingerprints for devices without a unique serial (two slots, two fingerprints), roaming ones with a unique serial, a second interface of one device; `removalWaits`; `returningStatus`. |
+| `packages/server/test/drivers/contract.test.ts` | `withDeadline`: the deadline passed to the driver and the result; the signal aborted and a `timeout` error at the deadline though the driver ignores it; `aborted` when the caller's signal fires; a driver's own error and a synchronous throw as `failed`; no timeout left behind. |
+| `packages/server/test/boards/registry.test.ts` | `BoardRegistry` on `FakeDeviceSource.uh720()`, `FakeDriver`, the lease engine and `FakeClock`: a board never seen gets `c6-<6 hex>`, `board.added` in `probing`, then `free`, its eFuse baseline and log line; a tty no driver matches as an unidentified generic-serial board without a probe; a failed probe and a probe past its deadline (aborted) as generic-serial `unidentified`; a known board `probing` during its probe after a replug and `offline` again when the probe finds another; a failed eFuse baseline as `error`, and read again when a native board comes back; a board replugged into another slot keeping its ID and tags, with `board.removed` and a second `board.added`; two CH340 boards without a serial with two IDs and a new ID after a move; a strong generic-serial fingerprint found again in another slot; a free native board taken out at once and linked back without a probe; `reconcile` marking an absent board `offline`; a DevKit on UART and native USB at startup as one board with two interfaces and one probe; the board kept on its UART when the native interface goes. During a lease: a native board back within 10 s without `board.removed` (`reenumerating` meanwhile), nothing emitted when it comes back on the same tty, another VID/PID as the same board with `board.interface_changed` and its `lease_id` column (AE1), `board_removed` after 10 s without a cleanup started, a UART board's lease ended at once, `board_replaced` for another MAC in the window and for another board in the slot of a leased board that is away, a held board back in its hold without a probe. A queued probe dropped on removal, a probe that continues after a re-enumeration and one discarded after 10 s, a probe that ends while its device is away (dropped when the device stays away, with the candidate `offline` and not present; applied to the new tty when it comes back, with `board.removed` on the next unplug), nothing written or logged as an error when the registry stops during a probe, and a probe whose device is away aborted at stop without waiting for its deadline, the window of a driver operation. `GET /boards` through `startServer`: the plugged boards with their tty, capabilities from the driver, and an unplugged board `offline` with no tty. |
 | `packages/server/test/devices/hubs.test.ts` | `recordHub`: a new hub and its slots once, with the slot defaults; another hub at the same path replacing the identity and starting its slots' backend, verdict and state over. `startServer` with `FakeDeviceSource.uh720()`: hubs and slots in the database with their USB3 twins, the log lines of hubs and devices (the first scan before the `listening on` line), the warning for a replaced hub across a restart, nothing after `close`. |
 
 There are two fixtures, each a `sys/` tree (attribute files and relative symlinks, laid out like the kernel's) with a `udevadm-monitor.txt` and a `README.md` that lists what it holds. `packages/server/test/fixtures/sysfs-uh720-captured/` was captured on a Linux laptop with the UH720 and one ESP32 (CH340) board. `packages/server/test/fixtures/sysfs-uh720/` is written by hand after the spec's port map, for what one board on that laptop cannot show (an ESP32-S3 on two connectors, an adapter in a root port, a USB3-side device); its hub tree matches the capture ([the decision](../decisions/boards.md#the-uh720-fixture-is-written-by-hand-until-it-is-captured-on-the-rpi)). `packages/server/test/fixtures/capture-sysfs.sh` copies the same files from a real host, and puts a `.keep` in every directory it leaves empty, because git keeps no empty directory.
 
-Not covered by the tests: a real `udevadm` and a real kernel. They were checked once by hand on that laptop: `LinuxDeviceSource` with the real `udevadm`, and `boardyard serve` in a `node:24` container with `--network host` and `/run/udev` mounted read-only, logged one `device added` and one `device removed` per socket, found the board again after a restart, and wrote the two hubs and seven slots; the Raspberry Pi 4 is left to plan U21's hardware checklist. The tests also leave out the default `spawnMonitor` and `boardyard serve` choosing the Linux source (they call `startServer`), both of which that run used, and a failing `readSysfs` (it catches its own read errors; the test injects a failing `read`).
+Not covered by the tests: a real driver probing real hardware (the esp driver is plan U7's), and the board registry against real re-enumeration timing. Also not covered: a real `udevadm` and a real kernel. They were checked once by hand on that laptop: `LinuxDeviceSource` with the real `udevadm`, and `boardyard serve` in a `node:24` container with `--network host` and `/run/udev` mounted read-only, logged one `device added` and one `device removed` per socket, found the board again after a restart, and wrote the two hubs and seven slots; the Raspberry Pi 4 is left to plan U21's hardware checklist. The tests also leave out the default `spawnMonitor` and `boardyard serve` choosing the Linux source (they call `startServer`), both of which that run used, and a failing `readSysfs` (it catches its own read errors; the test injects a failing `read`).
 
 ## See also
 

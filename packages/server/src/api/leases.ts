@@ -20,6 +20,7 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
+import type { BoardPresence } from "../boards/registry.ts";
 import type { Queryable } from "../db/repository.ts";
 import { operation } from "../db/schema.ts";
 import type { LeaseView } from "../leases/engine.ts";
@@ -113,10 +114,19 @@ function runningOperations(q: Queryable, leaseIds: readonly string[]): Map<strin
 
 /**
  * The `Lease` answers for engine views, with one query for all their boards and one for their operations: each
- * item with its board, tunnel interface and log cursor.
+ * item with its board, tunnel interface and log cursor. `presence` is the board registry's (see `boardViews`).
  */
-export function leaseResponses(q: Queryable, views: readonly LeaseView[], logCursor: LogCursorSource): Lease[] {
-  const boards = leaseBoards(q, [...new Set(views.flatMap((view) => view.items.map((item) => item.boardId)))]);
+export function leaseResponses(
+  q: Queryable,
+  views: readonly LeaseView[],
+  logCursor: LogCursorSource,
+  presence: BoardPresence | null = null,
+): Lease[] {
+  const boards = leaseBoards(
+    q,
+    [...new Set(views.flatMap((view) => view.items.map((item) => item.boardId)))],
+    presence,
+  );
   const operations = runningOperations(
     q,
     views.map((view) => view.id),
@@ -152,13 +162,18 @@ export function leaseResponses(q: Queryable, views: readonly LeaseView[], logCur
 }
 
 /** The `Lease` answer for one engine view. */
-export function leaseResponse(q: Queryable, view: LeaseView, logCursor: LogCursorSource): Lease {
-  return leaseResponses(q, [view], logCursor)[0] as Lease;
+export function leaseResponse(
+  q: Queryable,
+  view: LeaseView,
+  logCursor: LogCursorSource,
+  presence: BoardPresence | null = null,
+): Lease {
+  return leaseResponses(q, [view], logCursor, presence)[0] as Lease;
 }
 
 export function registerLeaseRoutes(app: OpenAPIHono<AppEnv>, services: () => Services): void {
   app.openapi(createLease, (c) => {
-    const { repo, engine, logCursor } = services();
+    const { repo, engine, logCursor, presence = null } = services();
     const key = c.req.valid("header")["idempotency-key"];
     const outcome = engine.requestLease(
       callerOf(c).owner,
@@ -166,34 +181,34 @@ export function registerLeaseRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
       key === undefined ? {} : { idempotencyKey: key },
     );
     if (outcome.kind === "lease") {
-      return c.json({ kind: "lease" as const, lease: leaseResponse(repo.db, outcome.lease, logCursor) }, 201);
+      return c.json({ kind: "lease" as const, lease: leaseResponse(repo.db, outcome.lease, logCursor, presence) }, 201);
     }
     return c.json({ kind: "ticket" as const, ticket: outcome.ticket }, 202);
   });
 
   app.openapi(listLeases, (c) => {
-    const { repo, engine, logCursor } = services();
+    const { repo, engine, logCursor, presence = null } = services();
     const { active, limit } = c.req.valid("query");
     const leases = engine.listLeases(callerOf(c).owner, active === undefined ? { limit } : { active, limit });
-    return c.json({ leases: leaseResponses(repo.db, leases, logCursor) }, 200);
+    return c.json({ leases: leaseResponses(repo.db, leases, logCursor, presence) }, 200);
   });
 
   app.openapi(getLease, (c) => {
-    const { repo, engine, logCursor } = services();
+    const { repo, engine, logCursor, presence = null } = services();
     const view = engine.useLease(callerOf(c).owner, c.req.valid("param").id);
-    return c.json(leaseResponse(repo.db, view, logCursor), 200);
+    return c.json(leaseResponse(repo.db, view, logCursor, presence), 200);
   });
 
   app.openapi(renewLease, (c) => {
-    const { repo, engine, logCursor } = services();
+    const { repo, engine, logCursor, presence = null } = services();
     const { until } = c.req.valid("json");
     const view = engine.renewLease(callerOf(c).owner, c.req.valid("param").id, until === undefined ? {} : { until });
-    return c.json(leaseResponse(repo.db, view, logCursor), 200);
+    return c.json(leaseResponse(repo.db, view, logCursor, presence), 200);
   });
 
   app.openapi(releaseLease, (c) => {
-    const { repo, engine, logCursor } = services();
+    const { repo, engine, logCursor, presence = null } = services();
     const view = engine.releaseLease(callerOf(c).owner, c.req.valid("param").id);
-    return c.json(leaseResponse(repo.db, view, logCursor), 200);
+    return c.json(leaseResponse(repo.db, view, logCursor, presence), 200);
   });
 }

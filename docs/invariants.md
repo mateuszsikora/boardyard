@@ -25,3 +25,10 @@ Numbered domain rules of boardyard, each enforced by a test it names. How to add
 - **8.** A principal without owner scope never gets an event about another owner's lease or ticket, neither live nor read after a cursor.
   `packages/server/test/api/events.test.ts::sends a client ticket.granted then lease.ended for its lease, and board events, but not other tokens' events`
   `packages/server/test/api/events.test.ts::lists the caller's events and board events after a cursor, and every event to the owner`
+- **9.** The farm never probes a leased board: an interface that comes back in the slot of a leased board belongs to that board, whatever its USB ID, unless its USB descriptors prove another fingerprint, which ends the lease with `board_replaced`.
+  `packages/server/test/boards/registry.test.ts::keeps a native-USB board removed and re-added within 10 s in the same slot, without board.removed`
+  `packages/server/test/boards/registry.test.ts::treats a device with another VID/PID in the same slot as the same board, with board.interface_changed (AE1)`
+  `packages/server/test/boards/registry.test.ts::ends the lease board_replaced when a different fingerprint appears in the slot of the leased board`
+- **10.** A board's ID follows from its fingerprint: the same fingerprint gets the same board, with its tags, in any slot, and a board is never deleted when it is unplugged.
+  `packages/server/test/boards/identity.test.ts::uses the short chip and 6 hex digits of the fingerprint's hash, like c6-a1b2c3`
+  `packages/server/test/boards/registry.test.ts::keeps the ID and tags of a board replugged into another slot`

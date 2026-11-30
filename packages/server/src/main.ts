@@ -19,14 +19,16 @@ import { SERVER_VERSION } from "./api/version.ts";
 import { createApp } from "./app.ts";
 import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
 import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
+import { BoardRegistry } from "./boards/registry.ts";
 import { type Clock, systemClock } from "./clock.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/client.ts";
 import { MigrationError } from "./db/migrate.ts";
 import { Repository } from "./db/repository.ts";
-import { recordHub } from "./devices/hubs.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
-import { type DeviceSource, describeEvent, type SourceEvent } from "./devices/source.ts";
+import { type DeviceSource, describeEvent } from "./devices/source.ts";
+import type { Driver } from "./drivers/contract.ts";
+import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
@@ -43,6 +45,11 @@ export type StartOptions = {
   resolve?: PrincipalResolver;
   /** Where USB devices come from; `boardyard serve` passes the Linux source. Without one, no device is seen. */
   devices?: DeviceSource;
+  /**
+   * The drivers, most specific first; generic-serial is always added last. None by default until the esp driver
+   * (plan U7), so every tty becomes a generic-serial board; tests pass the fake driver.
+   */
+  drivers?: readonly Driver[];
 };
 
 export type RunningServer = {
@@ -53,6 +60,8 @@ export type RunningServer = {
   readonly engine: LeaseEngine;
   readonly repo: Repository;
   readonly devices: DeviceSource | null;
+  /** Turns device events into boards (plan U6). */
+  readonly boards: BoardRegistry;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
   /**
@@ -101,23 +110,11 @@ function listen(server: Server, port: number, host: string): Promise<AddressInfo
   });
 }
 
-/** Logs a device or hub event, and records a hub and its slots in the database when it appears (plan U5). */
-function onDeviceEvent(event: SourceEvent, repo: Repository, clock: Clock, logger: Logger): void {
-  logger.info(describeEvent(event));
-  if (event.type !== "hub-added") return;
-  const { replaced } = recordHub(repo, event.hub, clock.now());
-  if (replaced !== null) {
-    logger.warn(
-      `hub at ${event.hub.path} changed from ${replaced.vid}:${replaced.pid} to ${event.hub.vid}:${event.hub.pid}; ` +
-        "the power settings of its slots start over",
-    );
-  }
-}
-
 /**
  * Starts the server: refuses without BOARDYARD_INSECURE_OPEN=1 (M1 has no authentication), binds the admin socket
- * (the claim on the data directory), opens and migrates the database, starts the lease engine and the device
- * source, then answers on the admin socket as the owner and serves the app over HTTP. Logs the open-mode warning
+ * (the claim on the data directory), opens and migrates the database, starts the lease engine, then the device
+ * source, whose events are logged and handed to the board registry, which reconciles the boards with the first
+ * scan; then answers on the admin socket as the owner and serves the app over HTTP. Logs the open-mode warning
  * once it listens.
  */
 export async function startServer(config: Config, options: StartOptions = {}): Promise<RunningServer> {
@@ -134,6 +131,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let database: Awaited<ReturnType<typeof openDatabase>> | undefined;
   let engine: LeaseEngine | undefined;
   let devices: DeviceSource | undefined;
+  let boards: BoardRegistry | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -157,6 +155,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           }),
     ]);
     await devices?.stop();
+    // The registry's aborted probes and eFuse reads return before the engine and the database close.
+    boards?.stop();
+    await boards?.settled();
     engine?.stop();
     database?.close();
   };
@@ -170,13 +171,24 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       onError: (error) => logger.error("lease engine:", error),
     });
     engine.start();
+    const registry = new BoardRegistry({
+      repo,
+      engine,
+      drivers: new DriverRegistry(options.drivers ?? []),
+      clock: options.clock ?? systemClock,
+      logger,
+    });
+    boards = registry;
     if (options.devices !== undefined) {
       devices = options.devices;
-      const clock = options.clock ?? systemClock;
-      await devices.start((event) => onDeviceEvent(event, repo, clock, logger));
+      await devices.start((event) => {
+        logger.info(describeEvent(event));
+        registry.handle(event);
+      });
     }
+    registry.reconcile();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
-    const services = { repo, engine, events, logCursor: emptyLogCursors };
+    const services = { repo, engine, events, logCursor: emptyLogCursors, presence: registry };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
     // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.
@@ -196,6 +208,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       engine,
       repo,
       devices: devices ?? null,
+      boards: registry,
       events,
       close,
     };

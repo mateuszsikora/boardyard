@@ -15,6 +15,7 @@ import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
 import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
+import type { BoardPresence } from "./boards/registry.ts";
 import type { Repository } from "./db/repository.ts";
 import type { EventBus } from "./events/bus.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
@@ -31,10 +32,17 @@ export type AppEnv = {
 };
 
 /**
- * The state the handlers work on: the database, the lease engine, the live events for `WS /events`, and where each
- * board's session log ends (`emptyLogCursors` until plan U8).
+ * The state the handlers work on: the database, the lease engine, the live events for `WS /events`, where each
+ * board's session log ends (`emptyLogCursors` until plan U8), and which board interfaces are present (the board
+ * registry, plan U6; without one, every board that is not `offline` counts as present).
  */
-export type Services = { repo: Repository; engine: LeaseEngine; events: EventBus; logCursor: LogCursorSource };
+export type Services = {
+  repo: Repository;
+  engine: LeaseEngine;
+  events: EventBus;
+  logCursor: LogCursorSource;
+  presence?: BoardPresence;
+};
 
 export type AppOptions = {
   resolve: PrincipalResolver;

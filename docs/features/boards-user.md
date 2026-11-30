@@ -1,6 +1,6 @@
 # Boards and slots
 
-The farm finds the boards plugged into its USB hubs by itself: there is nothing to configure. Each hub socket is a slot with a name taken from the USB tree, and every serial device the server sees is reported with its slot. Today the server logs what it finds and remembers the hubs and slots; the board list (`GET /api/v1/boards`) does not show the devices yet.
+The farm finds the boards plugged into its USB hubs by itself: there is nothing to configure. Each hub socket is a slot with a name taken from the USB tree, every serial device the server sees is reported with its slot, and each becomes a board in the board list (`GET /api/v1/boards`), which keeps a board while it is unplugged.
 
 ## Slots
 
@@ -39,13 +39,49 @@ A device that is not in a slot is logged once, for example `device ignored: /dev
 
 The server also logs, once, each hub it does not use for slots: the computer's own hub chip (`hub skipped: 1-1, 2109:3431, because it is a hub of the host, whose sockets are not slots` on a Raspberry Pi 4), and on some computers the USB 3 half of a hub (`hub skipped: 2-2, 0bda:0411, because it is the USB3 half of a hub whose USB2 half could not be matched, and a USB3 port alone is not a slot`). Neither changes which slots the hub's sockets are.
 
+## Boards
+
+Every serial device in a slot belongs to a board, and a board is what the farm knows it by, its fingerprint: the chip's MAC for an ESP board, or for any other device its USB serial number when that is unique. A board's ID is made from its fingerprint and its chip, for example `c6-a1b2c3` for an ESP32-C6 (`esp32`, `s3`, `c3`, `c6`) or `serial-4f09d2` for a device no driver identifies, so the same board always has the same ID.
+
+Today the server has no ESP driver yet, so every device shows as a `generic-serial` board with status `unidentified`, which only `{"family": "generic-serial"}` selectors get. ESP boards get their chip, MAC and `c6-…` IDs once the esp driver exists (plan U7). The `serial-…` boards they were until then stay in the list as `offline`, and the ESP boards appear as new boards. Nothing set on them is lost, because tags and notes can be set only from M2 on.
+
+What happens when a board is plugged in:
+
+1. The board is identified: an ESP board by a short probe that resets it (`probing`), then its eFuses are read once, the first time the farm sees it. Boards are probed one at a time.
+2. A board the farm knows comes back with its ID, its tags and its history, in any slot, because those follow the fingerprint.
+3. A new board gets a new ID and becomes `free` (an ESP board) or `unidentified`.
+4. A device that cannot be identified (the probe fails or takes longer than 30 seconds) becomes a `generic-serial` board, `unidentified`.
+
+A device without a unique USB serial (most CH340 adapters have none, and many CP2102 report `0001`) cannot be told apart from another of its kind, so as a generic-serial board it is bound to its slot: two of them in two slots are two boards, and one moved to another slot is a new board with a new ID. ESP boards do not have this problem, since their MAC identifies them.
+
+An ESP32-S3 or similar DevKit plugged in through both its UART and its native USB connector is one board with two interfaces: the native one is recognised by the MAC it reports, without a second probe. `GET /boards` lists each interface with its slot, its device node (`/dev/ttyUSB0`) and whether it is present, and marks the board `recoverable` when it has a UART interface, which firmware cannot take over.
+
+The server logs each change, for example:
+
+```text
+board added: c6-1a2b3c, esp esp32c6, mac 7c:df:a1:00:00:01, uart in slot 1-2.1:3 on /dev/ttyUSB0
+board c6-1a2b3c: usb-serial-jtag interface in slot 1-2:2 on /dev/ttyACM0
+board removed: c6-1a2b3c from slot 1-2.1:3
+```
+
+## Unplugging boards
+
+An unplugged board stays in the board list as `offline`, with its tags, and comes back when it is plugged in again. A board that is `tainted` (its eFuses changed after a lease) stays `tainted` while it is unplugged and after it comes back, so plugging it in again does not put it back in the pool.
+
+- Unplugging a leased board ends its lease with `board_removed`, and the board is cleaned when it comes back.
+- A board on native USB disappears and comes back every time its chip resets. During a lease, and while the farm runs an operation on any board, the farm waits 10 seconds for it to return in the same slot: it is then the same board, the lease goes on, and nothing is reported as removed. If it comes back with another USB ID (firmware with its own USB stack), it is still the same board and the lease's owner gets a `board.interface_changed` event.
+- A different board in the slot of a leased board ends that lease with `board_replaced`.
+- A board the owner holds keeps its hold while it is unplugged, and returns to it when it is plugged back.
+
 ## Changing hubs
 
 The server remembers each hub by where it is plugged in and its vendor and product ID. When another kind of hub takes a hub's place, it logs a warning such as `hub at 1-2 changed from 0bda:5411 to 05e3:0610; the power settings of its slots start over`.
 
-## When boards are not detected
+## When boards are not detected or identified
 
 - On a computer that is not Linux, the server logs `WARNING: device detection is off: it reads Linux sysfs and udev, and this is darwin` (or another platform) and sees no devices.
+- A probe that fails is logged, for example `WARNING: probe of /dev/ttyUSB0 in slot 1-2.1:3 by the esp driver failed: probe did not finish within 30 s`, and the device is added as `generic-serial`, `unidentified`. Unplug the board and plug it in again to retry.
+- A board whose eFuses cannot be read the first time is `error` (`WARNING: eFuse baseline of board <id> failed: …`) and is not leased; plugging it in again retries.
 - Without `udevadm` the server logs `WARNING: udevadm not found: hotplug events are off, and devices are found by the sysfs scan every 30 s instead`: a board then shows up within 30 seconds instead of at once.
 
 ## See also

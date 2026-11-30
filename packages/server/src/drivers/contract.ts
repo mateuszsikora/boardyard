@@ -39,7 +39,7 @@ export type DriverCapabilities = {
   power_cycle: "emulated" | "none";
 };
 
-/** An image to write: each part at its flash offset. Plan U7 builds it from a `.bin` or `flasher_args.json`. */
+/** An image to write: each part at its flash offset. `esp/image.ts` builds it from a `.bin` or `flasher_args.json`. */
 export type FlashImage = { parts: { offset: number; data: Uint8Array }[] };
 
 export interface Driver {

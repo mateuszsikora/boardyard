@@ -1,0 +1,467 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { InterfaceType } from "@boardyard/shared";
+import { describe, expect, it } from "vitest";
+import { boardIdFor } from "../../../src/boards/identity.ts";
+import { FakeClock } from "../../../src/clock.ts";
+import type { SerialDevice } from "../../../src/devices/topology.ts";
+import { DriverError, type DriverTarget, withDeadline } from "../../../src/drivers/contract.ts";
+import { EspDriver } from "../../../src/drivers/esp/driver.ts";
+import {
+  cleanOutput,
+  Esptool,
+  esptoolArgs,
+  failureOf,
+  flashSizeBytes,
+  parseChipInfo,
+  parseEfuseSummary,
+  parseVersion,
+} from "../../../src/drivers/esp/esptool.ts";
+import { resetInvocation, resetStrategy } from "../../../src/drivers/esp/reset.ts";
+import { tempDir } from "../../db/helpers.ts";
+
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/esptool");
+const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
+
+type Answer = {
+  version?: string;
+  versionOutput?: string;
+  versionExit?: number;
+  print?: string;
+  stderr?: string;
+  exit?: number;
+  efuse?: string;
+  hang?: boolean;
+  ignoreTerm?: boolean;
+};
+
+/** The fake esptool as a command, and what it logged: one entry per run. */
+function fakeTool(answer: Answer) {
+  const log = join(tempDir("boardyard-esptool-"), "calls.jsonl");
+  writeFileSync(log, "");
+  const command = [process.execPath, join(fixtures, "fake-esptool.ts"), log, JSON.stringify(answer)];
+  const entries = () =>
+    readFileSync(log, "utf8")
+      .split("\n")
+      .filter((text) => text !== "")
+      .map((text) => JSON.parse(text) as { args?: string[]; files?: Record<string, number>; pid?: number });
+  return {
+    command,
+    runs: () => entries().flatMap((entry) => (entry.args === undefined ? [] : [entry])),
+    pid: () => entries().find((entry) => entry.pid !== undefined)?.pid,
+  };
+}
+
+function device(interfaceType: InterfaceType, overrides: Partial<SerialDevice> = {}): SerialDevice {
+  const ids = { uart: ["10c4", "ea60"], "usb-serial-jtag": ["303a", "1001"], "usb-cdc": ["303a", "4001"] }[
+    interfaceType
+  ];
+  return {
+    key: "k",
+    slot: "1-2.1:3",
+    hubPath: "1-2.1",
+    port: 3,
+    usbPath: "1-2.1.3",
+    interfaceNumber: 0,
+    interfaceType,
+    vid: ids[0] ?? "",
+    pid: ids[1] ?? "",
+    serial: null,
+    product: null,
+    manufacturer: null,
+    driver: null,
+    tty: interfaceType === "uart" ? "/dev/ttyUSB0" : "/dev/ttyACM0",
+    busnum: 1,
+    devnum: 5,
+    ...overrides,
+  };
+}
+
+const target = (interfaceType: InterfaceType): DriverTarget => {
+  const dev = device(interfaceType);
+  return { port: dev.tty, device: dev };
+};
+
+const call = () => ({ deadline: 0, signal: new AbortController().signal });
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(condition: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe("parseChipInfo", () => {
+  it("reads chip esp32c6, its base MAC and its flash size from esptool 5's flash-id output", () => {
+    const info = parseChipInfo(fixture("esp32c6-flash-id.txt"));
+    expect(info).toEqual({
+      chip: "esp32c6",
+      description: "ESP32-C6 (QFN40) (revision v0.1)",
+      mac: "40:4c:ca:5a:7b:2c",
+      flashSize: 4 * 1024 * 1024,
+      usbMode: "USB-Serial/JTAG",
+    });
+  });
+
+  it.each([
+    ["esp32-flash-id.txt", "esp32", "a8:42:e3:4b:1c:20", 4, null],
+    ["esp32s3-flash-id.txt", "esp32s3", "f4:12:fa:43:5e:90", 16, null],
+    ["esp32c3-flash-id.txt", "esp32c3", "34:85:18:01:a2:b4", 4, "USB-Serial/JTAG"],
+  ])("reads %s", (file, chip, mac, megabytes, usbMode) => {
+    expect(parseChipInfo(fixture(file))).toMatchObject({ chip, mac, flashSize: megabytes * 1024 * 1024, usbMode });
+  });
+
+  it("reads esptool 4's banner too, and leaves out what is missing", () => {
+    const output = [
+      "esptool.py v4.12.0",
+      "Serial port /dev/ttyUSB0",
+      "Connecting....",
+      "Detecting chip type... ESP32",
+      "Chip is ESP32-D0WD-V3 (revision v3.1)",
+      "Crystal is 40MHz",
+      "MAC: a8:42:e3:4b:1c:20",
+      "Detected flash size: Unknown",
+    ].join("\r\n");
+    expect(parseChipInfo(output)).toEqual({
+      chip: "esp32",
+      description: "ESP32-D0WD-V3 (revision v3.1)",
+      mac: "a8:42:e3:4b:1c:20",
+      flashSize: null,
+      usbMode: null,
+    });
+    expect(parseChipInfo("esptool v5.7.0\n")).toEqual({
+      chip: null,
+      description: null,
+      mac: null,
+      flashSize: null,
+      usbMode: null,
+    });
+  });
+
+  it("takes MAC as the fingerprint on a chip without an EUI-64, which prints no BASE MAC", () => {
+    const output = fixture("esp32-flash-id.txt");
+    expect(output).not.toContain("BASE MAC");
+    expect(parseChipInfo(output).mac).toBe("a8:42:e3:4b:1c:20");
+  });
+
+  it("strips ANSI escapes", () => {
+    expect(cleanOutput("\u001b[1mMAC:\u001b[0m a\r\n")).toBe("MAC: a\n");
+  });
+
+  it("converts flash sizes", () => {
+    expect(flashSizeBytes("512KB")).toBe(512 * 1024);
+    expect(flashSizeBytes("32MB")).toBe(32 * 1024 * 1024);
+    expect(flashSizeBytes("Unknown")).toBeNull();
+  });
+
+  it("gives the board ID c6-<6 hex> from the probed MAC", () => {
+    const info = parseChipInfo(fixture("esp32c6-flash-id.txt"));
+    expect(boardIdFor("esp", info.chip, { kind: "mac", value: info.mac ?? "" })).toMatch(/^c6-[0-9a-f]{6}$/);
+  });
+});
+
+describe("esptool output", () => {
+  it("parses the version of esptool 5 and of esptool 4", () => {
+    expect(parseVersion("esptool v5.7.0\n5.7.0\n")).toEqual({ text: "5.7.0", major: 5 });
+    expect(parseVersion("esptool.py v4.12.0\n4.12.0")).toEqual({ text: "4.12.0", major: 4 });
+    expect(parseVersion("usage: esptool")).toBeNull();
+  });
+
+  it("takes esptool's fatal error, or pySerial's, as the failure", () => {
+    const run = (name: string) => ({
+      code: 2,
+      signal: null,
+      stdout: fixture(`${name}.txt`),
+      stderr: fixture(`${name}.stderr.txt`),
+    });
+    expect(failureOf(run("connect-failed"))).toBe("Failed to connect to Espressif device: No serial data received.");
+    expect(failureOf(run("port-missing"))).toBe("Could not open /dev/ttyUSB0, the port is busy or doesn't exist.");
+    expect(failureOf(run("serial-exception"))).toBe(
+      "device reports readiness to read but returned no data (device disconnected or multiple access on port?)",
+    );
+    expect(failureOf({ code: 2, signal: null, stdout: "", stderr: "ERROR: something new\nHint: x\n" })).toBe(
+      "something new",
+    );
+    expect(failureOf({ code: 1, signal: null, stdout: "", stderr: "Traceback\nOSError: busy\n\n" })).toBe(
+      "OSError: busy",
+    );
+    expect(failureOf({ code: null, signal: "SIGKILL", stdout: "", stderr: "" })).toBe("killed by SIGKILL");
+  });
+
+  it("turns espefuse's JSON summary into each eFuse's raw value", () => {
+    const dump = parseEfuseSummary(fixture("esp32c6-espefuse-summary.json"));
+    expect(Object.keys(dump)).toHaveLength(64);
+    expect(dump.WR_DIS).toBe("0x00000000");
+    expect(dump.SPI_BOOT_CRYPT_CNT).toBe("0x0");
+    expect(dump.BLOCK_KEY0).toMatch(/^0x0{64}$/);
+    expect(parseEfuseSummary('{"A": {"value": 3}}')).toEqual({ A: "3" });
+    expect(() => parseEfuseSummary("Connecting...")).toThrow(/no JSON summary/);
+    expect(() => parseEfuseSummary("{}")).toThrow(/lists no eFuses/);
+  });
+});
+
+describe("reset choices", () => {
+  it("resets UART bridges, USB-Serial/JTAG and other native USB the way each needs", () => {
+    expect(resetStrategy("uart")).toEqual({ before: "default-reset", hardReset: "hard-reset" });
+    expect(resetStrategy("usb-serial-jtag")).toEqual({ before: "usb-reset", hardReset: "hard-reset" });
+    expect(resetStrategy("usb-cdc")).toEqual({ before: "default-reset", hardReset: "watchdog-reset" });
+  });
+
+  it("builds the esptool runs of a reset and of a bootloader entry", () => {
+    expect(esptoolArgs(resetInvocation("run", "/dev/ttyUSB0", "uart"))).toEqual([
+      "--port",
+      "/dev/ttyUSB0",
+      "--before",
+      "default-reset",
+      "--after",
+      "hard-reset",
+      "--no-stub",
+      "chip-id",
+    ]);
+    expect(esptoolArgs(resetInvocation("bootloader", "/dev/ttyACM0", "usb-serial-jtag"))).toEqual([
+      "--port",
+      "/dev/ttyACM0",
+      "--before",
+      "usb-reset",
+      "--after",
+      "no-reset",
+      "--no-stub",
+      "chip-id",
+    ]);
+  });
+});
+
+describe("EspDriver", () => {
+  it("matches the spec's USB IDs and fingerprints USB-Serial/JTAG by the MAC in its serial", () => {
+    const driver = new EspDriver();
+    expect(driver.match(device("uart"))).toBe(true);
+    expect(driver.match(device("uart", { vid: "1a86", pid: "7523" }))).toBe(true);
+    expect(driver.match(device("uart", { vid: "1a86", pid: "55d4" }))).toBe(true);
+    expect(driver.match(device("uart", { vid: "1a86", pid: "55d3" }))).toBe(true);
+    expect(driver.match(device("usb-cdc"))).toBe(true);
+    expect(driver.match(device("uart", { vid: "0403", pid: "6001" }))).toBe(false);
+    expect(driver.fingerprintOf(device("usb-serial-jtag", { serial: "40:4C:CA:5A:7B:2C" }))).toEqual({
+      kind: "mac",
+      value: "40:4c:ca:5a:7b:2c",
+    });
+    expect(driver.fingerprintOf(device("uart", { serial: "0001" }))).toBeNull();
+    expect(driver.fingerprintOf(device("usb-serial-jtag", { serial: "12345678" }))).toBeNull();
+    expect(driver.fingerprintOf(device("usb-serial-jtag"))).toBeNull();
+    expect(driver.capabilities).toEqual({ reset: true, bootloader: true, flash: true, power_cycle: "emulated" });
+  });
+
+  it("probes an ESP32-C6 on USB-Serial/JTAG: chip, MAC fingerprint and flash size, checking the version once", async () => {
+    const tool = fakeTool({ print: "esp32c6-flash-id.txt" });
+    const driver = new EspDriver({ esptool: tool.command });
+    const result = await driver.probe(target("usb-serial-jtag"), call());
+    expect(result).toEqual({
+      family: "esp",
+      chip: "esp32c6",
+      fingerprint: { kind: "mac", value: "40:4c:ca:5a:7b:2c" },
+      flashSize: 4 * 1024 * 1024,
+    });
+    await driver.probe(target("usb-serial-jtag"), call());
+    expect(tool.runs().map((run) => run.args)).toEqual([
+      ["version"],
+      ["--port", "/dev/ttyACM0", "--before", "usb-reset", "--after", "hard-reset", "flash-id"],
+      ["--port", "/dev/ttyACM0", "--before", "usb-reset", "--after", "hard-reset", "flash-id"],
+    ]);
+  });
+
+  it("fails a probe with esptool's error, and when the output has no MAC", async () => {
+    const failing = new EspDriver({ esptool: fakeTool({ print: "connect-failed.txt", exit: 2 }).command });
+    await expect(failing.probe(target("uart"), call())).rejects.toMatchObject({
+      name: "DriverError",
+      kind: "failed",
+      operation: "probe",
+      message: "esptool flash-id failed: Failed to connect to Espressif device: No serial data received.",
+    });
+    const unplugged = new EspDriver({ esptool: fakeTool({ print: "serial-exception.txt", exit: 2 }).command });
+    await expect(unplugged.probe(target("usb-serial-jtag"), call())).rejects.toMatchObject({
+      message:
+        "esptool flash-id failed: device reports readiness to read but returned no data (device disconnected or multiple access on port?)",
+    });
+    const secure = new EspDriver({ esptool: fakeTool({ print: "secure-download-mode.txt", exit: 2 }).command });
+    await expect(secure.probe(target("usb-serial-jtag"), call())).rejects.toMatchObject({
+      message: "esptool flash-id failed: The 'flash-id' command is not available in Secure Download Mode.",
+    });
+    const silent = new EspDriver({ esptool: fakeTool({}).command });
+    await expect(silent.probe(target("uart"), call())).rejects.toMatchObject({
+      message: "esptool flash-id named no chip",
+    });
+  });
+
+  it("refuses an ESP8266, whose eFuses espefuse cannot read", async () => {
+    const driver = new EspDriver({ esptool: fakeTool({ print: "esp8266-flash-id.txt" }).command });
+    await expect(driver.probe(target("uart"), call())).rejects.toMatchObject({
+      kind: "failed",
+      message: "esptool flash-id found an esp8266; the esp driver takes ESP32 chips only, whose eFuses espefuse reads",
+    });
+  });
+
+  it("fails when esptool version fails or prints no version", async () => {
+    const failing = new EspDriver({
+      esptool: fakeTool({ versionOutput: "", versionExit: 1 }).command,
+    });
+    await expect(failing.reset(target("uart"), call())).rejects.toMatchObject({
+      message: "esptool version failed: exit code 1",
+    });
+    const garbled = new EspDriver({ esptool: fakeTool({ versionOutput: "usage: esptool\n" }).command });
+    await expect(garbled.reset(target("uart"), call())).rejects.toMatchObject({
+      message: "esptool version printed no version",
+    });
+  });
+
+  it("refuses an esptool older than 5, and says when esptool is missing", async () => {
+    const old = new EspDriver({ esptool: fakeTool({ version: "4.12.0" }).command });
+    await expect(old.probe(target("uart"), call())).rejects.toMatchObject({
+      kind: "failed",
+      message: "esptool 4.12.0 is too old; the esp driver needs esptool 5 or later",
+    });
+    const missing = new EspDriver({ esptool: ["boardyard-no-such-esptool"] });
+    await expect(missing.probe(target("uart"), call())).rejects.toMatchObject({
+      kind: "failed",
+      message: "boardyard-no-such-esptool is not installed: the esp driver needs esptool 5 or later on PATH",
+    });
+  });
+
+  it("resets and enters the bootloader through esptool", async () => {
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command });
+    await driver.reset(target("uart"), call());
+    await driver.enterBootloader(target("usb-serial-jtag"), call());
+    await driver.erase(target("usb-cdc"), call());
+    expect(tool.runs().map((run) => run.args?.slice(2))).toEqual([
+      [],
+      ["--before", "default-reset", "--after", "hard-reset", "--no-stub", "chip-id"],
+      ["--before", "usb-reset", "--after", "no-reset", "--no-stub", "chip-id"],
+      ["--before", "default-reset", "--after", "watchdog-reset", "erase-flash"],
+    ]);
+  });
+
+  it("flashes every part at its offset from temporary files, removed afterwards", async () => {
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command });
+    const image = {
+      parts: [
+        { offset: 0x0, data: new Uint8Array(100) },
+        { offset: 0x10000, data: new Uint8Array(2048) },
+      ],
+    };
+    await driver.flash(target("uart"), image, call());
+    const run = tool.runs()[1];
+    const args = run?.args ?? [];
+    expect(args.slice(0, 8)).toEqual([
+      "--port",
+      "/dev/ttyUSB0",
+      "--before",
+      "default-reset",
+      "--after",
+      "hard-reset",
+      "write-flash",
+      "--no-progress",
+    ]);
+    const [first, firstFile, second, secondFile] = args.slice(8);
+    expect([first, second]).toEqual(["0x0", "0x10000"]);
+    expect(run?.files).toEqual({ [firstFile ?? ""]: 100, [secondFile ?? ""]: 2048 });
+    expect(existsSync(dirname(firstFile ?? ""))).toBe(false);
+  });
+
+  it("flashes over USB-Serial/JTAG and other native USB with their resets, and refuses an empty image", async () => {
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command });
+    const image = { parts: [{ offset: 0x10000, data: new Uint8Array(8) }] };
+    await driver.flash(target("usb-serial-jtag"), image, call());
+    await driver.flash(target("usb-cdc"), image, call());
+    expect(tool.runs().map((run) => run.args?.slice(2, 7))).toEqual([
+      [],
+      ["--before", "usb-reset", "--after", "hard-reset", "write-flash"],
+      ["--before", "default-reset", "--after", "watchdog-reset", "write-flash"],
+    ]);
+    await expect(driver.flash(target("uart"), { parts: [] }, call())).rejects.toMatchObject({
+      operation: "flash",
+      message: "the image has no parts",
+    });
+  });
+
+  it("reads the eFuse dump with espefuse into raw values", async () => {
+    const tool = fakeTool({ efuse: "esp32c6-espefuse-summary.json" });
+    const driver = new EspDriver({ esptool: tool.command, espefuse: tool.command });
+    const dump = await driver.readEfuse(target("usb-serial-jtag"), call());
+    expect(dump.MAC).toBe("0x000000000000");
+    const args = tool.runs()[1]?.args ?? [];
+    expect(args.slice(0, 10)).toEqual([
+      "--port",
+      "/dev/ttyACM0",
+      "--before",
+      "usb-reset",
+      "--after",
+      "hard-reset",
+      "summary",
+      "--format",
+      "json",
+      "--file",
+    ]);
+  });
+
+  it("fails the eFuse read with espefuse's error", async () => {
+    const tool = fakeTool({
+      stderr: "A fatal error occurred: Failed to connect to ESP32-C6: No serial data received.\n",
+      exit: 2,
+    });
+    const driver = new EspDriver({ esptool: fakeTool({}).command, espefuse: tool.command });
+    await expect(driver.readEfuse(target("usb-serial-jtag"), call())).rejects.toMatchObject({
+      operation: "readEfuse",
+      message: "espefuse summary failed: Failed to connect to ESP32-C6: No serial data received.",
+    });
+  });
+
+  it("fails the eFuse read when espefuse writes no summary", async () => {
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command, espefuse: tool.command });
+    await expect(driver.readEfuse(target("uart"), call())).rejects.toMatchObject({
+      message: "espefuse summary wrote no file",
+    });
+  });
+
+  it("kills an esptool that hangs past the timeout and returns a driver timeout error", async () => {
+    const clock = new FakeClock();
+    const tool = fakeTool({ hang: true });
+    const driver = new EspDriver({ esptool: tool.command });
+    const probe = withDeadline(clock, "probe", 30_000, (c) => driver.probe(target("uart"), c));
+    const outcome = probe.catch((error: unknown) => error);
+    await until(() => tool.pid() !== undefined);
+    const pid = tool.pid() ?? 0;
+    expect(alive(pid)).toBe(true);
+    clock.advance(30_000);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(DriverError);
+    expect(error).toMatchObject({ kind: "timeout", operation: "probe", message: "probe did not finish within 30 s" });
+    await until(() => !alive(pid));
+  });
+
+  it("kills an esptool that ignores SIGTERM with SIGKILL", async () => {
+    const tool = fakeTool({ hang: true, ignoreTerm: true });
+    const esptool = new Esptool({ esptool: tool.command, killGraceMs: 100 });
+    const controller = new AbortController();
+    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", controller.signal);
+    const outcome = run.catch((error: unknown) => error);
+    await until(() => tool.pid() !== undefined);
+    const pid = tool.pid() ?? 0;
+    const reason = new DriverError("timeout", "reset", "reset did not finish within 1 s");
+    controller.abort(reason);
+    expect(await outcome).toBe(reason);
+    expect(alive(pid)).toBe(false);
+  });
+});

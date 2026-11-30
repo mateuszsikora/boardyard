@@ -43,11 +43,13 @@ The server also logs, once, each hub it does not use for slots: the computer's o
 
 Every serial device in a slot belongs to a board, and a board is what the farm knows it by, its fingerprint: the chip's MAC for an ESP board, or for any other device its USB serial number when that is unique. A board's ID is made from its fingerprint and its chip, for example `c6-a1b2c3` for an ESP32-C6 (`esp32`, `s3`, `c3`, `c6`) or `serial-4f09d2` for a device no driver identifies, so the same board always has the same ID.
 
-Today the server has no ESP driver yet, so every device shows as a `generic-serial` board with status `unidentified`, which only `{"family": "generic-serial"}` selectors get. ESP boards get their chip, MAC and `c6-…` IDs once the esp driver exists (plan U7). The `serial-…` boards they were until then stay in the list as `offline`, and the ESP boards appear as new boards. Nothing set on them is lost, because tags and notes can be set only from M2 on.
+The esp driver handles the devices an ESP board shows up as: Espressif's own USB (`303a:…`, the native USB of an ESP32-S3, -C3 or -C6) and the UART bridges of ESP DevKits, the CP2102 (`10c4:ea60`), the CH340 (`1a86:7523`), the CH9102 (`1a86:55d4`) and the CH343 (`1a86:55d3`). These bridges also sit in plain USB-serial adapters, so such an adapter is probed too: esptool resets it with DTR and RTS and finds no chip, and after the probe fails, in up to 30 seconds, it becomes a `generic-serial` board. It talks to the board with esptool, which the server needs: esptool 5 or later, with its `esptool` and `espefuse` commands on the server's `PATH` (`pip install esptool`). Every other device, for example an FTDI adapter, is a `generic-serial` board with status `unidentified`, which only `{"family": "generic-serial"}` selectors get.
+
+A board the server saw before it had the esp driver was a `serial-…` board. When it is plugged in again, or at the first start with the esp driver, it is identified as an ESP board with a new ID, and the `serial-…` board stays in the list as `offline`. Nothing set on it is lost, because tags and notes can be set only from M2 on.
 
 What happens when a board is plugged in:
 
-1. The board is identified: an ESP board by a short probe that resets it (`probing`), then its eFuses are read once, the first time the farm sees it. Boards are probed one at a time.
+1. The board is identified: an ESP board by a short probe with esptool that resets it (`probing`) and reads its chip, its MAC and the size of its flash, then its eFuses are read once with espefuse, the first time the farm sees it. Boards are probed one at a time.
 2. A board the farm knows comes back with its ID, its tags and its history, in any slot, because those follow the fingerprint.
 3. A new board gets a new ID and becomes `free` (an ESP board) or `unidentified`.
 4. A device that cannot be identified (the probe fails or takes longer than 30 seconds) becomes a `generic-serial` board, `unidentified`.
@@ -63,6 +65,10 @@ board added: c6-1a2b3c, esp esp32c6, mac 7c:df:a1:00:00:01, uart in slot 1-2.1:3
 board c6-1a2b3c: usb-serial-jtag interface in slot 1-2:2 on /dev/ttyACM0
 board removed: c6-1a2b3c from slot 1-2.1:3
 ```
+
+## ESP flash images
+
+Supply raw binary data for a single image and for each file listed in an ESP-IDF build. The driver rejects files whose first line has Intel HEX record framing and a valid checksum, since esptool can take addresses from those records. Each build part must occupy separate 4 KiB erase sectors. The last byte of every part must fit within the 32-bit flash address range even when the board’s flash size is unknown. Unless the board has `efuse_writable`, the driver rejects images with a Secure Boot v2 signature block in any of the three slots in the final 4096 bytes, including files signed without padding.
 
 ## Unplugging boards
 
@@ -80,7 +86,10 @@ The server remembers each hub by where it is plugged in and its vendor and produ
 ## When boards are not detected or identified
 
 - On a computer that is not Linux, the server logs `WARNING: device detection is off: it reads Linux sysfs and udev, and this is darwin` (or another platform) and sees no devices.
-- A probe that fails is logged, for example `WARNING: probe of /dev/ttyUSB0 in slot 1-2.1:3 by the esp driver failed: probe did not finish within 30 s`, and the device is added as `generic-serial`, `unidentified`. Unplug the board and plug it in again to retry.
+- A probe that fails is logged, for example `WARNING: probe of /dev/ttyUSB0 in slot 1-2.1:3 by the esp driver failed: probe did not finish within 30 s`, or `… failed: esptool flash-id failed: Failed to connect to Espressif device: No serial data received.` with esptool's own error, and the device is added as `generic-serial`, `unidentified`. Unplug the board and plug it in again to retry.
+- Without esptool every ESP board fails its probe this way, with `… failed: esptool is not installed: the esp driver needs esptool 5 or later on PATH`, and with an older esptool `… failed: esptool 4.12.0 is too old; the esp driver needs esptool 5 or later`. Install esptool 5 (`pip install --upgrade esptool`); the running server picks it up, and the boards are identified when they are plugged in again.
+- A chip whose eFuses put it in Secure Download Mode refuses esptool's probe, so it fails with `… failed: esptool flash-id failed: The 'flash-id' command is not available in Secure Download Mode.`
+- An ESP8266 board (a NodeMCU or Wemos D1 mini on a CH340 or CP2102) is probed but refused, with `… failed: esptool flash-id found an esp8266; the esp driver takes ESP32 chips only, whose eFuses espefuse reads`, and becomes a `generic-serial` board: the farm cannot take the eFuse baseline that protects a board, since espefuse does not read the ESP8266.
 - A board whose eFuses cannot be read the first time is `error` (`WARNING: eFuse baseline of board <id> failed: …`) and is not leased; plugging it in again retries.
 - Without `udevadm` the server logs `WARNING: udevadm not found: hotplug events are off, and devices are found by the sysfs scan every 30 s instead`: a board then shows up within 30 seconds instead of at once.
 

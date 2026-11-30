@@ -28,6 +28,7 @@ import { Repository } from "./db/repository.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
 import type { Driver } from "./drivers/contract.ts";
+import { EspDriver } from "./drivers/esp/driver.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
 import { LeaseEngine } from "./leases/engine.ts";
@@ -46,8 +47,8 @@ export type StartOptions = {
   /** Where USB devices come from; `boardyard serve` passes the Linux source. Without one, no device is seen. */
   devices?: DeviceSource;
   /**
-   * The drivers, most specific first; generic-serial is always added last. None by default until the esp driver
-   * (plan U7), so every tty becomes a generic-serial board; tests pass the fake driver.
+   * The drivers, most specific first; generic-serial is always added last. None by default, so every tty becomes a
+   * generic-serial board; `boardyard serve` passes the esp driver, and tests the fake driver.
    */
   drivers?: readonly Driver[];
 };
@@ -255,7 +256,10 @@ export async function main(args: readonly string[]): Promise<number> {
   try {
     const config = loadConfig(process.env);
     const linux = process.platform === "linux";
-    server = await startServer(config, linux ? { devices: new LinuxDeviceSource({ logger: consoleLogger }) } : {});
+    server = await startServer(config, {
+      drivers: [new EspDriver()],
+      ...(linux ? { devices: new LinuxDeviceSource({ logger: consoleLogger }) } : {}),
+    });
     if (!linux) {
       consoleLogger.warn(`device detection is off: it reads Linux sysfs and udev, and this is ${process.platform}`);
     }

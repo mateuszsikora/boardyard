@@ -1,0 +1,356 @@
+// esptool and espefuse as supervised subprocesses (plan U7, plan KTD6): the command lines the esp driver runs,
+// the run itself (killed when the call's signal aborts), and the parsers that turn their output into structured
+// results. Everything that depends on the esptool version is here: the hyphenated command and option names of
+// esptool 5, the version check, and the output formats. Nothing of esptool is imported (it is GPL; docs/spec.md,
+// "Publication"). Documented in docs/features/boards-technical.md.
+
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { normalizeMac } from "../../boards/identity.ts";
+import { DriverError } from "../contract.ts";
+
+/** The oldest esptool major version the driver runs: 5 names commands and options with hyphens (plan KTD6). */
+export const ESPTOOL_MIN_MAJOR = 5;
+
+/** How long a tool has to exit after SIGTERM before it gets SIGKILL. */
+export const KILL_GRACE_MS = 2000;
+
+/** How much of a tool's stdout and of its stderr is kept; the rest is dropped. */
+export const OUTPUT_LIMIT_BYTES = 1024 * 1024;
+
+/** `--before`: how esptool resets the chip into its ROM bootloader before it connects. */
+export type BeforeReset = "default-reset" | "usb-reset";
+
+/** `--after`: what esptool does with the chip when the command is done. */
+export type AfterReset = "hard-reset" | "watchdog-reset" | "no-reset";
+
+/** One esptool run: global options, then the command and its arguments. */
+export type EsptoolInvocation = {
+  /** A tty (`/dev/ttyUSB0`) or an `rfc2217://` URL (simulated boards, plan KTD16). */
+  port: string;
+  before: BeforeReset;
+  after: AfterReset;
+  /** False adds `--no-stub`, so esptool talks to the ROM bootloader only. Default true. */
+  stub?: boolean;
+  /** An esptool 5 command, e.g. `flash-id`. */
+  command: string;
+  args?: readonly string[];
+};
+
+/** The command line of an esptool run, without the executable. */
+export function esptoolArgs(invocation: EsptoolInvocation): string[] {
+  return [
+    "--port",
+    invocation.port,
+    "--before",
+    invocation.before,
+    "--after",
+    invocation.after,
+    ...(invocation.stub === false ? ["--no-stub"] : []),
+    invocation.command,
+    ...(invocation.args ?? []),
+  ];
+}
+
+/** The command line of `espefuse summary --format json`, written to `file`, without the executable. */
+export function espefuseSummaryArgs(port: string, before: BeforeReset, after: AfterReset, file: string): string[] {
+  return ["--port", port, "--before", before, "--after", after, "summary", "--format", "json", "--file", file];
+}
+
+export type ToolResult = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
+
+/**
+ * Runs `command` (the executable and any arguments before `args`) and resolves once it has exited, with its exit
+ * code and output. When `signal` aborts, the process gets SIGTERM, and SIGKILL `killGraceMs` later if it is still
+ * there; the promise then rejects with the signal's reason once the process is gone. A process that cannot be
+ * started rejects with the spawn error (`code` `ENOENT` when the executable is not on PATH).
+ */
+export function runTool(
+  command: readonly string[],
+  args: readonly string[],
+  signal: AbortSignal,
+  killGraceMs: number = KILL_GRACE_MS,
+): Promise<ToolResult> {
+  const [executable, ...prefix] = command;
+  if (executable === undefined) return Promise.reject(new Error("runTool: empty command"));
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<ToolResult>((resolve, reject) => {
+    const child = spawn(executable, [...prefix, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = collect();
+    const stderr = collect();
+    child.stdout.on("data", stdout.push);
+    child.stderr.on("data", stderr.push);
+    let killTimer: NodeJS.Timeout | undefined;
+    const onAbort = () => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), killGraceMs);
+      killTimer.unref();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    let spawnError: Error | undefined;
+    child.on("error", (error) => {
+      spawnError = error;
+    });
+    child.on("close", (code, exitSignal) => {
+      signal.removeEventListener("abort", onAbort);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (signal.aborted) reject(signal.reason);
+      else if (spawnError !== undefined) reject(spawnError);
+      else resolve({ code, signal: exitSignal, stdout: stdout.text(), stderr: stderr.text() });
+    });
+  });
+}
+
+function collect() {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return {
+    push: (chunk: Buffer) => {
+      if (size >= OUTPUT_LIMIT_BYTES) return;
+      chunks.push(chunk);
+      size += chunk.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+  };
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences start with ESC.
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+
+/** A tool's output without ANSI escape sequences and with `\n` line ends. */
+export function cleanOutput(text: string): string {
+  return text.replace(ANSI, "").replace(/\r\n?/g, "\n");
+}
+
+/** The version `esptool version` printed (`esptool v5.7.0`, then `5.7.0`), or null. */
+export function parseVersion(output: string): { text: string; major: number } | null {
+  const match = /(?:^|\s)v?(\d+)\.(\d+)(?:\.(\d+))?\S*\s*$/.exec(cleanOutput(output).trim());
+  if (match === null) return null;
+  const [, major = "0", minor = "0", patch] = match;
+  return { text: patch === undefined ? `${major}.${minor}` : `${major}.${minor}.${patch}`, major: Number(major) };
+}
+
+/** What esptool printed about the chip it connected to. */
+export type ChipInfo = {
+  /** As esptool's `--chip` names it, e.g. `esp32c6`; null when the output names none. */
+  chip: string | null;
+  /** The chip's description, e.g. `ESP32-C6 (QFN40) (revision v0.1)`. */
+  description: string | null;
+  /** The base MAC, normalized (`7c:df:a1:e0:12:34`); null when none was printed. */
+  mac: string | null;
+  /** Detected flash size in bytes; null when esptool printed none or `Unknown`. */
+  flashSize: number | null;
+  /** `USB-Serial/JTAG` or `USB-OTG` when the ROM talks over native USB; null over a UART bridge. */
+  usbMode: string | null;
+};
+
+/** `ESP32-C6` → `esp32c6`, the form of esptool's `--chip` option and of ProbeResult's `chip`. */
+export function chipIdOf(chipName: string): string {
+  return chipName.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** `4MB` → 4194304, `512KB` → 524288; null for anything else. */
+export function flashSizeBytes(text: string): number | null {
+  const match = /^(\d+)\s*(KB|MB)$/i.exec(text.trim());
+  if (match === null) return null;
+  const [, count = "0", unit = "MB"] = match;
+  return Number(count) * (unit.toUpperCase() === "MB" ? 1024 * 1024 : 1024);
+}
+
+function line(output: string, pattern: RegExp): string | null {
+  const match = pattern.exec(output);
+  return match?.[1]?.trim() ?? null;
+}
+
+/**
+ * Parses the chip banner esptool prints after it connects, and the flash ID of `flash-id`. esptool 5 prints
+ * `Connected to ESP32-C6 on /dev/ttyACM0:`, `Chip type:          ESP32-C6 (QFN40) (revision v0.1)` and
+ * `MAC:                40:4c:…`; esptool 4 printed `Detecting chip type... ESP32-C6`, `Chip is ESP32-C6 (…)` and
+ * `MAC: 40:4c:…`, which are read too. A chip with an IEEE 802.15.4 radio (ESP32-C6, -H2) prints its 8-byte EUI-64
+ * as `MAC` and its 6-byte MAC as `BASE MAC`; the base MAC is the one its USB-Serial/JTAG reports as USB serial
+ * (plan KTD4), so it is the one returned.
+ */
+export function parseChipInfo(raw: string): ChipInfo {
+  const output = cleanOutput(raw);
+  const name =
+    line(output, /^Connected to (\S+) on /m) ??
+    line(output, /^Detecting chip type\.*\s*(\S+)/m) ??
+    line(output, /^Chip type:\s+(\S+)/m) ??
+    line(output, /^Chip is (\S+)/m);
+  const description = line(output, /^Chip type:\s+(.+)$/m) ?? line(output, /^Chip is (.+)$/m);
+  const mac = normalizeMac(line(output, /^BASE MAC:\s*(\S+)/m) ?? line(output, /^MAC:\s*(\S+)/m));
+  const size = line(output, /^Detected flash size:\s*(\S+)/m);
+  return {
+    chip: name === null ? null : chipIdOf(name),
+    description,
+    mac,
+    flashSize: size === null ? null : flashSizeBytes(size),
+    usbMode: line(output, /^USB mode:\s+(.+)$/m),
+  };
+}
+
+/**
+ * Why a tool run failed, from its output. esptool 5 writes its errors on stderr as `ERROR: A fatal error occurred:
+ * …`, or for an error of pySerial (a port that went away mid-run) `ERROR: A serial exception error occurred: …`
+ * followed by a note and a link; the last of those is the reason. Else it is the first `ERROR: …` line, else the
+ * last line on stderr.
+ */
+export function failureOf(result: ToolResult): string {
+  const output = cleanOutput(`${result.stdout}\n${result.stderr}`);
+  const reported = [...output.matchAll(/A (?:fatal|serial exception) error occurred: (.+)$/gm)].at(-1)?.[1]?.trim();
+  if (reported !== undefined) return reported;
+  const error = /^ERROR: (.+)$/m.exec(output)?.[1]?.trim();
+  if (error !== undefined) return error;
+  const last = cleanOutput(result.stderr)
+    .split("\n")
+    .map((text) => text.trim())
+    .filter((text) => text !== "")
+    .at(-1);
+  if (last !== undefined) return last;
+  return result.signal === null ? `exit code ${result.code}` : `killed by ${result.signal}`;
+}
+
+/**
+ * The eFuse dump of `espefuse summary --format json`: each eFuse's name with its `raw_value` (`0x…`, the bits as
+ * stored), or, for an entry without one, its `value` as JSON. Raw values compare exactly, and keep the dump small:
+ * the descriptions and positions espefuse adds are the same for every chip of a kind.
+ */
+export function parseEfuseSummary(text: string): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`espefuse printed no JSON summary: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("espefuse's JSON summary is not an object of eFuses");
+  }
+  const dump: Record<string, string> = {};
+  for (const [name, field] of Object.entries(parsed)) {
+    if (typeof field !== "object" || field === null) continue;
+    const entry = field as { raw_value?: unknown; value?: unknown };
+    dump[name] = typeof entry.raw_value === "string" ? entry.raw_value : JSON.stringify(entry.value ?? null);
+  }
+  if (Object.keys(dump).length === 0) throw new Error("espefuse's JSON summary lists no eFuses");
+  return dump;
+}
+
+export type EsptoolOptions = {
+  /** The esptool executable and any arguments before esptool's own; default `["esptool"]`, found on PATH. */
+  esptool?: readonly string[];
+  /** The espefuse executable likewise; default `["espefuse"]`. */
+  espefuse?: readonly string[];
+  /** Default KILL_GRACE_MS. */
+  killGraceMs?: number;
+};
+
+/**
+ * Runs esptool and espefuse for the esp driver. The first run checks `esptool version` and refuses an esptool
+ * older than ESPTOOL_MIN_MAJOR; a version that passed is remembered. Every run takes the driver call's signal, so
+ * a run past its deadline is killed (plan KTD6).
+ */
+export class Esptool {
+  readonly #esptool: readonly string[];
+  readonly #espefuse: readonly string[];
+  readonly #killGraceMs: number;
+  #version: string | undefined;
+
+  constructor(options: EsptoolOptions = {}) {
+    this.#esptool = options.esptool ?? ["esptool"];
+    this.#espefuse = options.espefuse ?? ["espefuse"];
+    this.#killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
+  }
+
+  /** The esptool version, e.g. `5.7.0`. Rejects with a `failed` DriverError when esptool is missing or too old. */
+  async version(operation: string, signal: AbortSignal): Promise<string> {
+    if (this.#version !== undefined) return this.#version;
+    const result = await this.#spawn(this.#esptool, ["version"], operation, signal);
+    const version = parseVersion(result.stdout);
+    if (result.code !== 0) throw new DriverError("failed", operation, `esptool version failed: ${failureOf(result)}`);
+    if (version === null) throw new DriverError("failed", operation, "esptool version printed no version");
+    if (version.major < ESPTOOL_MIN_MAJOR) {
+      throw new DriverError(
+        "failed",
+        operation,
+        `esptool ${version.text} is too old; the esp driver needs esptool ${ESPTOOL_MIN_MAJOR} or later`,
+      );
+    }
+    this.#version = version.text;
+    return version.text;
+  }
+
+  /** Runs one esptool command and resolves with its output; a non-zero exit is a `failed` DriverError. */
+  async run(invocation: EsptoolInvocation, operation: string, signal: AbortSignal): Promise<string> {
+    await this.version(operation, signal);
+    const result = await this.#spawn(this.#esptool, esptoolArgs(invocation), operation, signal);
+    if (result.code !== 0) {
+      throw new DriverError("failed", operation, `esptool ${invocation.command} failed: ${failureOf(result)}`);
+    }
+    return `${result.stdout}\n${result.stderr}`;
+  }
+
+  /** Reads the chip's eFuses with `espefuse summary --format json` into a dump (parseEfuseSummary). */
+  async readEfuse(
+    port: string,
+    before: BeforeReset,
+    after: AfterReset,
+    operation: string,
+    signal: AbortSignal,
+  ): Promise<Record<string, string>> {
+    await this.version(operation, signal);
+    return withTempDir(async (dir) => {
+      const file = join(dir, "efuse.json");
+      const result = await this.#spawn(
+        this.#espefuse,
+        espefuseSummaryArgs(port, before, after, file),
+        operation,
+        signal,
+      );
+      if (result.code !== 0)
+        throw new DriverError("failed", operation, `espefuse summary failed: ${failureOf(result)}`);
+      let text: string;
+      try {
+        text = await readFile(file, "utf8");
+      } catch {
+        throw new DriverError("failed", operation, "espefuse summary wrote no file");
+      }
+      try {
+        return parseEfuseSummary(text);
+      } catch (error) {
+        throw new DriverError("failed", operation, error instanceof Error ? error.message : String(error));
+      }
+    });
+  }
+
+  async #spawn(command: readonly string[], args: string[], operation: string, signal: AbortSignal) {
+    try {
+      return await runTool(command, args, signal, this.#killGraceMs);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const name = command.join(" ");
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new DriverError(
+          "failed",
+          operation,
+          `${name} is not installed: the esp driver needs esptool ${ESPTOOL_MIN_MAJOR} or later on PATH`,
+          { cause: error },
+        );
+      }
+      throw new DriverError("failed", operation, `${name} did not start: ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+}
+
+/** Runs `use` with a new temporary directory, which is removed afterwards. */
+export async function withTempDir<T>(use: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "boardyard-esp-"));
+  try {
+    return await use(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

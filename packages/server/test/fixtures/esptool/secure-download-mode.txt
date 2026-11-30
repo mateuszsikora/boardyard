@@ -1,0 +1,5 @@
+esptool v5.7.0
+Connecting...
+Connected to ESP32-C3 on /dev/ttyACM0:
+Chip type:          ESP32-C3 in Secure Download Mode
+

@@ -1,0 +1,6 @@
+# boardyard idle firmware. The table stays at the default offset 0x8000 and the whole layout ends at 0xa0000,
+# within the 2 MB the image header gives as the flash size. Documented in docs/features/cleanup-technical.md.
+# Name,   Type, SubType,   Offset,  Size
+nvs,      data, nvs,       0x9000,  0x6000
+factory,  app,  factory,   0x10000, 0x80000
+selftest, data, undefined, 0x90000, 0x10000

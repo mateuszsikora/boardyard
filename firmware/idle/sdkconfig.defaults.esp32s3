@@ -1,0 +1,8 @@
+# esp32s3: octal PSRAM detection (N8R8, N16R8 modules); quad PSRAM parts report psram=none.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
+# USB-Serial/JTAG stays on: the secondary console output, and commands through its driver.
+CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y

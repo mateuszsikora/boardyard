@@ -40,6 +40,7 @@ function synthetic(port: number, sent: { bytes: number }): TransportOpener {
     return {
       path: options.path,
       write: async () => {},
+      purge: async () => {},
       setBaud: async () => {},
       setLines: async () => {},
       close: async () => {

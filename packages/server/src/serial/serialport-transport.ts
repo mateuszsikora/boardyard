@@ -3,11 +3,24 @@
 // (esptool handover, re-enumeration, restart) never drops DTR and RTS and resets a board. Documented in
 // docs/features/serial-logs-technical.md.
 
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { write } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { autoDetect } from "@serialport/bindings-cpp";
-import type { LineState, SerialTransport, TransportHandlers, TransportOpenOptions } from "./transport.ts";
+import type {
+  LineState,
+  PurgeDirection,
+  SerialTransport,
+  TransportHandlers,
+  TransportOpenOptions,
+} from "./transport.ts";
 
 /** Bytes asked for per read; a read returns what has arrived, at least one byte. */
 export const READ_BUFFER_BYTES = 64 * 1024;
+
+const writeOnce = promisify(write);
 
 type BindingPort = Awaited<ReturnType<ReturnType<typeof autoDetect>["open"]>>;
 
@@ -25,6 +38,7 @@ class SerialportTransport implements SerialTransport {
   readonly #port: BindingPort;
   readonly #handlers: TransportHandlers;
   #closed = false;
+  #descriptorReady: Promise<void> = Promise.resolve();
   #closing: Promise<void> | undefined;
 
   constructor(path: string, port: BindingPort, handlers: TransportHandlers) {
@@ -34,8 +48,63 @@ class SerialportTransport implements SerialTransport {
     void this.#readLoop();
   }
 
-  write(data: Uint8Array): Promise<void> {
-    return this.#port.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+  async write(data: Uint8Array, signal?: AbortSignal): Promise<void> {
+    // The POSIX binding opens the descriptor with O_NONBLOCK. Its write() retries
+    // partial writes internally, so it cannot discard the unsent tail on PURGE.
+    let offset = 0;
+    while (offset < data.length && !signal?.aborted) {
+      try {
+        const written = await this.#withDescriptor(async (fd) => {
+          if (signal?.aborted) return 0;
+          const { bytesWritten } = await writeOnce(fd, data, offset, data.length - offset, null);
+          return bytesWritten;
+        });
+        if (written > 0) {
+          offset += written;
+          continue;
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EAGAIN" && code !== "EWOULDBLOCK" && code !== "EINTR") throw error;
+      }
+      // Only a backpressured tty waits. Check cancellation before the next syscall.
+      await delay(5);
+    }
+  }
+
+  // Spawning with an inherited descriptor can change O_NONBLOCK. Serialize a
+  // single nonblocking syscall with a flush, never a whole write or a retry wait.
+  #withDescriptor<T>(operation: (fd: number) => Promise<T>): Promise<T> {
+    const result = this.#descriptorReady.then(() => {
+      const fd = this.#port.fd;
+      if (typeof fd !== "number" || !this.#port.isOpen) throw new Error("The tty is closed.");
+      return operation(fd);
+    });
+    this.#descriptorReady = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  purge(direction: PurgeDirection): Promise<void> {
+    return this.#withDescriptor(async (fd) => {
+      if (direction === 3) return this.#port.flush();
+      const selector = direction === 1 ? "TCIFLUSH" : "TCOFLUSH";
+      try {
+        const child = spawn(
+          "python3",
+          ["-I", "-S", "-c", `import os, termios; os.set_blocking(3, False); termios.tcflush(3, termios.${selector})`],
+          { stdio: ["ignore", "ignore", "ignore", fd] },
+        );
+        const [status] = await once(child, "close");
+        if (status !== 0) throw new Error("Directional tty purge failed.");
+      } catch (error) {
+        // If the helper never started, the descriptor may still be blocking.
+        await this.close();
+        throw error;
+      }
+    });
   }
 
   setBaud(baud: number): Promise<void> {

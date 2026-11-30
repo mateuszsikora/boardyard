@@ -12,6 +12,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
 | `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. |
+| `WS /api/v1/leases/<id>/tunnel` | Bidirectional RFC2217 serial stream for a board in your lease. See [Serial tunnel](tunnel-user.md). |
 | `GET /api/v1/tickets/<id>`, `POST /api/v1/tickets/<id>/heartbeat`, `DELETE /api/v1/tickets/<id>` | Read a ticket, keep it in the queue, leave the queue. |
 | `GET /api/v1/events`, `WS /api/v1/events` | The farm's events, read after a cursor or pushed live ([below](#events)). |
 | `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
@@ -19,7 +20,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. Resetting, flashing, power, serial logs and the tunnel are not served yet; `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. The HTTP routes for resetting, flashing, power and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 

@@ -17,6 +17,7 @@ import type { TransportOpener } from "./transport.ts";
 const INIT_RETRY_MS = 1000;
 
 type Recording = {
+  lifetime: AbortController;
   leaseId: string;
   boardId: string;
   retry?: TimeoutHandle;
@@ -53,7 +54,7 @@ export class LeaseRecordings {
     this.#guard.start();
     this.#unsubscribe = [
       options.engine.onLeaseStarted(({ leaseId, boardIds }) => {
-        for (const boardId of boardIds) this.#start({ leaseId, boardId });
+        for (const boardId of boardIds) this.#start({ leaseId, boardId, lifetime: new AbortController() });
       }),
       options.engine.onLeaseEnded(({ boardIds }) => {
         for (const boardId of boardIds) this.#end(boardId);
@@ -158,6 +159,7 @@ export class LeaseRecordings {
     const session = this.#active.get(boardId);
     if (!session) return;
     this.#active.delete(boardId);
+    session.lifetime.abort();
     this.#cancelRetry(session);
     session.port?.record(null);
     this.#queue(boardId, async () => {
@@ -182,6 +184,16 @@ export class LeaseRecordings {
       index: this.#index,
       ended: this.#active.get(boardId)?.leaseId !== leaseId,
     });
+  }
+
+  leaseSignal(leaseId: string, boardId: string) {
+    const session = this.#active.get(boardId);
+    return session?.leaseId === leaseId ? session.lifetime.signal : undefined;
+  }
+
+  async readyPort(leaseId: string, boardId: string) {
+    await this.#pending.get(boardId);
+    return this.port(leaseId, boardId);
   }
 
   port(leaseId: string, boardId: string) {

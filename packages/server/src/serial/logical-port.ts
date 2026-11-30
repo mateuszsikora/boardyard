@@ -6,9 +6,18 @@
 
 import type { InterfaceType, LogCursor, LogDirection, LogMarkerKind } from "@boardyard/shared";
 import type { Logger } from "../log.ts";
-import type { LineState, SerialTransport, TransportOpener } from "./transport.ts";
+import type { LineState, PurgeDirection, SerialTransport, TransportOpener } from "./transport.ts";
 
 /** The baud rate a port opens at until something sets another (docs/spec.md, both capture rates default to it). */
+export const MAX_PENDING_WRITE_BYTES = 1024 * 1024;
+const WRITE_CHUNK_BYTES = 4096;
+const MAX_PENDING_OPERATIONS = 4096;
+export class SerialQueueFull extends Error {
+  constructor() {
+    super("The serial write queue is full.");
+  }
+}
+
 export const DEFAULT_BAUD = 115200;
 
 /** The interface a logical port follows; a `SerialDevice` of the device source is one. */
@@ -55,6 +64,7 @@ export class LogicalPort {
   /** The transport being closed on purpose; its `closed` callback is not a loss. */
   #closing: SerialTransport | null = null;
   #baud: number;
+  #loggedBaud: number;
   /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
   #lines: LineState | null = null;
   #yielded = false;
@@ -62,6 +72,10 @@ export class LogicalPort {
   #recorder: PortRecorder | null = null;
   readonly #listeners = new Set<(chunk: Uint8Array) => void>();
   /** Writes and control changes, in order. */
+  #pendingBytes = 0;
+  #pendingOperations = 0;
+  #writes = new AbortController();
+  #receivePurges: Promise<void> = Promise.resolve();
   #chain: Promise<void> = Promise.resolve();
 
   /** Creates the port for `device` and opens it. Use `LogicalPort.open`. */
@@ -74,6 +88,7 @@ export class LogicalPort {
     this.#lines = options.lines ?? null;
     this.#recorder = options.recorder ?? null;
     this.#baud = options.baud ?? DEFAULT_BAUD;
+    this.#loggedBaud = this.#baud;
   }
 
   /** A port following `device`, opened at once; when the open fails, the port is `gone` until the device returns. */
@@ -123,12 +138,25 @@ export class LogicalPort {
    * Sends bytes to the board. Returns false, and the bytes are dropped rather than buffered (plan Key Decision),
    * when the port is not open: during a driver operation, while the device is gone, or after `close`.
    */
-  write(data: Uint8Array): boolean {
+  write(data: Uint8Array, onDispatch?: (bytes: Uint8Array) => void): boolean {
     const transport = this.#transport;
     if (transport === null || this.#yielded || this.#closed) return false;
+    if (this.#pendingBytes + data.length > MAX_PENDING_WRITE_BYTES) throw new SerialQueueFull();
+    const { signal } = this.#writes;
     const bytes = new Uint8Array(data);
-    this.#recorder?.write("tx", bytes);
-    this.#enqueue(`write to ${transport.path}`, () => transport.write(bytes));
+    this.#enqueue(`write to ${transport.path}`, async () => {
+      try {
+        for (let offset = 0; offset < bytes.length && !signal.aborted; offset += WRITE_CHUNK_BYTES) {
+          const chunk = bytes.subarray(offset, offset + WRITE_CHUNK_BYTES);
+          onDispatch?.(chunk);
+          this.#recorder?.write("tx", chunk);
+          await transport.write(chunk, signal);
+        }
+      } finally {
+        this.#pendingBytes -= bytes.length;
+      }
+    });
+    this.#pendingBytes += bytes.length;
     return true;
   }
 
@@ -138,11 +166,15 @@ export class LogicalPort {
    */
   setBaud(baud: number): boolean {
     if (this.#yielded || this.#closed) return false;
+    const transport = this.#transport;
+    if (transport !== null) {
+      this.#enqueue(`baud ${baud} on ${transport.path}`, async () => {
+        await transport.setBaud(baud);
+        this.#markBaud(baud);
+      });
+    } else this.#markBaud(baud);
     this.#onSettings?.({ baud });
     this.#baud = baud;
-    this.#recorder?.mark("baud", String(baud));
-    const transport = this.#transport;
-    if (transport !== null) this.#enqueue(`baud ${baud} on ${transport.path}`, () => transport.setBaud(baud));
     return true;
   }
 
@@ -150,20 +182,41 @@ export class LogicalPort {
    * Sets DTR and RTS, both always (plan KTD9), and keeps them for reopening. Dropped (false) during a driver
    * operation and after `close`; while the device is gone, they apply when the device returns.
    */
-  setLines(lines: LineState): boolean {
-    if (this.#yielded || this.#closed) return false;
+  setLines(lines: LineState, physical = true): boolean {
     const state = { ...lines };
-    this.#onSettings?.(state);
-    this.#lines = state;
+    if (this.#yielded || this.#closed) return false;
     const transport = this.#transport;
-    if (transport && this.#device.interfaceType !== "usb-serial-jtag")
+    if (physical && transport && this.#device.interfaceType !== "usb-serial-jtag")
       this.#enqueue(`lines on ${transport.path}`, () => transport.setLines(state));
+    return this.rememberLines(state);
+  }
+
+  /** Remember the requested levels while the tunnel reset owns the tty, for the subsequent reopen. */
+  rememberLines(lines: LineState): boolean {
+    if (this.#closed) return false;
+    this.#onSettings?.(lines);
+    this.#lines = { ...lines };
     return true;
+  }
+
+  purge(direction: PurgeDirection): Promise<boolean> {
+    const transport = this.#transport;
+    if (!transport || this.#yielded || this.#closed) return Promise.resolve(false);
+    const result = this.#enqueue(
+      "purge",
+      () => {
+        if (this.#closed || transport !== this.#transport) throw new Error("The serial port has closed.");
+        return transport.purge(direction);
+      },
+      direction === 1,
+    );
+    if (direction & 2) this.#cancelWrites();
+    return result;
   }
 
   /** Resolves when the writes and control changes made so far are handed to the transport. */
   settled(): Promise<void> {
-    return this.#chain;
+    return Promise.all([this.#chain, this.#receivePurges]).then(() => {});
   }
 
   /**
@@ -178,7 +231,7 @@ export class LogicalPort {
     this.#device = device;
     this.#present = true;
     this.#recorder?.mark("interface_changed", describe(device));
-    await this.#chain;
+    await this.settled();
     if (this.#present && !this.#yielded && !this.#closed) await this.#openTransport();
     return true;
   }
@@ -204,7 +257,7 @@ export class LogicalPort {
     if (this.#yielded) throw new Error(`the port of ${this.boardId} is held by another operation`);
     this.#yielded = true;
     try {
-      await this.#chain;
+      await this.settled();
       await this.#closeTransport();
       const value = await run(this.#device.tty);
       return { value, cursor: this.#afterOperation(marker) };
@@ -224,10 +277,16 @@ export class LogicalPort {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#cancelWrites();
     this.#listeners.clear();
-    await this.#chain;
+    await this.settled();
     await this.#closeTransport();
     this.#recorder = null;
+  }
+
+  #markBaud(baud: number) {
+    this.#loggedBaud = baud;
+    this.#recorder?.mark("baud", String(baud));
   }
 
   #afterOperation(marker: { kind: LogMarkerKind; detail?: string } | undefined): LogCursor | null {
@@ -236,12 +295,29 @@ export class LogicalPort {
     return cursor;
   }
 
-  #enqueue(what: string, run: () => Promise<void>): void {
-    this.#chain = this.#chain.then(run).catch((error: unknown) => {
-      this.#logger?.warn(
-        `serial ${this.boardId}: ${what} failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+  #cancelWrites() {
+    this.#writes.abort();
+    this.#writes = new AbortController();
+  }
+
+  #enqueue(what: string, run: () => Promise<void>, receiveOnly = false): Promise<boolean> {
+    if (this.#pendingOperations >= MAX_PENDING_OPERATIONS) throw new SerialQueueFull();
+    this.#pendingOperations++;
+    const result = (receiveOnly ? this.#receivePurges : this.#chain)
+      .then(run)
+      .then(() => true)
+      .catch((error: unknown) => {
+        this.#logger?.warn(
+          `serial ${this.boardId}: ${what} failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return false;
+      });
+    const done = result.then(() => {
+      this.#pendingOperations--;
     });
+    if (receiveOnly) this.#receivePurges = done;
+    else this.#chain = done;
+    return result;
   }
 
   async #openTransport(): Promise<void> {
@@ -274,6 +350,7 @@ export class LogicalPort {
       return;
     }
     this.#transport = transport;
+    if (this.#loggedBaud !== this.#baud) this.#markBaud(this.#baud);
     const lines = this.#lines;
     if (lines !== null && device.interfaceType !== "usb-serial-jtag")
       this.#enqueue(`lines on ${transport.path}`, () => transport.setLines({ ...lines }));
@@ -322,6 +399,7 @@ export class LogicalPort {
   /** The device is gone: drop the transport, record it, and wait for `deviceAdded`. */
   #lost(): void {
     this.#present = false;
+    this.#cancelWrites();
     const transport = this.#transport;
     this.#transport = null;
     this.#recorder?.mark("interface_changed", `${this.#device.tty} disconnected`);

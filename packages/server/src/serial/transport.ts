@@ -5,6 +5,8 @@
 /** The two modem control lines. Every change passes both, because `serialport` fills a missing one with a default. */
 export type LineState = { dtr: boolean; rts: boolean };
 
+export type PurgeDirection = 1 | 2 | 3; // RFC2217 receive, transmit or both
+
 export type TransportOpenOptions = {
   /** What to open: a tty such as `/dev/ttyACM0`. */
   path: string;
@@ -25,7 +27,9 @@ export type TransportHandlers = {
 export interface SerialTransport {
   readonly path: string;
   /** Resolves when the bytes are handed to the device (not when they are sent on the wire). */
-  write(data: Uint8Array): Promise<void>;
+  /** On abort, stop submitting bytes and settle so the caller can flush the tty. */
+  write(data: Uint8Array, signal?: AbortSignal): Promise<void>;
+  purge(direction: PurgeDirection): Promise<void>;
   setBaud(baud: number): Promise<void>;
   setLines(lines: LineState): Promise<void>;
   /** Closes without touching DTR and RTS (no hang-up on close, plan KTD9); `closed(null)` follows. */

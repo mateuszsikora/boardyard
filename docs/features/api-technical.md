@@ -239,7 +239,7 @@ The owner routes are the ones plan U4 builds for `boardyard admin` ([the decisio
 
 ### Server routes
 
-`packages/server/src/api/` serves every registry entry except `resetBoard`, `powerBoard`, `flashBoard`, `readLog` and `openTunnel`, which get their routes in plan U12, plan U13 and plan U16; `createApp` in `packages/server/src/app.ts` registers them ([the server technical document](server-technical.md#the-http-app)).
+The server serves every registry entry except `resetBoard`, `powerBoard`, `flashBoard` and `readLog`, which get their routes in plan U13 and plan U16; `createApp` in `packages/server/src/app.ts` registers them ([the server technical document](server-technical.md#the-http-app)).
 
 | Module | Routes and helpers |
 |---|---|
@@ -396,10 +396,12 @@ Run with `pnpm test`; the files are in `packages/shared/test/`, and the server's
 | `packages/server/test/api/boards.test.ts` | `boardViews` against the lease engine: every view parses as `BoardSchema`; a leased board's holder, queue length, unavailable reason, tags, capabilities, power, interfaces and flash wear; a generic-serial board's capabilities and empty health; an excluded board shown `disabled`. |
 | `version.test.ts` | Version precedence including prereleases and numbers above 2^53; the Semantic Versioning 2.0.0 grammar; the client range, including a client of a later minor, its prereleases, and a client version that is not semantic; the version response with several `apis`; `isServerCompatible`; a range that is not semantic; a release candidate server; a `min` above the server version. |
 
-Not covered: the routes of plan U12, plan U13 and plan U16 do not exist yet; responses are typed against their schemas at compile time and parsed with them in the route tests, but not validated by the server at run time; the `1013` close is tested on `deliverEvent` with a stub socket, not with a real client that stops reading 1 MiB of events.
+Not covered: the routes of plan U13 and plan U16 do not exist yet; responses are typed against their schemas at compile time and parsed with them in the route tests, but not validated by the server at run time; the `1013` close is tested on `deliverEvent` with a stub socket, not with a real client that stops reading 1 MiB of events.
 
 ## See also
 
 - [The decisions behind the contract](../decisions/api.md)
 - The specification: [API](../spec.md#api) and [Client: CLI and MCP](../spec.md#client-cli-and-mcp)
 - [The plan](../plan.md): plan R21, plan R22, plan KTD13, plan KTD17, plan KTD22
+
+The tunnel handler lives in `packages/server/src/tunnel/ws-tunnel.ts`. On refused WebSocket upgrades the Node adapter sends an empty body. The HTTP status and `X-Boardyard-Error` header carry the failure, with `X-Boardyard-Reason` for an ended lease. See [tunnel internals](tunnel-technical.md).

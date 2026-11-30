@@ -15,7 +15,7 @@ import { type AdminSocket, listenAdminSocket } from "./admin/socket.ts";
 import { EVENTS_CLOSE } from "./api/events.ts";
 import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
-import { createApp } from "./app.ts";
+import { createApp, type Services } from "./app.ts";
 import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
 import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { BoardRegistry } from "./boards/registry.ts";
@@ -213,7 +213,38 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     }
     registry.reconcile();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
-    const services = { repo, engine, events, logCursor: serial.cursor.bind(serial), presence: registry };
+    const services: Services = {
+      tunnel: {
+        port: serial.readyPort.bind(serial),
+        leaseSignal: serial.leaseSignal.bind(serial),
+        reset: async (id, boardId, kind) => {
+          const port = serial.port(id, boardId);
+          const signal = serial.leaseSignal(id, boardId);
+          if (!port || !signal) throw new Error("The lease has no serial port.");
+          return port.yieldTo(
+            () =>
+              registry.operate(
+                boardId,
+                "reset",
+                30_000,
+                (driver, _preferred, call) => {
+                  const device = registry.interfaceOf(boardId, port.device.interfaceType);
+                  if (!device || device.tty !== port.device.tty) throw new Error("The tunnel interface disappeared.");
+                  const target = { port: device.tty, device };
+                  return kind === "bootloader" ? driver.enterBootloader(target, call) : driver.reset(target, call);
+                },
+                signal,
+              ),
+            { kind: "reset", detail: kind },
+          );
+        },
+      },
+      repo,
+      engine,
+      events,
+      logCursor: serial.cursor.bind(serial),
+      presence: registry,
+    };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
     // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.

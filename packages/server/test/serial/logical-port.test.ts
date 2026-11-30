@@ -8,7 +8,13 @@ import { FakeClock } from "../../src/clock.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { readLog } from "../../src/serial/log-reader.ts";
 import { openSessionLog } from "../../src/serial/log-writer.ts";
-import { DEFAULT_BAUD, LogicalPort, type PortDevice } from "../../src/serial/logical-port.ts";
+import {
+  DEFAULT_BAUD,
+  LogicalPort,
+  MAX_PENDING_WRITE_BYTES,
+  type PortDevice,
+  SerialQueueFull,
+} from "../../src/serial/logical-port.ts";
 import { MemorySegmentIndex } from "../../src/serial/segment-index.ts";
 import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
 import type { TransportOpener } from "../../src/serial/transport.ts";
@@ -162,6 +168,56 @@ describe("LogicalPort", () => {
     expect(entries(await read("lines"))).toEqual(["tx:AT", "tx:ATI"]);
   });
 
+  it.each([1, 2, 3] as const)("bounds pending writes and purges direction %i in order", async (direction) => {
+    const transports = new FakeTransports();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { port } = await setup(JTAG, {
+      open: async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        const write = transport.write.bind(transport);
+        vi.spyOn(transport, "write").mockImplementationOnce(async (bytes, signal) => {
+          started.resolve();
+          const cancelled = Promise.withResolvers<void>();
+          signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+          await Promise.race([gate.promise, cancelled.promise]);
+          if (!signal?.aborted) await write(bytes);
+        });
+        return transport;
+      },
+    });
+    port.write(text("a"));
+    await started.promise;
+    try {
+      port.write(text("b"));
+      expect(() => port.write(new Uint8Array(MAX_PENDING_WRITE_BYTES))).toThrow(SerialQueueFull);
+      const purged = port.purge(direction);
+      port.write(text("c"));
+      // The UART stays stalled until the purge has completed.
+      await expect(purged).resolves.toBe(true);
+      gate.resolve();
+      await port.settled();
+      expect(Buffer.from(transports.written(JTAG.tty)).toString()).toBe(direction === 1 ? "abc" : "c");
+      expect(transports.calls).toContainEqual({ op: "purge", path: JTAG.tty, direction });
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it("logs the baud transition between the same writes as the transport", async () => {
+    const { port, transports, read } = await setup();
+    port.write(text("old\n"));
+    port.setBaud(1200);
+    port.write(text("new\n"));
+    await port.settled();
+    expect(
+      transports.calls
+        .slice(1)
+        .map((call) => (call.op === "write" ? Buffer.from(call.data).toString().trim() : call.op)),
+    ).toEqual(["old", "baud", "new"]);
+    expect(entries(await read("lines"))).toEqual(["tx:old", "[baud 1200]", "tx:new"]);
+  });
+
   it("applies baud changes with a marker, and DTR and RTS always together", async () => {
     const { transports, port, read } = await setup({ ...JTAG, interfaceType: "uart" });
     expect(port.setBaud(921600)).toBe(true);
@@ -203,10 +259,10 @@ describe("LogicalPort", () => {
       { path: "/dev/ttyACM2", op: "lines", lines: { dtr: true, rts: false } },
     ]);
     expect(entries(await read("lines"))).toEqual([
-      "[baud 460800]",
       "rx:before",
       "[interface_changed /dev/ttyACM0 disconnected]",
       "[interface_changed /dev/ttyACM2 (usb-cdc)]",
+      "[baud 460800]",
       "rx:after",
     ]);
     expect(raw(await read("raw"))).toBe("before\nafter\n");

@@ -209,6 +209,9 @@ importers:
       '@boardyard/shared':
         specifier: workspace:*
         version: link:../shared
+      '@fastify/busboy':
+        specifier: 3.2.6
+        version: 3.2.6
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -791,6 +794,9 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fastify/busboy@3.2.6':
+    resolution: {integrity: sha512-UPXdyAMbz/gNvjS8HONpJR2TDaHM3wQKMtSRPFkoh2LTeRRtnm+ICVYKgBYkTwlPOVzDNynOd34EH8qapwfelQ==}
 
   '@hono/node-server@2.1.11':
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
@@ -1852,6 +1858,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@fastify/busboy@3.2.6': {}
 
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:

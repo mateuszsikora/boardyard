@@ -63,6 +63,17 @@ export function json<S>(schema: S, description: string) {
 }
 
 /**
+ * The board a per-board lease operation names (plan KTD22): `requested` when given, which must be one of the
+ * lease's boards (`board_not_in_lease`), else the lease's only board (`board_required` when it holds several).
+ */
+export function boardOf(lease: { items: readonly { boardId: string }[] }, requested: string | undefined): string {
+  const boardId = requested ?? (lease.items.length === 1 ? lease.items[0]?.boardId : undefined);
+  if (boardId === undefined) throw new BoardyardError("board_required");
+  if (!lease.items.some((item) => item.boardId === boardId)) throw new BoardyardError("board_not_in_lease");
+  return boardId;
+}
+
+/**
  * The principal of a request to an `agent` or `owner` route. The scope check already refused a request without
  * one, so a missing principal here is a route registered with the wrong scope.
  */

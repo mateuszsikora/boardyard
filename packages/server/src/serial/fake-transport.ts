@@ -34,26 +34,26 @@ class FakeTransport implements SerialTransport {
 
   async write(data: Uint8Array): Promise<void> {
     this.#check();
-    this.#owner.calls.push({ path: this.path, op: "write", data: data.slice() });
+    this.#owner.record({ path: this.path, op: "write", data: data.slice() });
   }
 
   async purge(direction: PurgeDirection) {
     this.#check();
-    this.#owner.calls.push({ path: this.path, op: "purge", direction });
+    this.#owner.record({ path: this.path, op: "purge", direction });
   }
   async setBaud(baud: number): Promise<void> {
     this.#check();
-    this.#owner.calls.push({ path: this.path, op: "baud", baud });
+    this.#owner.record({ path: this.path, op: "baud", baud });
   }
 
   async setLines(lines: LineState): Promise<void> {
     this.#check();
-    this.#owner.calls.push({ path: this.path, op: "lines", lines: { ...lines } });
+    this.#owner.record({ path: this.path, op: "lines", lines: { ...lines } });
   }
 
   async close(): Promise<void> {
     if (!this.open) return;
-    this.#owner.calls.push({ path: this.path, op: "close" });
+    this.#owner.record({ path: this.path, op: "close" });
     this.#owner.end(this, null);
   }
 
@@ -65,6 +65,7 @@ class FakeTransport implements SerialTransport {
 /** A set of fake devices by path. `open` is the TransportOpener to hand to a logical port. */
 export class FakeTransports {
   readonly calls: FakeTransportCall[] = [];
+  readonly #listeners = new Set<(call: FakeTransportCall) => void>();
   readonly #open = new Map<string, FakeTransport>();
   readonly #missing = new Set<string>();
 
@@ -73,9 +74,24 @@ export class FakeTransports {
     if (this.#open.has(options.path)) throw new Error(`${options.path} is open already`);
     const transport = new FakeTransport(this, options.path, handlers);
     this.#open.set(options.path, transport);
-    this.calls.push({ path: options.path, op: "open", baud: options.baud });
+    this.record({ path: options.path, op: "open", baud: options.baud });
     return transport;
   };
+
+  /**
+   * Calls `listener` with every call from now on, as it happens, so a test can play a board that answers a reset
+   * or a baud change; the returned function stops it.
+   */
+  listen(listener: (call: FakeTransportCall) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** @internal Records a call and tells the listeners. */
+  record(call: FakeTransportCall): void {
+    this.calls.push(call);
+    for (const listener of this.#listeners) listener(call);
+  }
 
   /** Whether `path` is open now. */
   isOpen(path: string): boolean {

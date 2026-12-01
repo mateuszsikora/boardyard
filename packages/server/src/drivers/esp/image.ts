@@ -83,6 +83,20 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
 }
 
+/**
+ * Why a (normalized) path cannot name a file of a build directory, as a clause (`is an absolute path`), or null
+ * when it can. Names in an upload and in `flasher_args.json` are only keys into the uploaded files (plan U13), so
+ * one that is absolute or climbs out with `..` is refused outright, before any lookup, and can never make the
+ * server flash (and so read back) a file of its own, such as `/data/auth-secret`.
+ */
+export function buildPathProblem(path: string): string | null {
+  if (path === "") return "has no name";
+  if (path.includes("\0")) return "contains a NUL byte";
+  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return "is an absolute path";
+  if (path.split("/").includes("..")) return "leaves the build directory with ..";
+  return null;
+}
+
 const isTrue = (value: unknown) => value === true || (typeof value === "string" && value.toLowerCase() === "true");
 
 /**
@@ -119,6 +133,13 @@ export function parseFlasherArgs(text: string): FlasherArgs {
       throw invalid(`${FLASHER_ARGS} lists no file name at offset ${key}.`);
     }
     const path = normalizePath(file);
+    const problem = buildPathProblem(path);
+    if (problem !== null) {
+      throw invalid(
+        `${FLASHER_ARGS} names ${JSON.stringify(file)} at ${key}, which ${problem}; files are named by their path inside the build directory.`,
+        { file, offset },
+      );
+    }
     files.push({ offset, file: path, encrypted: encrypted.has(`${offset}:${path}`) });
   }
   if (files.length === 0) throw invalid(`${FLASHER_ARGS} lists no files in flash_files.`);

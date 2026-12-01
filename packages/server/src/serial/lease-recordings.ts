@@ -160,6 +160,7 @@ export class LeaseRecordings {
         onSettings: (settings) => db.update(leaseItem).set(settings).where(item).run(),
         logger: this.#options.logger,
         recorder: writer,
+        wait: (ms) => new Promise((resolve) => this.#options.clock.setTimeout(resolve, ms)),
       },
       device,
     );

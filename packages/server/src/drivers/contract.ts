@@ -2,7 +2,7 @@
 // signal every call takes, and `withDeadline`, which ends a call at its deadline whether the driver listens to the
 // signal or not. A new family is a new module behind this contract. Documented in docs/features/boards-technical.md.
 
-import type { Fingerprint } from "@boardyard/shared";
+import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { SerialDevice } from "../devices/topology.ts";
 
@@ -42,6 +42,20 @@ export type DriverCapabilities = {
 /** An image to write: each part at its flash offset. `esp/image.ts` builds it from a `.bin` or `flasher_args.json`. */
 export type FlashImage = { parts: { offset: number; data: Uint8Array }[] };
 
+/** `run`: restart into the firmware in flash; `bootloader`: stop in the ROM bootloader (download mode). */
+export type ResetKind = "run" | "bootloader";
+
+/** One step of a reset done with the modem lines: set both lines, then wait `ms` before the next step. */
+export type LineStep = { dtr: boolean; rts: boolean; ms: number };
+
+export type FlashOptions = {
+  /**
+   * Reset the board into the new firmware when the write is done (the default). False leaves it in the
+   * bootloader, for a caller that resets it on an open port so the recording runs through the reset (plan U13).
+   */
+  reset?: boolean;
+};
+
 export interface Driver {
   /** The family of the boards it identifies, e.g. `esp`; used in selectors and in the board ID's prefix. */
   readonly family: string;
@@ -57,7 +71,13 @@ export interface Driver {
   probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult>;
   reset(target: DriverTarget, call: DriverCall): Promise<void>;
   enterBootloader(target: DriverTarget, call: DriverCall): Promise<void>;
-  flash(target: DriverTarget, image: FlashImage, call: DriverCall): Promise<void>;
+  flash(target: DriverTarget, image: FlashImage, call: DriverCall, options?: FlashOptions): Promise<void>;
+  /**
+   * The DTR/RTS sequence that resets a board behind an interface of `type` into `kind`, for a server that holds the
+   * port open and toggles the lines itself, so the session log records the board through the reset (plan U13); null
+   * when the lines reach no reset on that interface, and the caller uses `reset` or `enterBootloader` instead.
+   */
+  resetLines?(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null;
   /** Erases the flash; the region is plan U15's (only the flash in use). */
   erase?(target: DriverTarget, call: DriverCall): Promise<void>;
   /** The eFuse dump that is the board's baseline on first sight (docs/spec.md, "Protection against permanent damage"). */

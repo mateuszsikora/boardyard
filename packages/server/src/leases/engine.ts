@@ -487,8 +487,12 @@ export class LeaseEngine {
     return this.#setActivity(leaseId, explicitLeaseState, state);
   }
 
-  /** Completing one board operation releases only its contribution to the shared lease state. */
-  beginBoardActivity(leaseId: string, state: "power_cycling" | "reenumerating"): () => void {
+  /**
+   * Puts the lease into `state` for one board activity (a power action, a re-enumeration, a flash or reset, plan
+   * U13); the returned function ends it. Completing one activity releases only its contribution to the shared
+   * lease state: the lease stays `busy` while another activity is still `busy`.
+   */
+  beginBoardActivity(leaseId: string, state: "power_cycling" | "reenumerating" | "busy"): () => void {
     const key = Symbol(state);
     this.#setActivity(leaseId, key, state);
     return () => {

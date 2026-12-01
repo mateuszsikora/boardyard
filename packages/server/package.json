@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@boardyard/shared": "workspace:*",
+    "@fastify/busboy": "3.2.6",
     "@hono/node-server": "2.1.11",
     "@hono/zod-openapi": "1.6.3",
     "@serialport/bindings-cpp": "13.0.1",

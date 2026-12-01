@@ -20,6 +20,14 @@ export class SerialQueueFull extends Error {
 
 export const DEFAULT_BAUD = 115200;
 
+/**
+ * How often, and how far apart, the port tries to reopen its tty after a driver operation (`yieldTo`) before it
+ * counts the device as gone: the tool may still be letting go of the tty, or the device may be re-enumerating
+ * after a reset, so the first open can fail for a moment.
+ */
+export const REOPEN_ATTEMPTS = 5;
+export const REOPEN_DELAY_MS = 200;
+
 /** The interface a logical port follows; a `SerialDevice` of the device source is one. */
 export type PortDevice = { tty: string; usbPath: string; interfaceNumber: number; interfaceType: InterfaceType };
 
@@ -44,6 +52,8 @@ export type LogicalPortOptions = {
   lines?: LineState;
   onSettings?: (change: { baud: number } | LineState) => void;
   logger?: Logger;
+  /** Waits between reopen attempts after a driver operation: on the server's clock; a real timer by default. */
+  wait?: (ms: number) => Promise<void>;
 };
 
 /** What `yieldTo` returns: the operation's result and the log position where the operation's output starts. */
@@ -58,6 +68,7 @@ export class LogicalPort {
   readonly #open: TransportOpener;
   readonly #logger: Logger | undefined;
   readonly #onSettings: LogicalPortOptions["onSettings"];
+  readonly #wait: (ms: number) => Promise<void>;
   #device: PortDevice;
   #present = true;
   #transport: SerialTransport | null = null;
@@ -68,6 +79,8 @@ export class LogicalPort {
   /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
   #lines: LineState | null = null;
   #yielded = false;
+  /** A `pulse` runs: its reset marker is written already, so a transport's own reset report is not recorded again. */
+  #pulsing = false;
   #closed = false;
   #recorder: PortRecorder | null = null;
   readonly #listeners = new Set<(chunk: Uint8Array) => void>();
@@ -85,6 +98,7 @@ export class LogicalPort {
     this.#logger = options.logger;
     this.#device = device;
     this.#onSettings = options.onSettings;
+    this.#wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#lines = options.lines ?? null;
     this.#recorder = options.recorder ?? null;
     this.#baud = options.baud ?? DEFAULT_BAUD;
@@ -269,7 +283,38 @@ export class LogicalPort {
       throw error;
     } finally {
       this.#yielded = false;
-      if (!this.#closed && this.#present) await this.#openTransport();
+      if (!this.#closed && this.#present) await this.#reopen();
+    }
+  }
+
+  /**
+   * Resets the board with the modem lines while the port stays open and recording (plan U13), so the log holds the
+   * board's first bytes after the reset: waits for pending writes, records a `reset` marker with `detail`, then
+   * sets each step's lines on the transport and waits its `ms`. The lines reach the device on every interface
+   * type, USB-Serial/JTAG included, because the sequence is the driver's, not an agent's line change; the port
+   * keeps the last step's lines, as it would after `setLines`. Rejects when the port is not open, and when the
+   * transport fails or goes away during the sequence.
+   */
+  async pulse(
+    steps: readonly (LineState & { ms: number })[],
+    wait: (ms: number) => Promise<void>,
+    detail: string,
+  ): Promise<void> {
+    const transport = this.#transport;
+    if (transport === null || this.#yielded || this.#closed) throw new Error(`the port of ${this.boardId} is not open`);
+    await this.settled();
+    this.#recorder?.mark("reset", detail);
+    this.#pulsing = true;
+    try {
+      for (const step of steps) {
+        if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
+        await transport.setLines({ dtr: step.dtr, rts: step.rts });
+        if (step.ms > 0) await wait(step.ms);
+      }
+    } finally {
+      this.#pulsing = false;
+      const last = steps.at(-1);
+      if (last !== undefined) this.rememberLines({ dtr: last.dtr, rts: last.rts });
     }
   }
 
@@ -320,20 +365,41 @@ export class LogicalPort {
     return result;
   }
 
-  async #openTransport(): Promise<void> {
-    if (this.#transport !== null) return;
+  /**
+   * Reopens after a driver operation, trying REOPEN_ATTEMPTS times REOPEN_DELAY_MS apart; only the last failure
+   * counts the device as gone. Stops early when the port closed, the device went away (`deviceRemoved`) or came
+   * back and was opened (`deviceAdded`), or another operation took the port meanwhile.
+   */
+  async #reopen(): Promise<void> {
+    for (let attempt = 1; attempt < REOPEN_ATTEMPTS; attempt++) {
+      if (await this.#openTransport(false)) return;
+      await this.#wait(REOPEN_DELAY_MS);
+      if (this.#closed || this.#yielded || !this.#present || this.#transport !== null) return;
+    }
+    await this.#openTransport();
+  }
+
+  /**
+   * Opens the transport of the current device; true when the port has one afterwards. A failure is logged, marked
+   * and makes the port `gone` when `final`; otherwise it only returns false, for `#reopen` to try again.
+   */
+  async #openTransport(final = true): Promise<boolean> {
+    if (this.#transport !== null) return true;
     const device = this.#device;
     let transport: SerialTransport;
     try {
       transport = await this.#open(
         { path: device.tty, baud: this.#baud },
         {
-          reset: (kind) => this.mark("reset", kind),
+          reset: (kind) => {
+            if (!this.#pulsing) this.mark("reset", kind);
+          },
           data: (chunk) => this.#received(transport, chunk),
           closed: (error) => this.#transportClosed(transport, error),
         },
       );
     } catch (error) {
+      if (!final) return false;
       this.#logger?.warn(
         `serial ${this.boardId}: cannot open ${device.tty}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -342,19 +408,20 @@ export class LogicalPort {
         `${device.tty} cannot be opened: ${error instanceof Error ? error.message : String(error)}`,
       );
       this.#present = false;
-      return;
+      return false;
     }
     if (this.#closed || this.#yielded || device !== this.#device || !this.#present) {
       // Closed, lent or gone while it opened: this transport is not wanted any more.
       this.#closing = transport;
       await transport.close().catch(() => {});
-      return;
+      return false;
     }
     this.#transport = transport;
     if (this.#loggedBaud !== this.#baud) this.#markBaud(this.#baud);
     const lines = this.#lines;
     if (lines !== null && device.interfaceType !== "usb-serial-jtag")
       this.#enqueue(`lines on ${transport.path}`, () => transport.setLines({ ...lines }));
+    return true;
   }
 
   async #closeTransport(): Promise<void> {

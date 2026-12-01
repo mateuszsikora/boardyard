@@ -68,7 +68,7 @@ board removed: c6-1a2b3c from slot 1-2.1:3
 
 ## ESP flash images
 
-Supply raw binary data for a single image and for each file listed in an ESP-IDF build. The driver rejects files whose first line has Intel HEX record framing and a valid checksum, since esptool can take addresses from those records. Each build part must occupy separate 4 KiB erase sectors. The last byte of every part must fit within the 32-bit flash address range even when the board’s flash size is unknown. Unless the board has `efuse_writable`, the driver rejects images with a Secure Boot v2 signature block in any of the three slots in the final 4096 bytes, including files signed without padding.
+Flash a leased board with `POST /api/v1/leases/<id>/flash` ([the API](api-user.md#flash-reset-and-the-serial-log)). Name the files of a build directory by their path inside it: a name in the upload or in `flasher_args.json` that is absolute (`/data/auth-secret`) or contains `..` is refused, so an upload can only flash its own files. Supply raw binary data for a single image and for each file listed in an ESP-IDF build. The driver rejects files whose first line has Intel HEX record framing and a valid checksum, since esptool can take addresses from those records. Each build part must occupy separate 4 KiB erase sectors. The last byte of every part must fit within the 32-bit flash address range even when the board’s flash size is unknown. Unless the board has `efuse_writable`, the driver rejects images with a Secure Boot v2 signature block in any of the three slots in the final 4096 bytes, including files signed without padding.
 
 ## Unplugging boards
 

@@ -1,0 +1,365 @@
+// Flash and reset as lease operations (plan U13, R13, R14, R33): one operation per board at a time, shared with
+// power actions and tunnel resets; the lease is `busy` while it runs, so its idle deadline is frozen and agent
+// tunnel input is dropped; each one is an `operation` row with `lease.operation.started` and `.finished` events.
+// A flash writes through the driver with the port lent to it, then resets the board on the open port, so a capture
+// opened before the reset records the board's first bytes. Documented in docs/features/leases-technical.md.
+
+import { randomUUID } from "node:crypto";
+import {
+  BoardyardError,
+  type Capture,
+  type CaptureSettings,
+  type FlashResult,
+  isErrorCode,
+  type LogCursor,
+  type LogFormat,
+  type LogRead,
+  type OperationKind,
+  type ResetMode,
+  type ResetResult,
+} from "@boardyard/shared";
+import { and, eq, inArray } from "drizzle-orm";
+import { operation } from "../db/schema.ts";
+import {
+  type Driver,
+  type DriverCall,
+  DriverError,
+  type DriverTarget,
+  type FlashImage,
+  type LineStep,
+  type ResetKind,
+} from "../drivers/contract.ts";
+import { recordWindow, sleep } from "../serial/capture.ts";
+import type { LogicalPort } from "../serial/logical-port.ts";
+import type { LeaseEngine } from "./engine.ts";
+
+/**
+ * How long esptool may take to write `bytes`: a minute for connecting, the stub and the MD5 checks, plus the time
+ * to send the image uncompressed at 115200 baud (10 bits a byte), although the esp driver writes at 460800 over a
+ * UART bridge and esptool compresses. The deadline only stops an esptool that hangs, so it errs on the long side:
+ * about 25 minutes for 16 MiB, 3 minutes for a 1 MiB application.
+ */
+export function flashTimeoutMs(bytes: number): number {
+  return 60_000 + Math.ceil((bytes * 10 * 1000) / 115_200);
+}
+
+/** How long a reset through the driver (esptool `chip-id`) may take. */
+export const RESET_TIMEOUT_MS = 30_000;
+
+/** The lease operation kinds this module runs. */
+type BoardOperationKind = Extract<OperationKind, "flash" | "reset">;
+
+/** What the operations need from the rest of the server; `main.ts` wires it to the recordings and the registry. */
+export type BoardOperationsHardware = {
+  /** The logical port of the lease item, once its recording is attached; undefined when there is none. */
+  port(leaseId: string, boardId: string): Promise<LogicalPort | undefined>;
+  /** Aborts when the lease item's recording ends, which it does when the lease ends. */
+  leaseSignal(leaseId: string, boardId: string): AbortSignal | undefined;
+  /** The end of the lease item's session log. */
+  cursor(leaseId: string, boardId: string): LogCursor;
+  /** The driver of the board; for a simulated board, the esp driver. */
+  driver(boardId: string): Driver;
+  /** Runs a driver call on the board's interface with a deadline (a simulated board's is its RFC2217 loopback). */
+  operate<T>(
+    boardId: string,
+    operation: string,
+    timeoutMs: number,
+    run: (driver: Driver, target: DriverTarget, call: DriverCall) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T>;
+  /** Reads the lease item's session log. */
+  read(options: { leaseId: string; boardId: string; format: LogFormat; since?: string }): Promise<LogRead>;
+  /** Runs `run` as the board's one operation; throws `board_busy_operation` while another one runs. */
+  reserve<T>(boardId: string, run: () => Promise<T>): Promise<T>;
+};
+
+type Running = { port: LogicalPort; signal: AbortSignal; operationId: string };
+
+export class BoardOperations {
+  readonly #engine: LeaseEngine;
+  readonly #hardware: BoardOperationsHardware;
+  readonly #pending = new Set<Promise<unknown>>();
+  readonly #stopping = new AbortController();
+
+  constructor(engine: LeaseEngine, hardware: BoardOperationsHardware) {
+    this.#engine = engine;
+    this.#hardware = hardware;
+  }
+
+  /**
+   * Writes `image` to the board, then resets it into the new firmware with the port open, recording a capture
+   * from the reset when `capture` asks for one. The answer's `logCursor` is the log position at that reset.
+   */
+  flash(leaseId: string, boardId: string, image: FlashImage, capture: CaptureSettings | null): Promise<FlashResult> {
+    return this.#run(leaseId, boardId, "flash", async ({ port, signal, operationId }) => {
+      const lines = this.#lines(boardId, port, "run");
+      const bytes = image.parts.reduce((sum, part) => sum + part.data.length, 0);
+      // Without a line sequence the driver resets the board itself; the window then starts as the port reopens.
+      // With one, esptool leaves the chip in its bootloader, which the marker says; a failed write appends
+      // `failed: <error>` to it either way, so the log shows where a flash failed.
+      const flashed = await port.yieldTo(
+        () =>
+          this.#hardware.operate(
+            boardId,
+            "flash",
+            flashTimeoutMs(bytes),
+            (driver, target, call) => driver.flash(target, image, call, { reset: lines === null }),
+            signal,
+          ),
+        { kind: "reset", detail: lines === null ? "run" : "bootloader" },
+      );
+      const reset = () =>
+        lines === null
+          ? Promise.resolve(flashed.cursor ?? this.#hardware.cursor(leaseId, boardId))
+          : this.#pulse(leaseId, boardId, port, lines, "run", signal).catch((error: unknown) => {
+              if (signal.aborted) throw error;
+              // The image is written and verified: say so, and mark it not retryable, so neither the agent nor a
+              // client that resends retryable errors writes the flash again; a reset is what is missing.
+              throw new BoardyardError("operation_failed", {
+                reason: "reset_failed",
+                retryable: false,
+                hint: `Reset the board with POST /leases/${leaseId}/reset; the image is written, so do not flash again.`,
+                message: `The image was written and verified, but the reset into it failed: ${
+                  error instanceof Error ? error.message : String(error)
+                }.`,
+                details: { written: true },
+              });
+            });
+      const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
+      return {
+        boardId,
+        operationId,
+        written: image.parts.map((part) => ({ offset: part.offset, size: part.data.length })),
+        // esptool 5 checks every written region's MD5 and fails the write when one differs (plan KTD24).
+        verified: true,
+        ...after,
+      };
+    });
+  }
+
+  /** Resets the board normally or into its ROM bootloader, recording a capture from the reset when asked. */
+  reset(leaseId: string, boardId: string, mode: ResetMode, capture: CaptureSettings | null): Promise<ResetResult> {
+    const kind: ResetKind = mode === "normal" ? "run" : "bootloader";
+    return this.#run(leaseId, boardId, "reset", async ({ port, signal, operationId }) => {
+      const reset = () => this.#reset(leaseId, boardId, port, kind, signal);
+      const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
+      return { boardId, mode, operationId, ...after };
+    });
+  }
+
+  /**
+   * At startup: every flash or reset still `running` was cut off by the restart, and becomes `interrupted`, with
+   * a `lease.operation.finished` event that says so (plan U10).
+   */
+  recover(): void {
+    const { scheduler } = this.#engine;
+    const rows = scheduler.repo.db
+      .select()
+      .from(operation)
+      .where(and(eq(operation.state, "running"), inArray(operation.kind, ["flash", "reset", "capture"])))
+      .all();
+    if (rows.length === 0) return;
+    scheduler.run("interruptOperations", (ctx) => {
+      for (const row of rows) {
+        ctx.tx
+          .update(operation)
+          .set({ state: "interrupted", errorCode: "interrupted", finishedAt: ctx.now })
+          .where(eq(operation.id, row.id))
+          .run();
+        if (row.kind === "capture") continue;
+        ctx.emit({
+          type: "lease.operation.finished",
+          leaseId: row.leaseId,
+          boardId: row.boardId,
+          level: "warning",
+          data: {
+            leaseId: row.leaseId,
+            operationId: row.id,
+            kind: row.kind,
+            boardId: row.boardId,
+            ok: false,
+            error: new BoardyardError("interrupted").toBody().error,
+            logCursor: this.#hardware.cursor(row.leaseId, row.boardId),
+          },
+        });
+      }
+    });
+  }
+
+  /** Stops the running operations, which answer `interrupted`, and waits for them. */
+  async close(): Promise<void> {
+    this.#stopping.abort();
+    await Promise.allSettled(this.#pending);
+  }
+
+  async #track<T>(work: Promise<T>): Promise<T> {
+    this.#pending.add(work);
+    try {
+      return await work;
+    } finally {
+      this.#pending.delete(work);
+    }
+  }
+
+  #run<T>(
+    leaseId: string,
+    boardId: string,
+    kind: BoardOperationKind,
+    work: (running: Running) => Promise<T>,
+  ): Promise<T> {
+    if (this.#stopping.signal.aborted) return Promise.reject(new BoardyardError("interrupted"));
+    return this.#track(this.#hardware.reserve(boardId, () => this.#runReserved(leaseId, boardId, kind, work)));
+  }
+
+  async #runReserved<T>(
+    leaseId: string,
+    boardId: string,
+    kind: BoardOperationKind,
+    work: (running: Running) => Promise<T>,
+  ): Promise<T> {
+    const engine = this.#engine;
+    const { scheduler } = engine;
+    const port = await this.#hardware.port(leaseId, boardId);
+    const lease = engine.getLease(leaseId);
+    if (lease?.ended) throw new BoardyardError("lease_ended", { reason: lease.ended.reason });
+    if (lease === undefined) throw new BoardyardError("not_found", { message: `No lease ${leaseId}.` });
+    if (lease.state !== "active") throw new BoardyardError("board_busy_operation");
+    const leaseSignal = this.#hardware.leaseSignal(leaseId, boardId);
+    if (port === undefined || leaseSignal === undefined || port.state !== "open") {
+      throw new BoardyardError("board_unavailable", {
+        message: "The board's serial port is not open: the board is away or re-enumerating.",
+      });
+    }
+    const signal = AbortSignal.any([leaseSignal, this.#stopping.signal]);
+    const operationId = randomUUID();
+    const finishActivity = engine.beginBoardActivity(leaseId, "busy");
+    scheduler.run("startOperation", (ctx) => {
+      ctx.tx
+        .insert(operation)
+        .values({ id: operationId, leaseId, boardId, kind, state: "running", startedAt: ctx.now })
+        .run();
+      ctx.emit({
+        type: "lease.operation.started",
+        leaseId,
+        boardId,
+        data: { leaseId, operation: { id: operationId, kind, boardId, startedAt: ctx.now.toISOString() } },
+      });
+    });
+    const finish = (state: "succeeded" | "failed" | "interrupted", error: BoardyardError | null) =>
+      scheduler.run("finishOperation", (ctx) => {
+        ctx.tx
+          .update(operation)
+          .set({ state, errorCode: error !== null && isErrorCode(error.code) ? error.code : null, finishedAt: ctx.now })
+          .where(eq(operation.id, operationId))
+          .run();
+        ctx.emit({
+          type: "lease.operation.finished",
+          leaseId,
+          boardId,
+          ...(error === null ? {} : { level: "warning" as const }),
+          data: {
+            leaseId,
+            operationId,
+            kind,
+            boardId,
+            ok: error === null,
+            error: error?.toBody().error ?? null,
+            logCursor: this.#hardware.cursor(leaseId, boardId),
+          },
+        });
+      });
+    try {
+      const result = await work({ port, signal, operationId });
+      finish("succeeded", null);
+      return result;
+    } catch (error) {
+      const failure = this.#failure(leaseId, kind, error);
+      finish(failure.code === "interrupted" ? "interrupted" : "failed", failure);
+      throw failure;
+    } finally {
+      finishActivity();
+    }
+  }
+
+  /** The error an operation answers: `interrupted` on shutdown, `lease_ended` once the lease ended, else its own. */
+  #failure(leaseId: string, kind: BoardOperationKind, error: unknown): BoardyardError {
+    if (this.#stopping.signal.aborted) return new BoardyardError("interrupted");
+    const ended = this.#engine.getLease(leaseId)?.ended;
+    if (ended) return new BoardyardError("lease_ended", { reason: ended.reason });
+    if (error instanceof BoardyardError) return error;
+    const message = error instanceof Error ? error.message : String(error);
+    const timeout = error instanceof DriverError && error.kind === "timeout";
+    if (error instanceof DriverError && error.operation === "flash") {
+      return new BoardyardError("flash_failed", {
+        message: `Flashing failed: ${message}`,
+        ...(timeout ? { reason: "timeout" } : {}),
+      });
+    }
+    return new BoardyardError("operation_failed", {
+      message: `The ${kind} failed: ${message}`,
+      ...(timeout ? { reason: "timeout" } : {}),
+    });
+  }
+
+  /** The driver's line sequence for this reset on the port's interface, or null when the driver has none. */
+  #lines(boardId: string, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
+    return this.#hardware.driver(boardId).resetLines?.(port.device.interfaceType, kind) ?? null;
+  }
+
+  /** Resets with the lines on the open port; resolves with the log position at the reset. */
+  async #pulse(
+    leaseId: string,
+    boardId: string,
+    port: LogicalPort,
+    lines: readonly LineStep[],
+    kind: ResetKind,
+    signal: AbortSignal,
+  ): Promise<LogCursor> {
+    const cursor = port.cursor() ?? this.#hardware.cursor(leaseId, boardId);
+    await port.pulse(lines, (ms) => sleep(this.#engine.scheduler.clock, ms, signal), kind);
+    return cursor;
+  }
+
+  /**
+   * Resets the board: with the driver's line sequence on the open port when it has one for the interface, else
+   * through the driver with the port lent to it. Resolves with the log position at the reset.
+   */
+  async #reset(
+    leaseId: string,
+    boardId: string,
+    port: LogicalPort,
+    kind: ResetKind,
+    signal: AbortSignal,
+  ): Promise<LogCursor> {
+    const lines = this.#lines(boardId, port, kind);
+    if (lines !== null) return this.#pulse(leaseId, boardId, port, lines, kind, signal);
+    const { cursor } = await port.yieldTo(
+      () =>
+        this.#hardware.operate(
+          boardId,
+          kind === "run" ? "reset" : "enterBootloader",
+          RESET_TIMEOUT_MS,
+          (driver, target, call) =>
+            kind === "run" ? driver.reset(target, call) : driver.enterBootloader(target, call),
+          signal,
+        ),
+      { kind: "reset", detail: kind },
+    );
+    return cursor ?? this.#hardware.cursor(leaseId, boardId);
+  }
+
+  /** Runs `reset`, inside a capture window when `capture` asks for one, and reads the window from the log. */
+  async #resetAndCapture(
+    leaseId: string,
+    boardId: string,
+    port: LogicalPort,
+    capture: CaptureSettings | null,
+    reset: () => Promise<LogCursor>,
+    signal: AbortSignal,
+  ): Promise<{ logCursor: LogCursor; capture: Capture | null }> {
+    if (capture === null) return { logCursor: await reset(), capture: null };
+    const from = await recordWindow({ port, clock: this.#engine.scheduler.clock, settings: capture, signal, reset });
+    const log = await this.#hardware.read({ leaseId, boardId, format: capture.format, since: from });
+    return { logCursor: from, capture: { from, log, duration: capture.seconds } };
+  }
+}

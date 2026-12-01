@@ -223,3 +223,11 @@ Status: decided (#30)
 The owner reads session log usage, free disk space and effective retention limits together at `GET /api/v1/settings/logs`. PATCH on that resource changes either limit. The Settings section in plan U25 can fetch storage measurements when opened. Existing clients of the lease settings resource keep their response schema and incur no filesystem reads.
 
 **Rejected:** extending `GET/PATCH /api/v1/settings` with a logs section, because reading lease defaults would then require measuring indexed segment files and a filesystem error could prevent access to those defaults.
+
+## Flash uploads are parsed as a stream with @fastify/busboy
+
+Status: decided (#14)
+
+`POST /leases/:id/flash` reads its multipart body with `@fastify/busboy` (MIT, no dependencies), part by part, writing each file to the upload's own directory under a name the server picks. A `Content-Length` over the limit is refused before anything is read, and a body without one once more than the limit has arrived, so an oversized upload is never held in memory (plan U13). The route's body schema in the OpenAPI document is a plain JSON Schema object rather than a zod schema, so `@hono/zod-openapi` adds no form validator, which would parse the whole form into memory before the handler runs. The limit is the 16 MiB image limit plus 64 KiB for the multipart framing and the text fields, so a merged image of exactly 16 MiB still fits; the parts themselves are held to 16 MiB by the image check.
+
+**Rejected:** Hono's `parseBody` and its `bodyLimit` middleware, because both buffer the body (`bodyLimit` reads a chunked body into memory before the route runs). **Rejected:** a multipart parser of our own, because the format's edge cases (boundaries split across chunks, quoted parameters, `filename*`) are what a maintained parser is for. **Rejected:** a limit exactly equal to the image limit, because a 16 MiB image could then never be uploaded.

@@ -54,7 +54,7 @@ A ticket ends without a lease when it gets no heartbeat in time (state `expired`
 | `DELETE /api/v1/leases/<id>` | Releases the lease; the answer is the ended lease. |
 | `GET /api/v1/leases?owner=me&active=true` | Your active leases, oldest first, to find a lease again after losing its ID (`label` helps). Not activity. Without `active` it lists ended leases too; `active=false` only those. At most the newest `limit` (100 by default, up to 1000). |
 
-Every call that names a lease counts as activity and moves `idleExpiresAt` to now plus `idleTimeout`. A lease ends:
+Every call that names a lease counts as activity and moves `idleExpiresAt` to now plus `idleTimeout`. While a flash, reset or power action runs on one of its boards, the lease's `state` is `busy` (or `power_cycling`) and its `idleExpiresAt` is null: the idle deadline is paused and starts again, at a full `idleTimeout`, when the operation ends; `operation` names the running operation ([flash, reset and the serial log](api-user.md#flash-reset-and-the-serial-log)). A lease ends:
 
 | `ended.reason` | When |
 |---|---|

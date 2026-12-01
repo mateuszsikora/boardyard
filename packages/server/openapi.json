@@ -1800,6 +1800,341 @@
         ],
         "additionalProperties": false
       },
+      "FlashResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Operation ID, opaque."
+          },
+          "written": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "offset",
+                "size"
+              ]
+            }
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "True when the flasher's read-back check passed for every region."
+          },
+          "logCursor": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Log position at the reset after flashing."
+          },
+          "capture": {
+            "$ref": "#/components/schemas/Capture"
+          }
+        },
+        "required": [
+          "boardId",
+          "operationId",
+          "written",
+          "verified",
+          "logCursor",
+          "capture"
+        ]
+      },
+      "Capture": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Cursor at the start of the capture window."
+          },
+          "log": {
+            "$ref": "#/components/schemas/LogRead"
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "from",
+          "log",
+          "duration"
+        ]
+      },
+      "LogRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "lines"
+                ]
+              },
+              "boardId": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+              },
+              "entries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LogEntry"
+                }
+              },
+              "cursor": {
+                "type": "string",
+                "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+                "description": "Pass as `since` to continue after this read."
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True when `limit` cut the read short; continue from `cursor`."
+              }
+            },
+            "required": [
+              "format",
+              "boardId",
+              "entries",
+              "cursor",
+              "truncated"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "raw"
+                ]
+              },
+              "boardId": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+              },
+              "data": {
+                "type": "string",
+                "description": "Board bytes (rx only), base64."
+              },
+              "cursor": {
+                "$ref": "#/components/schemas/LogCursor"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "format",
+              "boardId",
+              "data",
+              "cursor",
+              "truncated"
+            ]
+          }
+        ]
+      },
+      "LogEntry": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "line"
+                ]
+              },
+              "us": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Monotonic µs since the start of this board's session log."
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Wall time of the first byte, from the RPi clock."
+              },
+              "dir": {
+                "type": "string",
+                "enum": [
+                  "rx",
+                  "tx"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "description": "The line without its line ending; bytes that are not UTF-8 become U+FFFD."
+              }
+            },
+            "required": [
+              "kind",
+              "us",
+              "at",
+              "dir",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "marker"
+                ]
+              },
+              "us": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "marker": {
+                "type": "string",
+                "enum": [
+                  "gap",
+                  "reset",
+                  "baud",
+                  "interface_changed",
+                  "restart"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "description": "E.g. the new baud rate or the new interface."
+              }
+            },
+            "required": [
+              "kind",
+              "us",
+              "at",
+              "marker"
+            ]
+          }
+        ]
+      },
+      "LogCursor": {
+        "type": "string",
+        "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+        "description": "Opaque position in a board's session log, always starting with c_."
+      },
+      "ResetResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "bootloader"
+            ]
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Operation ID, opaque."
+          },
+          "logCursor": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Log position at the reset."
+          },
+          "capture": {
+            "$ref": "#/components/schemas/Capture"
+          }
+        },
+        "required": [
+          "boardId",
+          "mode",
+          "operationId",
+          "logCursor",
+          "capture"
+        ]
+      },
+      "ResetRequest": {
+        "type": "object",
+        "properties": {
+          "capture": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 600,
+            "description": "Seconds to record after the reset, 1 to 600; recording starts before it."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "lines"
+            ],
+            "description": "lines (the default) or raw. Needs capture."
+          },
+          "bootBaud": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 6000000,
+            "description": "Baud rate during the bootloader phase; 115200 by default. Needs capture."
+          },
+          "appBaud": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 6000000,
+            "description": "Baud rate after the switch; 115200 by default. Applies only with a switch. Needs capture."
+          },
+          "baudSwitchAfter": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Seconds after the reset at which to switch to appBaud. Needs capture; not with baudSwitchPattern."
+          },
+          "baudSwitchPattern": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Switch to appBaud when this text appears in the log. Needs capture; not with baudSwitchAfter."
+          },
+          "board": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "bootloader"
+            ],
+            "default": "normal"
+          }
+        },
+        "additionalProperties": false
+      },
       "EventList": {
         "type": "object",
         "properties": {
@@ -3484,6 +3819,265 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PowerResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}/flash": {
+      "post": {
+        "operationId": "flashBoard",
+        "summary": "Flash an uploaded image, optionally with a capture",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "description": "One .bin in image with offset, or an ESP-IDF build directory in files (one part per file, its path inside the directory as the filename, flasher_args.json among them).",
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "A single .bin; needs offset."
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "description": "The files of a build directory, each named by its relative path, e.g. bootloader/bootloader.bin."
+                  },
+                  "capture": {
+                    "description": "Seconds to record after the reset, 1 to 600; recording starts before it.",
+                    "type": "string",
+                    "pattern": "^\\d+$"
+                  },
+                  "format": {
+                    "description": "lines (the default) or raw. Needs capture.",
+                    "type": "string",
+                    "enum": [
+                      "raw",
+                      "lines"
+                    ]
+                  },
+                  "bootBaud": {
+                    "description": "Baud rate during the bootloader phase; 115200 by default. Needs capture.",
+                    "type": "string",
+                    "pattern": "^\\d+$"
+                  },
+                  "appBaud": {
+                    "description": "Baud rate after the switch; 115200 by default. Applies only with a switch. Needs capture.",
+                    "type": "string",
+                    "pattern": "^\\d+$"
+                  },
+                  "baudSwitchAfter": {
+                    "description": "Seconds after the reset at which to switch to appBaud. Needs capture; not with baudSwitchPattern.",
+                    "type": "string",
+                    "pattern": "^\\d+(\\.\\d+)?$"
+                  },
+                  "baudSwitchPattern": {
+                    "description": "Switch to appBaud when this text appears in the log. Needs capture; not with baudSwitchAfter.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "board": {
+                    "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise.",
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$"
+                  },
+                  "offset": {
+                    "description": "Flash offset of a single .bin, e.g. 0x10000.",
+                    "type": "string",
+                    "pattern": "^(0[xX][0-9a-fA-F]+|\\d+)$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Flashed and reset: the regions written, the log cursor at the reset, and the capture.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlashResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}/reset": {
+      "post": {
+        "operationId": "resetBoard",
+        "summary": "Reset a leased board, normally or into the bootloader",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The reset is done: the log cursor at the reset, and the capture when one was asked for.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/leases/{id}/log": {
+      "get": {
+        "operationId": "readLog",
+        "summary": "Read a board's session serial log",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
+            },
+            "required": false,
+            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise.",
+            "name": "board",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "raw",
+                "lines"
+              ],
+              "default": "lines"
+            },
+            "required": false,
+            "name": "format",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/LogCursor"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "Absolute UTC time, ISO 8601 with Z."
+                }
+              ],
+              "description": "Start after this cursor, or at this time. Without it, the log starts at the beginning."
+            },
+            "required": false,
+            "description": "Start after this cursor, or at this time. Without it, the log starts at the beginning.",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string."
+            },
+            "required": false,
+            "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogRead"
                 }
               }
             }

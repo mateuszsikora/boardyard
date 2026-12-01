@@ -7,12 +7,14 @@ import { realpathSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { EXIT_CODES } from "@boardyard/shared";
+import { EXIT_CODES, SIM_FAMILY } from "@boardyard/shared";
 import { createAdaptorServer } from "@hono/node-server";
+import { eq } from "drizzle-orm";
 import { WebSocket, WebSocketServer } from "ws";
 import { runAdmin } from "./admin/cli.ts";
 import { type AdminSocket, listenAdminSocket } from "./admin/socket.ts";
 import { EVENTS_CLOSE } from "./api/events.ts";
+import { clearUploads } from "./api/flash.ts";
 import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
 import { createApp, type Services } from "./app.ts";
@@ -24,14 +26,16 @@ import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/client.ts";
 import { MigrationError } from "./db/migrate.ts";
 import { Repository } from "./db/repository.ts";
+import { board } from "./db/schema.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { LeasedSimBoards } from "./devices/sim/leased-boards.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
-import type { Driver } from "./drivers/contract.ts";
-import { EspDriver } from "./drivers/esp/driver.ts";
+import { type Driver, withDeadline } from "./drivers/contract.ts";
+import { ESP_FAMILY, EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
+import { BoardOperations } from "./leases/board-operations.ts";
 import { resetOnlyCleanup } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
@@ -151,6 +155,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let sims: LeasedSimBoards | undefined;
   let recordings: LeaseRecordings | undefined;
   let power: PowerService | undefined;
+  let operations: BoardOperations | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -162,6 +167,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   };
   const shutdown = async () => {
     // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
+    await operations?.close();
     await power?.close();
     events?.close();
     await closeWebSockets(sockets, WEBSOCKET_CLOSE_GRACE_MS);
@@ -187,6 +193,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
 
   try {
     database = await openDatabase({ dataDir: config.dataDir });
+    await clearUploads(config.dataDir);
     const repo = new Repository(database.db);
     const simulated = new LeasedSimBoards(repo.db, config.dataDir, (id, detail) => {
       if (closing || !engine) return;
@@ -202,6 +209,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       onError: (error) => logger.error("lease engine:", error),
     });
+    const drivers = new DriverRegistry(options.drivers ?? []);
+    const clock = options.clock ?? systemClock;
     const registry = new BoardRegistry({
       verifyLateReturn: (leaseId, boardId, slotId, expected) => {
         void powerService
@@ -212,8 +221,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       engine,
       onInterface: (boardId, device, present, previous) =>
         recordings?.interfaceChanged(boardId, device, present, previous),
-      drivers: new DriverRegistry(options.drivers ?? []),
-      clock: options.clock ?? systemClock,
+      drivers,
+      clock,
       logger,
     });
     boards = registry;
@@ -222,7 +231,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       repo,
       engine,
       logger,
-      clock: options.clock ?? systemClock,
+      clock,
       open: (settings, handlers) =>
         settings.path.startsWith("sim:")
           ? simulated.open(settings, handlers)
@@ -279,6 +288,49 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       logger,
     );
     power = powerService;
+    /** A board's driver; a simulated board is an ESP board on the esp driver (plan U36). */
+    const driverOf = (boardId: string): Driver => {
+      const family = repo.db.select({ family: board.family }).from(board).where(eq(board.id, boardId)).get()?.family;
+      const name = family === SIM_FAMILY ? ESP_FAMILY : family;
+      return (name === undefined ? undefined : drivers.byFamily(name)) ?? drivers.fallback;
+    };
+    operations = new BoardOperations(engine, {
+      port: serial.readyPort.bind(serial),
+      leaseSignal: serial.leaseSignal.bind(serial),
+      cursor: serial.cursor.bind(serial),
+      driver: driverOf,
+      operate: (boardId, operation, timeoutMs, run, signal) => {
+        const sim = simulated.device(boardId);
+        if (sim === undefined) return registry.operate(boardId, operation, timeoutMs, run, signal);
+        // esptool reaches a simulated board through its RFC2217 loopback (plan KTD16).
+        return withDeadline(
+          clock,
+          operation,
+          timeoutMs,
+          async (call) => {
+            const port = await simulated.driverPort(boardId);
+            if (port === undefined) throw new Error(`the simulator of ${boardId} is not running`);
+            const device = { ...sim, key: sim.tty, slot: "", hubPath: "", port: 0, vid: "", pid: "" };
+            const target = {
+              port,
+              device: {
+                ...device,
+                serial: null,
+                product: null,
+                manufacturer: null,
+                driver: null,
+                busnum: 0,
+                devnum: 0,
+              },
+            };
+            return run(driverOf(boardId), target, call);
+          },
+          signal,
+        );
+      },
+      read: (read) => serial.read(read),
+      reserve: (boardId, run) => powerService.withBoard(boardId, run),
+    });
     const tunnel = {
       port: serial.readyPort.bind(serial),
       leaseSignal: serial.leaseSignal.bind(serial),
@@ -295,11 +347,14 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     }
     registry.reconcile();
     power.recover(logger);
+    operations.recover();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
 
     const services: Services = {
       dataDir: config.dataDir,
       power,
+      operations,
+      readLog: (read) => serial.read(read),
       tunnel,
       repo,
       engine,

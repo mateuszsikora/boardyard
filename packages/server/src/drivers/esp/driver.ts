@@ -4,7 +4,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Fingerprint } from "@boardyard/shared";
+import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import { normalizeMac } from "../../boards/identity.ts";
 import type { SerialDevice } from "../../devices/topology.ts";
 import {
@@ -14,10 +14,13 @@ import {
   DriverError,
   type DriverTarget,
   type FlashImage,
+  type FlashOptions,
+  type LineStep,
   type ProbeResult,
+  type ResetKind,
 } from "../contract.ts";
 import { Esptool, type EsptoolOptions, parseChipInfo, withTempDir } from "./esptool.ts";
-import { resetInvocation, resetStrategy } from "./reset.ts";
+import { resetInvocation, resetLines, resetStrategy } from "./reset.ts";
 
 export const ESP_FAMILY = "esp";
 
@@ -58,15 +61,27 @@ export function isSupportedChip(chip: string): boolean {
   return chip.startsWith("esp32");
 }
 
-export type EspDriverOptions = EsptoolOptions;
+/**
+ * The baud rate of `write-flash` over a UART bridge: esptool's documented safe fast rate, which every bridge the
+ * driver takes (CP2102, CH340, CH9102, CH343) supports. A 16 MiB image takes about 6 minutes at it uncompressed,
+ * against about 24 at esptool's default 115200. Native USB ignores the rate.
+ */
+export const FLASH_BAUD = 460800;
+
+export type EspDriverOptions = EsptoolOptions & {
+  /** The `write-flash` baud rate over a UART bridge; default FLASH_BAUD. */
+  flashBaud?: number;
+};
 
 export class EspDriver implements Driver {
   readonly family = ESP_FAMILY;
   readonly capabilities = ESP_CAPABILITIES;
   readonly #esptool: Esptool;
+  readonly #flashBaud: number;
 
   constructor(options: EspDriverOptions = {}) {
     this.#esptool = new Esptool(options);
+    this.#flashBaud = options.flashBaud ?? FLASH_BAUD;
   }
 
   match(device: SerialDevice): boolean {
@@ -121,12 +136,18 @@ export class EspDriver implements Driver {
     );
   }
 
+  resetLines(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null {
+    return resetLines(type, kind);
+  }
+
   /**
-   * `esptool write-flash` with every part at its offset, written to a temporary directory first; esptool checks
-   * each part's MD5 after writing it (plan KTD24), then resets the chip into the new firmware. Images are checked
-   * by `image.ts` before they get here.
+   * `esptool write-flash` with every part at its offset, written to a temporary directory first, at `flashBaud`
+   * over a UART bridge; esptool checks
+   * each part's MD5 after writing it (plan KTD24), then resets the chip into the new firmware, or with
+   * `reset: false` leaves it in the bootloader (`--after no-reset`). Images are checked by `image.ts` before they
+   * get here.
    */
-  async flash(target: DriverTarget, image: FlashImage, call: DriverCall): Promise<void> {
+  async flash(target: DriverTarget, image: FlashImage, call: DriverCall, options: FlashOptions = {}): Promise<void> {
     if (image.parts.length === 0) throw new DriverError("failed", "flash", "the image has no parts");
     const strategy = resetStrategy(target.device.interfaceType);
     await withTempDir(async (dir) => {
@@ -137,7 +158,14 @@ export class EspDriver implements Driver {
         args.push(`0x${part.offset.toString(16)}`, file);
       }
       await this.#esptool.run(
-        { port: target.port, before: strategy.before, after: strategy.hardReset, command: "write-flash", args },
+        {
+          port: target.port,
+          ...(target.device.interfaceType === "uart" ? { baud: this.#flashBaud } : {}),
+          before: strategy.before,
+          after: options.reset === false ? "no-reset" : strategy.hardReset,
+          command: "write-flash",
+          args,
+        },
         "flash",
         call.signal,
       );

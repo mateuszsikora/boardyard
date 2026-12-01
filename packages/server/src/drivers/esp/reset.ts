@@ -5,7 +5,10 @@
 // docs/features/boards-technical.md.
 
 import type { InterfaceType } from "@boardyard/shared";
+import type { LineStep, ResetKind } from "../contract.ts";
 import type { AfterReset, BeforeReset, EsptoolInvocation } from "./esptool.ts";
+
+export type { ResetKind } from "../contract.ts";
 
 /** How esptool resets a chip behind one kind of interface. */
 export type ResetStrategy = {
@@ -33,9 +36,6 @@ export function resetStrategy(interfaceType: InterfaceType): ResetStrategy {
   }
 }
 
-/** `run`: restart into the firmware in flash; `bootloader`: stop in the ROM bootloader (download mode). */
-export type ResetKind = "run" | "bootloader";
-
 /**
  * The esptool run that resets a board. esptool has no command that only resets, so both kinds connect through
  * the ROM bootloader and read the chip ID without the flasher stub (`--no-stub chip-id`, about a second): `run`
@@ -51,4 +51,27 @@ export function resetInvocation(kind: ResetKind, port: string, interfaceType: In
     stub: false,
     command: "chip-id",
   };
+}
+
+/**
+ * The DTR/RTS sequences of esptool 5 (`esptool/reset.py`), for a server that resets a board on a port it keeps
+ * open (plan U13), so the session log records the board's first bytes after the reset. On a UART bridge the
+ * DevKit auto-reset circuit makes RTS pull EN low and DTR pull GPIO0 low: `run` is esptool's hard reset (EN low for
+ * 100 ms), `bootloader` its classic reset (EN low, then released with GPIO0 held low for 50 ms). Null on native
+ * USB: a chip reset through USB-Serial/JTAG can take the USB device away with it, so the port the sequence runs on
+ * may vanish half way and a flash that worked would be reported as failed; there, and on `usb-cdc`, where no line
+ * reaches a reset, the driver resets through esptool instead.
+ */
+export function resetLines(interfaceType: InterfaceType, kind: ResetKind): readonly LineStep[] | null {
+  if (interfaceType !== "uart") return null;
+  return kind === "run"
+    ? [
+        { dtr: false, rts: true, ms: 100 },
+        { dtr: false, rts: false, ms: 0 },
+      ]
+    : [
+        { dtr: false, rts: true, ms: 100 },
+        { dtr: true, rts: false, ms: 50 },
+        { dtr: false, rts: false, ms: 0 },
+      ];
 }

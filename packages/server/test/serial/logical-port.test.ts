@@ -378,6 +378,29 @@ describe("LogicalPort", () => {
     expect(entries(await read("lines"))).toEqual(["[reset failed: esptool failed]"]);
   });
 
+  it("tries again to reopen after an operation while the tty is still busy for a moment", async () => {
+    const { transports, port, read, logger } = await setup();
+    await port.yieldTo(async () => {
+      transports.lose(JTAG.tty);
+      setTimeout(() => transports.restore(JTAG.tty), 50);
+    });
+    expect(port.state).toBe("open");
+    expect(entries(await read("lines"))).toEqual([]);
+    expect(logger.lines.filter((line) => line.level === "warn")).toEqual([]);
+  });
+
+  it("counts the device as gone only after the last reopen attempt fails", async () => {
+    const { transports, port, read } = await setup();
+    const opens = () => transports.calls.filter((call) => call.op === "open").length;
+    const before = opens();
+    await port.yieldTo(async () => transports.lose(JTAG.tty));
+    expect(port.state).toBe("gone");
+    expect(entries(await read("lines"))).toEqual([
+      `[interface_changed ${JTAG.tty} cannot be opened: ${JTAG.tty}: no such device]`,
+    ]);
+    expect(opens()).toBe(before);
+  });
+
   it("drops everything after close, and returns a null cursor without a recorder", async () => {
     const { transports, port } = await setup();
     await port.close();

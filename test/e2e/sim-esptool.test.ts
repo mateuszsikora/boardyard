@@ -4,14 +4,20 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { parseIdleHeartbeat } from "../../packages/server/src/cleanup/idle-heartbeat.ts";
+import { EspDriver } from "../../packages/server/src/drivers/esp/driver.ts";
 import { parseChipInfo } from "../../packages/server/src/drivers/esp/esptool.ts";
 import { startServer } from "../../packages/server/src/main.ts";
 
-import { ESP_CHIPS, LeaseRequestResultSchema, SimBoardDefinitionSchema } from "../../packages/shared/src/index.ts";
+import {
+  ESP_CHIPS,
+  FlashResultSchema,
+  LeaseRequestResultSchema,
+  SimBoardDefinitionSchema,
+} from "../../packages/shared/src/index.ts";
 
 const chips = ESP_CHIPS;
 const selected = process.env.SIM_CHIP;
@@ -22,13 +28,16 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
     const image = join(process.env.IDLE_FIRMWARE_DIR ?? "firmware/idle/dist", `boardyard-idle-${chip}.bin`);
     const firmware = await readFile(image);
     const dir = await mkdtemp(join(tmpdir(), "boardyard-sim-"));
-    const server = await startServer({
-      dataDir: dir,
-      host: "127.0.0.1",
-      port: 0,
-      insecureOpen: true,
-      adminSocket: join(dir, "admin.sock"),
-    });
+    const server = await startServer(
+      {
+        dataDir: dir,
+        host: "127.0.0.1",
+        port: 0,
+        insecureOpen: true,
+        adminSocket: join(dir, "admin.sock"),
+      },
+      { drivers: [new EspDriver()] },
+    );
     t.after(async () => {
       try {
         await server.close();
@@ -137,6 +146,30 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
     assert.deepEqual(region.subarray(0, 4096), firmware.subarray(0x8000, 0x9000));
     assert.deepEqual(region.subarray(4096, 0x7000), Buffer.alloc(0x6000, 0xff));
     assert.deepEqual(region.subarray(0x8000), firmware.subarray(0x10000, 0x11000));
+
+    // Server-side flash (plan U13): esptool through the loopback, then a reset on the open port, so the capture
+    // holds the ROM's first line and the heartbeat of the image just written.
+    const cfgFile = process.env.ESPTOOL_CFGFILE;
+    t.after(() => {
+      if (cfgFile === undefined) delete process.env.ESPTOOL_CFGFILE;
+      else process.env.ESPTOOL_CFGFILE = cfgFile;
+    });
+    // The server's esptool inherits the environment, so it uses the simulator's timeouts too.
+    process.env.ESPTOOL_CFGFILE = join(dir, "esptool.cfg");
+    const form = new FormData();
+    form.append("image", new Blob([firmware]), basename(image));
+    form.append("offset", "0x0");
+    form.append("capture", "20");
+    form.append("format", "raw");
+    const flashed = await fetch(`${server.url}/api/v1/leases/${lease.lease.id}/flash`, { method: "POST", body: form });
+    const flashBody = await flashed.text();
+    assert.equal(flashed.status, 200, flashBody);
+    const result = FlashResultSchema.parse(JSON.parse(flashBody));
+    const log = result.capture?.log;
+    assert.ok(log?.format === "raw");
+    const captured = Buffer.from(log.data, "base64").toString("latin1");
+    assert.match(captured, /rst:0x/);
+    assert.match(captured, heartbeat);
 
     const released = await fetch(`${server.url}/api/v1/leases/${lease.lease.id}`, { method: "DELETE" });
     assert.equal(released.status, 200);

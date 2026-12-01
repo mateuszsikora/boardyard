@@ -24,8 +24,10 @@ it("gives the driver calls of a simulated board's lease and cleanup longer deadl
   vi.stubEnv("PATH", `${dataDir}:${process.env.PATH}`);
   const driver = new FakeDriver();
   const budgets: Record<string, number> = {};
+  // The server runs on this clock, so a call's deadline minus its now is the budget the call got.
+  const clock = systemClock;
   const budget = (op: string, call: DriverCall) => {
-    budgets[op] = call.deadline - systemClock.monotonic();
+    budgets[op] = call.deadline - clock.monotonic();
   };
   const probe = driver.probe.bind(driver);
   driver.probe = (target, call) => {
@@ -37,7 +39,7 @@ it("gives the driver calls of a simulated board's lease and cleanup longer deadl
     budget("flash", call);
     return flash(target, image, call, options);
   };
-  const { server } = await startTestServer({ dataDir, drivers: [driver], pipeline: true, healthcheck: false });
+  const { server } = await startTestServer({ dataDir, clock, drivers: [driver], pipeline: true, healthcheck: false });
   await mkdir(join(dataDir, "sim-images"));
   await writeFile(join(dataDir, "sim-images", "idle.bin"), "");
   const defined = await fetch(`${server.url}/api/v1/sim-boards`, {

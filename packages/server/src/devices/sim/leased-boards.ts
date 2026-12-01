@@ -10,11 +10,11 @@ import { simTransport } from "./esp32sim-transport.ts";
 import { startSimBoard } from "./sim-source.ts";
 
 /**
- * How many times the deadline of a USB board's driver call a simulated board's gets. esptool reaches a simulator
- * through pyserial's RFC2217 client (plan KTD16), which renegotiates the port settings and the flow control, each
- * time polling every 50 ms for the reply, whenever the read timeout changes; esptool changes it before and after
- * every command. That is about 0.2 s a command where a tty takes a few milliseconds, so `flash-id` (about 90
- * commands with the stub upload) takes about 30 s on a simulated board instead of about 2 s on a DevKit.
+ * The factor by which a simulated board's driver calls get a longer deadline than a USB board's. esptool reaches a
+ * simulator through pyserial's RFC2217 client (plan KTD16), which renegotiates the port settings and the flow
+ * control, each time polling every 50 ms for the reply, whenever the read timeout changes; esptool changes it before
+ * and after every command. That is about 0.2 s a command where a tty takes a few milliseconds, so `flash-id` (about
+ * 90 commands with the stub upload) takes about 30 s on a simulated board instead of about 2 s on a DevKit.
  */
 export const SIM_DEADLINE_FACTOR = 4;
 

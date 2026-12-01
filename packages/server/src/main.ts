@@ -110,7 +110,10 @@ export type RunningServer = {
  */
 export const THREADPOOL_SIZE = 16;
 
-/** How long a cleanup waits for its board's interface, as after a restart, before its first step fails. */
+/**
+ * How long a cleanup waits for its board's interface, as after a restart, before its first step fails; a probe
+ * that may still link the board extends the wait until it has ended.
+ */
 export const CLEANUP_PRESENCE_WAIT_MS = 30_000;
 
 /** How long a shutdown waits for WebSocket clients to answer the close frame before it cuts them off. */
@@ -417,9 +420,17 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           return () => simulated.release(boardId);
         }
         // A cleanup a restart left starts before the first device scan: wait for the board's interface, unless
-        // reconcile() took the board out of `cleaning` (it is not plugged in), which makes the cleanup void.
+        // reconcile() took the board out of `cleaning` (it is not plugged in), which makes the cleanup void. A
+        // board the scan's descriptors do not prove (a CH340 without a serial number) is linked by its probe, which
+        // may wait in the probe queue past the deadline: the cleanup waits for it as long as it may find the board.
+        // A shutdown ends the wait once it has stopped the registry (after the pipeline, which then runs no step):
+        // the cleanup runs again after the next start.
         const waitUntil = clock.monotonic() + CLEANUP_PRESENCE_WAIT_MS;
-        while (registry.preferredInterface(boardId) === undefined && clock.monotonic() < waitUntil) {
+        while (
+          !registry.isStopped() &&
+          registry.preferredInterface(boardId) === undefined &&
+          (clock.monotonic() < waitUntil || registry.awaitsProbe(boardId))
+        ) {
           if (
             repo.db.select({ status: board.status }).from(board).where(eq(board.id, boardId)).get()?.status !==
             "cleaning"

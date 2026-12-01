@@ -283,22 +283,54 @@ export class BoardRegistry implements BoardPresence {
    * Called once the device source's first scan has been handled: every board that is not present, and not
    * `offline` or `tainted` already, becomes `offline`, except a board with an active lease that is not a hold, which
    * restart recovery decides on (plan U10). A board whose device still waits in the probe queue is not present yet,
-   * so it becomes `offline` too, and `probing` when its probe starts.
+   * so it becomes `offline` too, and `probing` when its probe starts; a `cleaning` board (a cleanup the restart left)
+   * that a queued or running probe may find again stays `cleaning`, and its cleanup waits for the probe
+   * (`awaitsProbe`).
    */
   reconcile(): void {
     const rows = this.#repo.db.select({ id: board.id, status: board.status, family: board.family }).from(board).all();
+    const awaited = this.#probeCandidates();
     for (const row of rows) {
       if (row.family === SIM_FAMILY || this.isPresent(row.id) || row.status === "offline" || row.status === "tainted")
         continue;
+      if (row.status === "cleaning" && awaited.has(row.id)) continue;
       const active = activeLeaseOf(this.#repo.db, row.id);
       if (active !== null && active.mode !== "hold") continue;
       this.#guard(() => this.#engine.setBoardStatus(row.id, "offline"));
     }
   }
 
+  /**
+   * Whether a queued or running probe may find this board again: the board is its candidate (see #candidate). A
+   * cleanup a restart left waits for it, since linking a board whose USB descriptors prove nothing (a CH340 without
+   * a serial number) needs the MAC the probe reads.
+   */
+  awaitsProbe(boardId: string): boolean {
+    // A stopped registry probes nothing more: a cleanup must not wait for it during a shutdown.
+    return !this.#stopped && this.#probeCandidates().has(boardId);
+  }
+
+  /** The candidates of the probes that are queued, running, or whose device is away in its window. */
+  #probeCandidates(): Set<string> {
+    const entries = new Set<ProbeEntry>();
+    for (const tracked of this.#devices.values()) if (tracked.kind === "probe") entries.add(tracked.entry);
+    for (const window of this.#windows) if (window.owner.kind === "probe") entries.add(window.owner.entry);
+    const candidates = new Set<string>();
+    for (const entry of entries) {
+      const candidate = entry.candidate ?? (entry.state === "queued" ? this.#candidate(entry.device) : undefined);
+      if (candidate !== undefined) candidates.add(candidate);
+    }
+    return candidates;
+  }
+
   /** Resolves once the probe queue is empty and no probe or eFuse read runs. */
   async settled(): Promise<void> {
     while (this.#running !== null) await this.#running;
+  }
+
+  /** Whether `stop()` was called. */
+  isStopped(): boolean {
+    return this.#stopped;
   }
 
   /**
@@ -741,7 +773,10 @@ export class BoardRegistry implements BoardPresence {
     }
     const candidate = this.#candidate(entry.device);
     entry.candidate = candidate;
-    if (candidate !== undefined) this.#guard(() => this.#engine.setBoardStatus(candidate, "probing"));
+    // A `cleaning` candidate (a cleanup the restart left) stays `cleaning`: its cleanup waits for this probe.
+    if (candidate !== undefined && this.#row(candidate).status !== "cleaning") {
+      this.#guard(() => this.#engine.setBoardStatus(candidate, "probing"));
+    }
 
     let result: ProbeResult | null = null;
     let driver: Driver = this.#drivers.fallback;
@@ -779,23 +814,28 @@ export class BoardRegistry implements BoardPresence {
     return true;
   }
 
-  /** The entry's candidate, still `probing` and absent, goes back to `offline`, unless it is the board `except`. */
+  /**
+   * The entry's candidate, still `probing` (or `cleaning`, waiting for the probe) and absent, goes (back) to
+   * `offline`, unless it is the board `except`.
+   */
   #resetCandidate(entry: ProbeEntry, except: string | undefined): void {
     const candidate = entry.candidate;
     if (candidate === undefined || candidate === except || this.isPresent(candidate)) return;
     this.#guard(() => {
-      if (this.#row(candidate).status === "probing") this.#engine.setBoardStatus(candidate, "offline");
+      const status = this.#row(candidate).status;
+      if (status === "probing" || status === "cleaning") this.#engine.setBoardStatus(candidate, "offline");
     });
   }
 
   /**
    * The board a probe in this slot is most likely to find again: one with no interface present and no active
-   * lease, whose interface of this kind and USB ID was last seen in this slot, and that is not `tainted`. It shows
-   * `probing` while the probe runs (`offline` → `probing`).
+   * lease, whose interface of this kind and USB ID was last seen in this slot, and that is not `tainted`; of several,
+   * a `cleaning` one (a cleanup a restart left), then the one seen last. It shows `probing` while the probe runs
+   * (`offline` → `probing`); a `cleaning` one stays `cleaning`, its cleanup waiting for the probe.
    */
   #candidate(device: SerialDevice): string | undefined {
     const rows = this.#repo.db
-      .select({ boardId: boardInterface.boardId, status: board.status })
+      .select({ boardId: boardInterface.boardId, status: board.status, lastSeenAt: boardInterface.lastSeenAt })
       .from(boardInterface)
       .innerJoin(board, eq(board.id, boardInterface.boardId))
       .where(
@@ -806,7 +846,12 @@ export class BoardRegistry implements BoardPresence {
           eq(boardInterface.pid, device.pid),
         ),
       )
-      .all();
+      .all()
+      .sort(
+        (a, b) =>
+          Number(b.status === "cleaning") - Number(a.status === "cleaning") ||
+          b.lastSeenAt.getTime() - a.lastSeenAt.getTime(),
+      );
     return rows.find(
       (row) =>
         row.status !== "tainted" && !this.isPresent(row.boardId) && activeLeaseOf(this.#repo.db, row.boardId) === null,
@@ -816,13 +861,20 @@ export class BoardRegistry implements BoardPresence {
   /**
    * Gives a board that just came (back) its status: first, for a family whose driver reads eFuses, its eFuse
    * baseline when it has none (in `probing`; a failure makes it `error` with detail `efuse_baseline_failed`), then
-   * the status `returningStatus` gives.
+   * the status `returningStatus` gives. A `cleaning` board (a cleanup a restart left) gets no baseline here: its
+   * cleanup's eFuse step takes the dump as the baseline, and going `probing` would void that cleanup.
    */
   async #settle(boardId: string, driver: Driver): Promise<void> {
     const row = this.#row(boardId);
     const leased = activeLeaseOf(this.#repo.db, boardId) !== null;
     const readEfuse = driver.readEfuse;
-    if (!leased && row.status !== "tainted" && readEfuse !== undefined && row.efuseBaseline === null) {
+    if (
+      !leased &&
+      row.status !== "tainted" &&
+      row.status !== "cleaning" &&
+      readEfuse !== undefined &&
+      row.efuseBaseline === null
+    ) {
       if (row.status !== "probing") this.#guard(() => this.#engine.setBoardStatus(boardId, "probing"));
       let dump: unknown;
       try {
@@ -871,7 +923,14 @@ export class BoardRegistry implements BoardPresence {
       const entry = tracked.entry;
       const queued = this.#queue.indexOf(entry);
       if (queued >= 0) this.#queue.splice(queued, 1);
-      if (entry.state === "queued") return;
+      if (entry.state === "queued") {
+        // A `cleaning` board that waited for this probe (see reconcile) is not coming back with it.
+        const candidate = this.#candidate(device);
+        if (candidate !== undefined && this.#row(candidate).status === "cleaning" && !this.awaitsProbe(candidate)) {
+          this.#guard(() => this.#engine.setBoardStatus(candidate, "offline"));
+        }
+        return;
+      }
       // Gone during its probe, which may have reset it: it gets the same 10 s as a known board (plan KTD4). A
       // probe that has finished keeps its result until then; when the window ends, the result is dropped.
       this.#openWindow({ slot: device.slot, device, owner: { kind: "probe", entry } }, () => {

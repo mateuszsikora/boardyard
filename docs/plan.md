@@ -87,7 +87,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 **Web UI (M2)**
 
 - R26. The owner uses one web app at `boardyard.local`, updated live over WebSocket, with the spec's views, actions, board statuses, and a read-only serial preview that never extends a lease (spec, UI).
-- R27. The UI shows stored notifications with a counter and read state, covering board errors, taint, `unreachable` boards (with the "hold BOOT and reset" instruction), failed wake-up, board-caused lease ends, host disk and temperature, and new versions (spec, Notifications, stage 1; Firmware that takes over native USB).
+- R27. The UI shows stored notifications with a counter and read state, covering board errors, taint, `unreachable` boards (with an instruction that fits the board's interface: "hold BOOT and reset" on native USB, release EN and GPIO0 on a UART bridge), failed wake-up, board-caused lease ends, host disk and temperature, and new versions (spec, Notifications, stage 1; Firmware that takes over native USB).
 
 **Operations**
 
@@ -311,7 +311,7 @@ stateDiagram-v2
   free --> offline: unplugged
   leased --> offline: held board unplugged, hold kept
   offline --> probing: plugged back
-  unreachable --> probing: re-enumerates after BOOT and reset
+  unreachable --> probing: admin retry, or re-enumerates after BOOT and reset
   error --> probing: admin retry or replug
   tainted --> probing: admin rebaseline
   free --> disabled: excluded from pool
@@ -1407,7 +1407,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Test: `packages/server/test/events/notifications.test.ts`, `packages/server/test/events/version-check.test.ts`
 
 **Approach:**
-- Notifications are a filtered view over the event store with a `read` flag. An `unreachable` board produces a notification with the "hold BOOT and reset" instruction (R27). Flash health produces a warning at high estimated wear and an error for `flash_worn` (R34). A clock that stays unsynchronized past the 15 min wait produces a "clock not synchronized" warning (KTD3).
+- Notifications are a filtered view over the event store with a `read` flag. An `unreachable` board produces a notification with the instruction for its interface (R27): "hold BOOT and reset" on native USB, release EN and GPIO0 and retry on a UART bridge. Flash health produces a warning at high estimated wear and an error for `flash_worn` (R34). A clock that stays unsynchronized past the 15 min wait produces a "clock not synchronized" warning (KTD3).
 - The icon's counter is the number of unread notifications.
 - The list shows the newest first, the latest 50 with "show more", and each item's level (error, warning, info), text, and time, e.g. "c6-a1b2c3: tainted, eFuse changed after a lease".
 - Clicking an item marks it read and opens the board or lease it is about; a "mark all read" control exists; an empty list says there are no notifications.
@@ -1417,7 +1417,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Test scenarios:**
 - Happy path: a board becoming `tainted` creates one unread notification.
-- Happy path: a board becoming `unreachable` creates a notification that includes the BOOT-and-reset instruction.
+- Happy path: a board becoming `unreachable` creates a notification that includes the instruction for its interface (BOOT and reset on native USB, release EN and GPIO0 on a UART bridge).
 - Edge case: repeated identical events for the same board or host within an hour show as one item with a count.
 - Happy path: clicking a notification marks it read, lowers the counter, and opens the related board.
 - Happy path: "mark all read" sets the counter to zero.

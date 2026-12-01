@@ -141,7 +141,7 @@ On S3, C3, and C6, flashed firmware can disable USB-Serial/JTAG, repurpose its p
 
 - `/boards` and the UI show each board's interfaces (`uart`, `usb-serial-jtag`) and the flag `recoverable: true` when the board has a UART port with a bridge.
 - A new USB device in the same slot during a lease is treated as the same board, even with a different VID/PID. The agent receives a `board.interface_changed` event, and the tunnel switches to the new serial port if there is one.
-- A board that disappeared after flashing or does not enter download mode: status `unreachable`, a UI notification with instructions ("hold BOOT and reset"), and the board leaves the pool until a successful probe.
+- A board that disappeared after flashing or does not enter download mode: status `unreachable`, a UI notification with instructions that fit the board's interface, and the board leaves the pool until a successful probe. On native USB only, the instruction is to hold BOOT and press reset: esptool cannot reach firmware that turns USB off or crashes at boot. A `recoverable` board enters download mode through esptool's auto-reset (DTR and RTS), so the instruction is to release EN and GPIO0 (a button or a circuit holding them) and retry the board; only a board without an auto-reset circuit needs BOOT held while it resets.
 - By default, selectors choose `recoverable` boards when available; the agent can force native USB with a parameter.
 - The agent instructions warn against firmware that changes the USB configuration on boards without `recoverable`.
 

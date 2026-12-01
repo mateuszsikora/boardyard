@@ -16,19 +16,35 @@ const REASONS: Partial<Record<BoardStatus, [UnavailableReasonCode, string]>> = {
 };
 
 /**
+ * The `unreachable` message of a board with a UART bridge (`recoverable`): esptool's auto-reset reaches download
+ * mode through DTR and RTS by itself, so something holds EN or GPIO0, or the board has no auto-reset circuit.
+ */
+const UNREACHABLE_UART_MESSAGE =
+  "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the board. " +
+  "Only a board without auto-reset needs BOOT held while it resets.";
+
+/** What else about a board decides its reason: its `status_detail`, its holder's lease mode, and `recoverable`. */
+export interface UnavailableContext {
+  readonly detail?: string | null;
+  readonly leaseMode?: LeaseMode | null;
+  readonly recoverable?: boolean;
+}
+
+/**
  * The reason for a board in `status`, or null when it can be granted (`free`, `powered_off`, and `unidentified`,
  * which generic-serial selectors can get). `detail` `flash_worn` on an `error` board and a `hold` lease on a
- * leased board give their own codes.
+ * leased board give their own codes; an `unreachable` board that is `recoverable` gets the UART bridge's message.
  */
-export function unavailableReason(
-  status: BoardStatus,
-  detail: string | null = null,
-  leaseMode: LeaseMode | null = null,
-): UnavailableReason | null {
-  if (status === "error" && detail === "flash_worn") {
+export function unavailableReason(status: BoardStatus, context: UnavailableContext = {}): UnavailableReason | null {
+  if (status === "error" && context.detail === "flash_worn") {
     return { code: "flash_worn", message: "The board's flash looks worn out; it is out of the pool." };
   }
-  if (status === "leased" && leaseMode === "hold") return { code: "held", message: "The owner holds the board." };
+  if (status === "leased" && context.leaseMode === "hold") {
+    return { code: "held", message: "The owner holds the board." };
+  }
+  if (status === "unreachable" && context.recoverable === true) {
+    return { code: "unreachable", message: UNREACHABLE_UART_MESSAGE };
+  }
   const reason = REASONS[status];
   return reason === undefined ? null : { code: reason[0], message: reason[1] };
 }

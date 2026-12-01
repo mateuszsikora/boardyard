@@ -884,7 +884,7 @@ export class LeaseEngine {
   /** Writes a board status and emits `board.status` when it changed; `error`, `tainted` and `unreachable` as notifications. */
   #setBoardStatus(ctx: CommandContext, boardId: string, status: BoardStatus, detail: string | null): void {
     const previous = ctx.tx
-      .select({ status: board.status, detail: board.statusDetail })
+      .select({ status: board.status, detail: board.statusDetail, recoverable: board.recoverable })
       .from(board)
       .where(eq(board.id, boardId))
       .get();
@@ -901,7 +901,12 @@ export class LeaseEngine {
       // A board taken out of the pool by a failed check is a notification for the owner (docs/spec.md).
       notification: outOfPool,
       boardId,
-      data: { boardId, status, previous: previous.status, unavailableReason: unavailableReason(status, detail) },
+      data: {
+        boardId,
+        status,
+        previous: previous.status,
+        unavailableReason: unavailableReason(status, { detail, recoverable: previous.recoverable }),
+      },
     });
   }
 

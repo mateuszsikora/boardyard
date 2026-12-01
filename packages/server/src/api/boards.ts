@@ -266,7 +266,11 @@ export function boardViews(
       unavailableReason:
         settings?.excluded === true && holder === null
           ? unavailableReason("disabled")
-          : unavailableReason(boardRow.status, boardRow.statusDetail, holder?.mode ?? null),
+          : unavailableReason(boardRow.status, {
+              detail: boardRow.statusDetail,
+              leaseMode: holder?.mode ?? null,
+              recoverable: boardRow.recoverable,
+            }),
       fingerprint: { kind: boardRow.fingerprintKind, value: boardRow.fingerprintValue },
       slot: basics.slot,
       interfaces: basics.interfaces,

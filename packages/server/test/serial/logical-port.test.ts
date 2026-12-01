@@ -204,6 +204,53 @@ describe("LogicalPort", () => {
     }
   });
 
+  it("succeeds a purge without a tty while an operation holds the port or the device is gone, not after close", async () => {
+    const { transports, port } = await setup();
+    const purges = () => transports.calls.filter((call) => call.op === "purge");
+    await port.yieldTo(async () => {
+      for (const direction of [1, 2, 3] as const) await expect(port.purge(direction)).resolves.toBe(true);
+    });
+    port.deviceRemoved(JTAG);
+    expect(port.state).toBe("gone");
+    await expect(port.purge(1)).resolves.toBe(true);
+    expect(purges()).toEqual([]);
+    await port.deviceAdded(JTAG);
+    await expect(port.purge(1)).resolves.toBe(true);
+    expect(purges()).toEqual([{ op: "purge", path: JTAG.tty, direction: 1 }]);
+    await port.close();
+    await expect(port.purge(1)).resolves.toBe(false);
+  });
+
+  it("cancels queued writes without flushing the tty for a transmit purge with tty false", async () => {
+    const transports = new FakeTransports();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { port } = await setup(JTAG, {
+      open: async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        const write = transport.write.bind(transport);
+        vi.spyOn(transport, "write").mockImplementationOnce(async (bytes, signal) => {
+          started.resolve();
+          const cancelled = Promise.withResolvers<void>();
+          signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+          await Promise.race([gate.promise, cancelled.promise]);
+          if (!signal?.aborted) await write(bytes);
+        });
+        return transport;
+      },
+    });
+    port.write(text("a"));
+    await started.promise;
+    port.write(text("b"));
+    await expect(port.purge(1, false)).resolves.toBe(true);
+    await expect(port.purge(2, false)).resolves.toBe(true);
+    port.write(text("c"));
+    gate.resolve();
+    await port.settled();
+    expect(Buffer.from(transports.written(JTAG.tty)).toString()).toBe("c");
+    expect(transports.calls.filter((call) => call.op === "purge")).toEqual([]);
+  });
+
   it("logs the baud transition between the same writes as the transport", async () => {
     const { port, transports, read } = await setup();
     port.write(text("old\n"));

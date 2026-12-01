@@ -156,12 +156,15 @@ export class Rfc2217 {
       if (command in fixed) this.#reply(command + 100, [fixed[command] as number]);
       else if (command === 5) this.#reply(105, [this.io.control(value)]);
       else if (command === 12) {
-        if ((value === 1 || value === 2 || value === 3) && this.io.acceptsInput?.() !== false) {
-          void this.io.endpoint.purge(value).then(
+        if (value !== 1 && value !== 2 && value !== 3) this.#reply(112, [0]);
+        else {
+          // While a board operation runs, its log keeps every byte: the tty is left alone and only queued writes are
+          // cancelled. pySerial treats a purge answered with another value as fatal.
+          void this.io.endpoint.purge(value, this.io.acceptsInput?.() !== false).then(
             (ok) => this.#reply(112, [ok ? value : 0]),
             () => this.#reply(112, [0]),
           );
-        } else this.#reply(112, [0]);
+        }
       } else if ([10, 11].includes(command)) {
         this.#reply(command + 100, [value]);
         if (command === 11) this.#reply(107, [0]);

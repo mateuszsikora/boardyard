@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { SerialEndpoint } from "../../src/tunnel/endpoint.ts";
 import { escapeData, Rfc2217 } from "../../src/tunnel/rfc2217.ts";
 
@@ -48,5 +48,35 @@ it("accepts pyserial 8N1 settings, reports baud and escapes literal IAC across c
     sub(104, 1),
     sub(105, 8),
     sub(112, 3),
+  ]);
+});
+
+it("asks the port for a purge without the tty while the lease is busy, and rejects an unknown direction", async () => {
+  const purge = vi.fn(async (_direction: number, _tty?: boolean) => true);
+  const endpoint: SerialEndpoint = {
+    baud: 115200,
+    device: { interfaceType: "uart" },
+    purge,
+    setBaud: () => true,
+    write: () => true,
+    rememberLines: () => true,
+    setLines: () => true,
+    subscribe: () => () => {},
+  };
+  const replies: number[][] = [];
+  const rfc = new Rfc2217({
+    endpoint,
+    send: (bytes) => replies.push([...bytes]),
+    control: (v) => v,
+    acceptsInput: () => false,
+  });
+  const sub = (cmd: number, ...payload: number[]) => [255, 250, 44, cmd, ...payload, 255, 240];
+  for (const value of [4, 1, 2, 3]) rfc.receive(Uint8Array.from(sub(12, value)));
+  await Promise.resolve();
+  expect(replies.slice(-4)).toEqual([sub(112, 0), sub(112, 1), sub(112, 2), sub(112, 3)]);
+  expect(purge.mock.calls).toEqual([
+    [1, false],
+    [2, false],
+    [3, false],
   ]);
 });

@@ -2,16 +2,19 @@
 // every route, and the routes, each defined from its registry entry. The same app serves TCP and, with the admin
 // principal, the admin socket. Documented in docs/features/server-technical.md.
 
-import { OPERATIONS, type OperationSpec, operationResolver } from "@boardyard/shared";
+import { type LogFormat, type LogRead, OPERATIONS, type OperationSpec, operationResolver } from "@boardyard/shared";
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAdminRoutes } from "./api/admin.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
 import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
+import { registerFlashRoute } from "./api/flash.ts";
 import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
+import { registerLogRoute } from "./api/log.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
 import { registerPowerRoute } from "./api/power.ts";
+import { registerResetRoute } from "./api/reset.ts";
 import { registerSimBoards } from "./api/sim-boards.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
@@ -21,6 +24,7 @@ import type { BoardPresence } from "./boards/registry.ts";
 import type { Repository } from "./db/repository.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
+import type { BoardOperations } from "./leases/board-operations.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import type { PowerService } from "./power/service.ts";
@@ -41,7 +45,8 @@ export type AppEnv = {
 /**
  * The state the handlers work on: the database, the lease engine, the live events for `WS /events`, where each
  * board's session log ends, and which board interfaces are present (the board
- * registry, plan U6; without one, every board that is not `offline` counts as present).
+ * registry, plan U6; without one, every board that is not `offline` counts as present). Without `operations`,
+ * flash and reset answer `board_unavailable`; without `readLog`, log reads do.
  */
 export type Services = {
   dataDir: string;
@@ -51,6 +56,16 @@ export type Services = {
   retention: LogRetention;
   logCursor: LogCursorSource;
   power?: PowerService;
+  /** Flash and reset as lease operations (plan U13). */
+  operations?: BoardOperations;
+  /** Reads a board's session log of a lease (plan U8), for `GET /leases/:id/log`. */
+  readLog?: (options: {
+    leaseId: string;
+    boardId: string;
+    format: LogFormat;
+    since?: string;
+    limit?: number;
+  }) => Promise<LogRead>;
   tunnel?: {
     leaseSignal(id: string, boardId: string): AbortSignal | undefined;
     port(id: string, boardId: string): Promise<SerialEndpoint | undefined>;
@@ -107,6 +122,9 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
   registerPowerRoute(app, services);
+  registerFlashRoute(app, services);
+  registerResetRoute(app, services);
+  registerLogRoute(app, services);
   registerTunnel(app, services);
   registerTicketRoutes(app, services);
   registerEventRoutes(app, services);

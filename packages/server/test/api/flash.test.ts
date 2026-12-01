@@ -1,0 +1,448 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { join } from "node:path";
+import {
+  type FarmEvent,
+  FlashResultSchema,
+  LeaseRequestResultSchema,
+  type LogEntry,
+  LogReadSchema,
+  ResetResultSchema,
+} from "@boardyard/shared";
+import { eq } from "drizzle-orm";
+import { expect, it } from "vitest";
+import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from "../../src/api/flash.ts";
+import { FakeClock } from "../../src/clock.ts";
+import { operation } from "../../src/db/schema.ts";
+import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
+import { FLASHER_ARGS } from "../../src/drivers/esp/image.ts";
+import { FakeDriver, type FakeDriverOptions } from "../../src/drivers/fake.ts";
+import { flashTimeoutMs } from "../../src/leases/board-operations.ts";
+import { FakeTransports } from "../../src/serial/fake-transport.ts";
+import { EspResetDetector } from "../../src/tunnel/esp-reset-detector.ts";
+import { eventually, startTestServer } from "../helpers.ts";
+
+const TTY = "/dev/ttyUSB0";
+const BANNER = "ets Jun  8 2016 00:22:57\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n";
+const BOOTLOADER = "I (31) boot: ESP-IDF v5.4 2nd stage bootloader\r\nI (120) boot: Loaded app\r\nentry 0x40080000\r\n";
+const DOWNLOAD =
+  "rst:0x1 (POWERON_RESET),boot:0x3 (DOWNLOAD_BOOT(UART0/UART1/SDIO_REI_REO_V2))\r\nwaiting for download\r\n";
+const APP = "I (300) app: hello at 921600\r\n";
+const FIXTURES = join(import.meta.dirname, "../fixtures/images");
+
+/**
+ * A server with one ESP32 on a CP2102 and a fake board behind its tty: a reset with the lines prints the ROM banner
+ * and the bootloader at 115200 and then the application at 921600, or waits in download mode; bytes sent at a baud
+ * rate the port does not use arrive as garbage, as on a real UART.
+ */
+async function setup(driverOptions: FakeDriverOptions = {}) {
+  const clock = new FakeClock();
+  const devices = FakeDeviceSource.uh720();
+  const usbPath = "1-2.2";
+  devices.plug({ usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" });
+  const driver = new FakeDriver(driverOptions).answer(usbPath, {
+    chip: "esp32",
+    mac: "7c:df:a1:00:00:01",
+    flashSize: 4 * 1024 * 1024,
+  });
+  const transports = new FakeTransports();
+  const detector = new EspResetDetector();
+  let portBaud = 115200;
+  const send = (text: string, baud: number) =>
+    transports.emit(TTY, portBaud === baud ? text : Buffer.alloc(text.length, 0xff));
+  let app = false;
+  transports.listen((call) => {
+    if (call.path !== TTY) return;
+    if (call.op === "open") portBaud = call.baud;
+    if (call.op === "baud") {
+      portBaud = call.baud;
+      if (app) {
+        app = false;
+        send(APP, 921600);
+      }
+    }
+    if (call.op !== "lines") return;
+    const reset = detector.change(call.lines);
+    if (reset === "run") {
+      send(BANNER + BOOTLOADER, 115200);
+      app = true;
+    } else if (reset === "bootloader") send(DOWNLOAD, 115200);
+  });
+  const { server, dataDir } = await startTestServer({
+    clock,
+    devices,
+    drivers: [driver],
+    openTransport: transports.open,
+  });
+  await server.boards.settled();
+  const grant = LeaseRequestResultSchema.parse(
+    await (
+      await fetch(`${server.url}/api/v1/leases`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ selector: { chip: "esp32" } }),
+      })
+    ).json(),
+  );
+  if (grant.kind !== "lease") throw new Error("expected a lease");
+  const id = grant.lease.id;
+  const boardId = grant.lease.items[0]?.board.id ?? "";
+  await server.recordings.readyPort(id, boardId);
+  const events: FarmEvent[] = [];
+  server.engine.scheduler.subscribe((event) => events.push(event));
+
+  /** Waits for `work` while moving the fake clock, so resets and capture windows run out. */
+  const drive = async <T>(work: Promise<T>): Promise<T> => {
+    let done = false;
+    work.then(
+      () => {
+        done = true;
+      },
+      () => {
+        done = true;
+      },
+    );
+    await eventually(() => {
+      if (!done) clock.advance(100);
+      return done;
+    }, 10_000);
+    return work;
+  };
+  const flash = (form: FormData) => fetch(`${server.url}/api/v1/leases/${id}/flash`, { method: "POST", body: form });
+  const post = (path: string, body: unknown) =>
+    fetch(`${server.url}/api/v1/leases/${id}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  return {
+    server,
+    dataDir,
+    clock,
+    driver,
+    transports,
+    events,
+    id,
+    boardId,
+    drive,
+    flash,
+    post,
+    lease: () => server.engine.getLease(id),
+    lines: () => transports.calls.flatMap((call) => (call.path === TTY && call.op === "lines" ? [call.lines] : [])),
+  };
+}
+
+/** A form with a single `.bin` and the text fields in `fields`. */
+function binForm(fields: Record<string, string>, data = new Uint8Array(4096).fill(0xe9)) {
+  const form = new FormData();
+  form.append("image", new Blob([data]), "app.bin");
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  return form;
+}
+
+/** A form with an ESP-IDF build directory whose `flasher_args.json` is `args`. */
+function buildForm(args: unknown) {
+  const form = new FormData();
+  form.append("files", new Blob([JSON.stringify(args)]), FLASHER_ARGS);
+  for (const name of ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "hello_world.bin"]) {
+    form.append("files", new Blob([readFileSync(join(FIXTURES, "build", name))]), name);
+  }
+  return form;
+}
+
+const text = (entries: LogEntry[]) =>
+  entries.map((entry) => (entry.kind === "line" ? entry.text : `[${entry.marker} ${entry.detail ?? ""}]`)).join("\n");
+
+it("flashes a .bin at 0x10000 and captures the ROM banner from a reset done on the open port", async () => {
+  const t = await setup();
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000", capture: "10" })));
+  expect(response.status).toBe(200);
+  const result = FlashResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ boardId: t.boardId, written: [{ offset: 0x10000, size: 4096 }], verified: true });
+  const [call] = t.driver.callsOf("flash");
+  expect(call?.options).toEqual({ reset: false });
+  expect(call?.image?.parts.map((part) => part.offset)).toEqual([0x10000]);
+  expect(t.lines()).toEqual([
+    { dtr: false, rts: true },
+    { dtr: false, rts: false },
+  ]);
+  const log = result.capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  expect(result.capture?.from).toBe(result.logCursor);
+  expect(result.capture?.duration).toBe(10);
+  expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "run" });
+  expect(text(log.entries)).toContain("rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)");
+  expect(t.lease()?.state).toBe("active");
+  const started = t.events.find((event) => event.type === "lease.operation.started");
+  const finished = t.events.find((event) => event.type === "lease.operation.finished");
+  expect(started?.data).toMatchObject({ leaseId: t.id, operation: { id: result.operationId, kind: "flash" } });
+  expect(finished?.data).toMatchObject({ operationId: result.operationId, ok: true, error: null });
+  const row = t.server.repo.db.select().from(operation).where(eq(operation.id, result.operationId)).get();
+  expect(row).toMatchObject({ kind: "flash", state: "succeeded" });
+});
+
+it("flashes a build directory by its flasher_args.json, without a capture", async () => {
+  const t = await setup();
+  // The fixture is a build for an ESP32-C6; the board here is an ESP32.
+  const args = JSON.parse(readFileSync(join(FIXTURES, "build", FLASHER_ARGS), "utf8"));
+  args.extra_esptool_args.chip = "esp32";
+  const response = await t.drive(t.flash(buildForm(args)));
+  expect(response.status).toBe(200);
+  const result = FlashResultSchema.parse(await response.json());
+  expect(result.capture).toBeNull();
+  expect(result.written.map((region) => region.offset)).toEqual([0x0, 0x8000, 0x10000]);
+  expect(t.driver.callsOf("flash")).toHaveLength(1);
+});
+
+it("switches from the bootloader's 115200 to the application's 921600 when the pattern appears", async () => {
+  const t = await setup();
+  const form = binForm({ offset: "0x10000", capture: "5", appBaud: "921600", baudSwitchPattern: "entry 0x" });
+  const response = await t.drive(t.flash(form));
+  expect(response.status).toBe(200);
+  const log = FlashResultSchema.parse(await response.json()).capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  const captured = text(log.entries);
+  expect(captured).toContain("rst:0x1 (POWERON_RESET)");
+  expect(captured).toContain("entry 0x40080000");
+  expect(captured).toContain("[baud 921600]");
+  expect(captured).toContain("I (300) app: hello at 921600");
+  expect(captured).not.toContain("�");
+});
+
+it("captures raw bytes when asked", async () => {
+  const t = await setup();
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000", capture: "2", format: "raw" })));
+  const log = FlashResultSchema.parse(await response.json()).capture?.log;
+  if (log?.format !== "raw") throw new Error("expected a raw capture");
+  expect(Buffer.from(log.data, "base64").toString()).toContain("rst:0x1 (POWERON_RESET)");
+});
+
+it("refuses a flash on a board without the flash capability", async () => {
+  const t = await setup({ capabilities: { reset: true, bootloader: true, flash: false, power_cycle: "emulated" } });
+  const response = await t.flash(binForm({ offset: "0x10000" }));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    error: { code: "capability_missing", details: { capability: "flash" } },
+  });
+  expect(t.driver.callsOf("flash")).toHaveLength(0);
+});
+
+it("answers board_busy_operation to a second operation while a flash runs, and drops tunnel input", async () => {
+  const t = await setup();
+  const release = t.driver.holdNext("flash");
+  const first = t.flash(binForm({ offset: "0x10000" }));
+  await eventually(() => t.lease()?.state === "busy");
+  expect(t.lease()?.idleExpiresAt).toBeNull();
+  for (const second of [
+    t.flash(binForm({ offset: "0x10000" })),
+    t.post("/reset", { mode: "normal" }),
+    t.post("/power", { action: "cycle" }),
+  ]) {
+    const response = await second;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  }
+  expect(t.server.engine.acceptsTunnelInput(t.id)).toBe(false);
+  release();
+  expect((await t.drive(first)).status).toBe(200);
+  expect(t.lease()?.state).toBe("active");
+  expect(t.driver.callsOf("flash")).toHaveLength(1);
+});
+
+it("refuses a second upload to the same lease while the first is still arriving, before reading it", async () => {
+  const t = await setup();
+  const first = httpRequest(new URL(`${t.server.url}/api/v1/leases/${t.id}/flash`), {
+    method: "POST",
+    headers: { "content-type": "multipart/form-data; boundary=x" },
+  });
+  const answered = new Promise<number>((resolve, reject) => {
+    first.on("response", (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    first.on("error", reject);
+  });
+  first.write('--x\r\nContent-Disposition: form-data; name="offset"\r\n\r\n0x10000\r\n');
+  // The first upload has started once its directory exists.
+  const uploads = () => (existsSync(join(t.dataDir, UPLOADS_DIR)) ? readdirSync(join(t.dataDir, UPLOADS_DIR)) : []);
+  await eventually(() => uploads().length === 1);
+  const second = await t.flash(binForm({ offset: "0x10000" }));
+  expect(second.status).toBe(409);
+  expect(await second.json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  first.end(
+    '--x\r\nContent-Disposition: form-data; name="image"; filename="app.bin"\r\n\r\n' +
+      "\xe9".repeat(64) +
+      "\r\n--x--\r\n",
+  );
+  expect(await t.drive(answered)).toBe(200);
+  expect(uploads()).toEqual([]);
+});
+
+it("answers flash_failed with esptool's message and keeps the lease active", async () => {
+  const t = await setup();
+  const message = "A fatal error occurred: Failed to connect to ESP32: No serial data received.";
+  t.driver.failNext("flash", message);
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000" })));
+  expect(response.status).toBe(502);
+  const body = (await response.json()) as { error: { code: string; message: string } };
+  expect(body.error.code).toBe("flash_failed");
+  expect(body.error.message).toContain(message);
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+  const finished = t.events.find((event) => event.type === "lease.operation.finished");
+  expect(finished?.data).toMatchObject({ ok: false, error: { code: "flash_failed" } });
+  expect(t.server.repo.db.select().from(operation).all()).toMatchObject([
+    { state: "failed", errorCode: "flash_failed" },
+  ]);
+  // The session log shows where the flash failed.
+  const log = LogReadSchema.parse(await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log`)).json());
+  if (log.format !== "lines") throw new Error("expected lines");
+  expect(text(log.entries)).toContain(`[reset bootloader; failed: ${message}]`);
+});
+
+it("says the image was written when only the reset into it fails", async () => {
+  const t = await setup();
+  const stop = t.transports.listen((call) => {
+    if (call.path === TTY && call.op === "lines" && call.lines.rts) t.transports.lose(TTY);
+  });
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000" })));
+  stop();
+  expect(response.status).toBe(502);
+  const body = (await response.json()) as { error: { code: string; message: string; details?: unknown } };
+  expect(body.error).toMatchObject({
+    code: "operation_failed",
+    reason: "reset_failed",
+    retryable: false,
+    details: { written: true },
+  });
+  expect(body.error.message).toContain("The image was written and verified, but the reset into it failed");
+  expect(body.error.message).not.toContain("POST /leases");
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+});
+
+it("refuses flasher_args.json paths outside the build directory before esptool runs", async () => {
+  const t = await setup();
+  for (const file of ["../../data/boardyard.db", "/data/auth-secret"]) {
+    const response = await t.flash(
+      buildForm({ flash_files: { "0x10000": file }, extra_esptool_args: { chip: "esp32" } }),
+    );
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("invalid_request");
+    expect(body.error.message).toContain(JSON.stringify(file));
+  }
+  const form = new FormData();
+  form.append("files", new Blob(["{}"]), FLASHER_ARGS);
+  form.append("files", new Blob([new Uint8Array(16)]), "../escape.bin");
+  const response = await t.flash(form);
+  expect(response.status).toBe(400);
+  expect(t.driver.callsOf("flash")).toHaveLength(0);
+});
+
+it("refuses an upload without an image, or with an image and no offset", async () => {
+  const t = await setup();
+  const empty = new FormData();
+  empty.append("offset", "0x10000");
+  for (const form of [empty, binForm({})]) {
+    const response = await t.flash(form);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "invalid_request" } });
+  }
+});
+
+it("refuses a body over the upload limit with 413 before reading it", async () => {
+  const t = await setup();
+  const url = new URL(`${t.server.url}/api/v1/leases/${t.id}/flash`);
+  const answer = (chunked: boolean) =>
+    new Promise<{ status: number; sent: number }>((resolve, reject) => {
+      let sent = 0;
+      const req = httpRequest(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "multipart/form-data; boundary=x",
+            ...(chunked ? {} : { "content-length": String(4 * MAX_UPLOAD_BYTES) }),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0, sent });
+          req.destroy();
+        },
+      );
+      req.on("error", (error) => {
+        if (!req.destroyed) reject(error);
+      });
+      const head = Buffer.from('--x\r\nContent-Disposition: form-data; name="image"; filename="a.bin"\r\n\r\n');
+      const chunk = Buffer.alloc(1024 * 1024, 0xe9);
+      const pump = () => {
+        if (req.destroyed) return;
+        if (sent === 0) {
+          sent += head.length;
+          req.write(head);
+        }
+        while (!req.destroyed && sent < 4 * MAX_UPLOAD_BYTES) {
+          sent += chunk.length;
+          if (!req.write(chunk)) return void req.once("drain", pump);
+        }
+      };
+      if (chunked) pump();
+      else req.write(head);
+    });
+  expect(await answer(false)).toMatchObject({ status: 413 });
+  const streamed = await answer(true);
+  expect(streamed.status).toBe(413);
+  expect(streamed.sent).toBeLessThan(4 * MAX_UPLOAD_BYTES);
+  expect(t.driver.callsOf("flash")).toHaveLength(0);
+});
+
+it("resets into the bootloader with esptool's classic sequence and answers the log cursor at the reset", async () => {
+  const t = await setup();
+  const response = await t.drive(t.post("/reset", { mode: "bootloader" }));
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ boardId: t.boardId, mode: "bootloader", capture: null });
+  const detector = new EspResetDetector();
+  expect(t.lines().map((lines) => detector.change(lines))).toEqual(["hold", "bootloader", "pass"]);
+  const log = LogReadSchema.parse(
+    await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log?since=${result.logCursor}`)).json(),
+  );
+  if (log.format !== "lines") throw new Error("expected lines");
+  expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "bootloader" });
+  expect(text(log.entries)).toContain("waiting for download");
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("resets through the driver when it has no line sequence for the interface", async () => {
+  const t = await setup({ lines: false });
+  const response = await t.drive(t.post("/reset", { mode: "normal" }));
+  expect(response.status).toBe(200);
+  expect(t.driver.callsOf("reset")).toHaveLength(1);
+  expect(t.lines()).toEqual([]);
+});
+
+it("reads only the lines after a cursor", async () => {
+  const t = await setup();
+  t.transports.emit(TTY, "old line\r\n");
+  const result = ResetResultSchema.parse(await (await t.drive(t.post("/reset", { mode: "normal" }))).json());
+  t.transports.emit(TTY, "new line\r\n");
+  const read = async (query: string) =>
+    LogReadSchema.parse(await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log?${query}`)).json());
+  const after = await read(`format=lines&since=${result.logCursor}`);
+  if (after.format !== "lines") throw new Error("expected lines");
+  expect(text(after.entries)).toContain("new line");
+  expect(text(after.entries)).not.toContain("old line");
+  const all = await read("format=lines");
+  if (all.format !== "lines") throw new Error("expected lines");
+  expect(text(all.entries)).toContain("old line");
+  const raw = await read("format=raw");
+  if (raw.format !== "raw") throw new Error("expected raw");
+  expect(Buffer.from(raw.data, "base64").toString()).toContain("old line\r\n");
+});
+
+it("gives esptool a minute plus the image's time at 115200 baud uncompressed", () => {
+  // The documented figures: about 25 minutes for 16 MiB, 3 minutes for a 1 MiB application.
+  expect(flashTimeoutMs(0)).toBe(60_000);
+  expect(Math.round(flashTimeoutMs(16 * 1024 * 1024) / 60_000)).toBe(25);
+  expect(Math.round(flashTimeoutMs(1024 * 1024) / 60_000)).toBe(3);
+});

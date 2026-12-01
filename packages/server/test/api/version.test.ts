@@ -120,9 +120,6 @@ describe("responses", () => {
 /** WebSocket routes, which OpenAPI cannot describe: none of them is in the document. */
 const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents"];
 
-/** HTTP routes of the registry that later units serve: reset, flash and log reads (plan U13). */
-const NOT_SERVED_YET = ["resetBoard", "flashBoard", "readLog"];
-
 describe("the OpenAPI document", () => {
   it("is served at /api/v1/openapi.json with every HTTP route of the registry, WebSocket routes excepted", async () => {
     const res = await app().request("/api/v1/openapi.json");
@@ -130,7 +127,7 @@ describe("the OpenAPI document", () => {
     const document = (await res.json()) as { paths: Record<string, Record<string, { operationId: string }>> };
     const ids = Object.values(document.paths).flatMap((methods) => Object.values(methods).map((op) => op.operationId));
     const http = OPERATIONS.filter((op) => op.transport === "http").map((op) => op.id);
-    expect(ids.sort()).toEqual(http.filter((id) => !NOT_SERVED_YET.includes(id)).sort());
+    expect(ids.sort()).toEqual(http.sort());
     expect(OPERATIONS.filter((op) => op.transport === "ws").map((op) => op.id)).toEqual(WEBSOCKET_ROUTES);
     for (const id of WEBSOCKET_ROUTES) expect(ids).not.toContain(id);
     for (const [path, methods] of Object.entries(document.paths)) {

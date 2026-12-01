@@ -97,3 +97,11 @@ Status: decided
 `setLeaseState` is a command, and freezing the idle deadline for an operation or a power cycle stores `idle_expires_at` as null; unfreezing stores the new deadline. A restart in the middle of a long operation would otherwise rebuild the deadline from before the freeze and end the lease at once. A normal lease found with a null `idle_expires_at` at startup gets a full `idleTimeout`, which is what the agent gets after any operation, and the interrupted operation itself is reported by restart recovery (plan U10). The lease state (`busy`, `power_cycling`) is not stored: restart recovery decides it again.
 
 **Rejected:** keeping freezes in memory only, because the stored deadline would then be stale for as long as the operation runs.
+
+## Board operations run one at a time per lease
+
+Status: decided (#14)
+
+Flash, reset and power actions refuse to start while the lease is not `active`, so an operation on one board of a multi-board lease (plan KTD22) answers `board_busy_operation` to an operation on another. The `busy` and `power_cycling` states belong to the lease: they freeze its idle deadline and make `acceptsTunnelInput` false for all of its tunnels, which is what keeps a tunnel from writing to a board the server is flashing. Running operations per board would need that state, and the tunnel gate, per lease item first.
+
+**Rejected:** one operation per board now, because the tunnel of a board under flash would then keep only the per-board reservation between it and the board, and multi-item leases only become usable end to end in plan U32, which can revisit this with the per-item state.

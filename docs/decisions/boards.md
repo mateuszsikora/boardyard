@@ -183,3 +183,13 @@ An owner can give a simulated chip the MAC of the physical board whose firmware 
 On a simulated UART the lease tunnel forwards modem lines to the transport's DevKit detector (KTD16). That detector drives the virtual strap and reset directly. The private RFC2217 endpoint remains available to server-side esptool operations. This keeps agent data and its reset on the same connection and avoids starting a second esptool while an agent is synchronizing with the ROM.
 
 **Rejected:** using `mac` for both families, because registering a simulator could then collide with a physical board in the farm database.
+
+## Flash and reset reset the board with the lines on the open port
+
+Status: decided (#14)
+
+`POST /leases/:id/flash` writes with `esptool write-flash --after no-reset`, reopens the board's port, and then resets the board into the new firmware with the driver's DTR/RTS sequence (`resetLines`) set on the open port; `POST /leases/:id/reset` uses the same sequences, `run` or `bootloader`. The port records throughout, so a capture that starts before the reset (plan U13) holds the ROM's first line. With esptool's own reset the chip restarts while esptool still holds the tty, and on a UART bridge the bytes it prints before the server reopens the port are lost; a simulated board's ROM output goes to the loopback connection esptool used, not to the lease's. The sequences are esptool 5's (`esptool/reset.py`), kept by the esp driver beside `resetStrategy`, so the knowledge of each interface stays in the driver as plan KTD9 wants. Only a UART bridge gets them. On USB-Serial/JTAG a chip reset can take the USB device, and the tty, away half way through the sequence, so a flash that worked would be answered as failed, and the bytes before the device is back are lost anyway; there, and on `usb-cdc`, where no line reaches a reset, the driver resets through esptool as before, and the capture starts when the port reopens. A failure of the sequence after a successful write is answered `operation_failed` with `details.written: true`, so the agent resets instead of flashing again.
+
+This takes up what [the esptool reset decision](#the-esp-driver-resets-boards-through-esptool) left for plan U13. The driver's own `reset` and `enterBootloader` stay esptool runs for everything else (the tunnel's recognised sequences, power cycles emulated by a reset).
+
+**Rejected:** esptool's `--after hard-reset` and a capture that starts when the port reopens, because it misses the banner the capture is for. **Rejected:** starting the capture before the write, because the port is lent to esptool during it and records nothing.

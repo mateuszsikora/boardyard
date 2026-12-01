@@ -12,6 +12,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
 | `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. |
+| `POST /api/v1/leases/<id>/flash`, `POST /api/v1/leases/<id>/reset`, `GET /api/v1/leases/<id>/log` | Flash a leased board, reset it, and read its serial log ([below](#flash-reset-and-the-serial-log)). |
 | `WS /api/v1/leases/<id>/tunnel` | Bidirectional RFC2217 serial stream for a board in your lease. See [Serial tunnel](tunnel-user.md). |
 | `GET /api/v1/tickets/<id>`, `POST /api/v1/tickets/<id>/heartbeat`, `DELETE /api/v1/tickets/<id>` | Read a ticket, keep it in the queue, leave the queue. |
 | `GET /api/v1/events`, `WS /api/v1/events` | The farm's events, read after a cursor or pushed live ([below](#events)). |
@@ -20,13 +21,47 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). The HTTP routes for resetting, flashing and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
 ```bash
 curl http://boardyard.local/api/v1/boards
 ```
+
+## Flash, reset and the serial log
+
+Each of these routes acts on one board of your lease: pass `board` (a board ID) when the lease holds several, otherwise it is optional. Flash, reset and power actions run one at a time per lease, even on different boards of it; another one meanwhile answers `409` `board_busy_operation`, and so does a second flash upload while the first is still arriving or being flashed. While one runs, the lease's `state` is `busy`, its idle deadline is paused, and bytes you send through the tunnel are dropped.
+
+Flash a single `.bin` at an offset, and record 10 seconds of the board's output from the reset after it:
+
+```bash
+curl -F image=@build/hello_world.bin -F offset=0x10000 -F capture=10 \
+  http://boardyard.local/api/v1/leases/<id>/flash
+```
+
+Or flash an ESP-IDF build directory: one `files` part per file, named by its path inside the build directory, `flasher_args.json` among them, which says what goes where:
+
+```bash
+cd build && curl -F files=@flasher_args.json\;filename=flasher_args.json \
+  -F files=@bootloader/bootloader.bin\;filename=bootloader/bootloader.bin \
+  -F files=@partition_table/partition-table.bin\;filename=partition_table/partition-table.bin \
+  -F files=@hello_world.bin\;filename=hello_world.bin \
+  http://boardyard.local/api/v1/leases/<id>/flash
+```
+
+The answer lists the regions written, `verified: true`, `logCursor` (the log position at the reset into the new firmware) and `capture`. The upload may be 16 MiB of image plus 64 KiB of form framing; a larger one answers `413` `payload_too_large` as soon as the server sees it. File names that are absolute or contain `..`, in the form or in `flasher_args.json`, answer `400` `invalid_request`. If esptool fails, the answer is `502` `flash_failed` with esptool's error in the message, and the lease stays active. If the image was written but the reset after it failed, the answer is `502` `operation_failed` with `reason` `reset_failed`, `details.written: true` and `retryable: false`: reset the board, there is no need to flash again.
+
+Reset a board, normally or into its ROM bootloader (download mode), where esptool can connect to it through the tunnel without resetting it again:
+
+```bash
+curl -H 'content-type: application/json' -d '{"mode":"bootloader"}' \
+  http://boardyard.local/api/v1/leases/<id>/reset
+```
+
+Both take the capture options: `capture` (seconds, 1 to 600), `format` (`lines` or `raw`), `bootBaud` (115200 by default), and to change the rate when the application starts, `appBaud` with `baudSwitchAfter` (seconds) or `baudSwitchPattern` (text in the output). For example `-F capture=10 -F appBaud=921600 -F baudSwitchPattern='entry 0x'` records the bootloader at 115200 and the application at 921600. The port stays at the rate the capture ended at. A capture returns at most 1 MiB of log (about 11 s of continuous output at 921600); a longer one has `capture.log.truncated: true`, and you read the rest with `GET /api/v1/leases/<id>/log?since=<capture.log.cursor>`.
+
+Read the serial log of a board of your lease: `GET /api/v1/leases/<id>/log?format=lines&since=<cursor>` returns the lines after a cursor (a `logCursor` from a lease, a flash, a reset or an earlier read), each with its time; `since` also takes a time such as `2026-11-27T10:00:00Z`, and without it the log starts at the beginning. `format=raw` returns the board's bytes in base64. Continue from the `cursor` of the answer; `truncated: true` means `limit` (bytes, 1 MiB at most) cut it short. More in [serial session logs](serial-logs-user.md).
 
 ## Events
 

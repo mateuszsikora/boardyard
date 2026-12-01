@@ -18,7 +18,8 @@ import {
   parseEfuseSummary,
   parseVersion,
 } from "../../../src/drivers/esp/esptool.ts";
-import { resetInvocation, resetStrategy } from "../../../src/drivers/esp/reset.ts";
+import { resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
+import { EspResetDetector } from "../../../src/tunnel/esp-reset-detector.ts";
 import { tempDir } from "../../db/helpers.ts";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/esptool");
@@ -362,9 +363,11 @@ describe("EspDriver", () => {
     await driver.flash(target("uart"), image, call());
     const run = tool.runs()[1];
     const args = run?.args ?? [];
-    expect(args.slice(0, 8)).toEqual([
+    expect(args.slice(0, 10)).toEqual([
       "--port",
       "/dev/ttyUSB0",
+      "--baud",
+      "460800",
       "--before",
       "default-reset",
       "--after",
@@ -372,7 +375,7 @@ describe("EspDriver", () => {
       "write-flash",
       "--no-progress",
     ]);
-    const [first, firstFile, second, secondFile] = args.slice(8);
+    const [first, firstFile, second, secondFile] = args.slice(10);
     expect([first, second]).toEqual(["0x0", "0x10000"]);
     expect(run?.files).toEqual({ [firstFile ?? ""]: 100, [secondFile ?? ""]: 2048 });
     expect(existsSync(dirname(firstFile ?? ""))).toBe(false);
@@ -393,6 +396,37 @@ describe("EspDriver", () => {
       operation: "flash",
       message: "the image has no parts",
     });
+  });
+
+  it("leaves the chip in the bootloader after the write when the caller resets it", async () => {
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command });
+    await driver.flash(target("uart"), { parts: [{ offset: 0x10000, data: new Uint8Array(8) }] }, call(), {
+      reset: false,
+    });
+    expect(tool.runs()[1]?.args?.slice(2, 9)).toEqual([
+      "--baud",
+      "460800",
+      "--before",
+      "default-reset",
+      "--after",
+      "no-reset",
+      "write-flash",
+    ]);
+  });
+
+  it("gives esptool's line sequences for a UART bridge, and none for native USB", () => {
+    // The DevKit auto-reset model of plan KTD9 reads them as the reset they are.
+    const kinds = (steps: ReturnType<typeof resetLines>) => {
+      const detector = new EspResetDetector();
+      return (steps ?? []).map((step) => detector.change(step)).filter((kind) => kind !== "hold" && kind !== "pass");
+    };
+    expect(kinds(resetLines("uart", "run"))).toEqual(["run"]);
+    expect(kinds(resetLines("uart", "bootloader"))).toEqual(["bootloader"]);
+    expect(resetLines("usb-serial-jtag", "run")).toBeNull();
+    expect(resetLines("usb-serial-jtag", "bootloader")).toBeNull();
+    expect(resetLines("usb-cdc", "run")).toBeNull();
+    expect(new EspDriver().resetLines("uart", "run")).toEqual(resetLines("uart", "run"));
   });
 
   it("reads the eFuse dump with espefuse into raw values", async () => {

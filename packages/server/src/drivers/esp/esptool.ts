@@ -30,6 +30,8 @@ export type AfterReset = "hard-reset" | "watchdog-reset" | "no-reset";
 export type EsptoolInvocation = {
   /** A tty (`/dev/ttyUSB0`) or an `rfc2217://` URL (simulated boards, plan KTD16). */
   port: string;
+  /** `--baud`: the rate esptool switches to once connected; esptool's default (115200) without it. */
+  baud?: number;
   before: BeforeReset;
   after: AfterReset;
   /** False adds `--no-stub`, so esptool talks to the ROM bootloader only. Default true. */
@@ -44,6 +46,7 @@ export function esptoolArgs(invocation: EsptoolInvocation): string[] {
   return [
     "--port",
     invocation.port,
+    ...(invocation.baud === undefined ? [] : ["--baud", String(invocation.baud)]),
     "--before",
     invocation.before,
     "--after",

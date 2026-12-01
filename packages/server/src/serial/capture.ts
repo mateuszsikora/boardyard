@@ -1,0 +1,112 @@
+// The capture window of a flash or reset (plan U13, R14; docs/spec.md, "Capture for simulator comparisons"): sets
+// the bootloader baud rate, opens the window on the session log before the reset, switches to the application
+// baud rate after a time or when a pattern appears, and closes the window after the requested seconds. The bytes
+// themselves are in the session log, which the caller reads from the window's start. Documented in
+// docs/features/serial-logs-technical.md.
+
+import type { CaptureSettings, LogCursor } from "@boardyard/shared";
+import type { Clock } from "../clock.ts";
+
+/** What a capture needs of the board's logical port. */
+export interface CapturePort {
+  readonly baud: number;
+  /** False when the port refuses the change (a driver operation holds it, or it is closed). */
+  setBaud(baud: number): boolean;
+  subscribe(listener: (chunk: Uint8Array) => void): () => void;
+}
+
+/** Waits `ms` on `clock`; rejects with the signal's reason when `signal` aborts first. */
+export function sleep(clock: Clock, ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const handle = clock.setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clock.clearTimeout(handle);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+/**
+ * Watches board bytes for `pattern`, byte for byte (the pattern as UTF-8), across chunk boundaries, and calls
+ * `found` once when it appears.
+ */
+export function patternWatcher(pattern: string, found: () => void): (chunk: Uint8Array) => void {
+  const needle = Buffer.from(pattern, "utf8").toString("latin1");
+  let tail = "";
+  let done = false;
+  return (chunk) => {
+    if (done) return;
+    const text = tail + Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("latin1");
+    if (text.includes(needle)) {
+      done = true;
+      found();
+      return;
+    }
+    tail = text.slice(Math.max(0, text.length - (needle.length - 1)));
+  };
+}
+
+export type CaptureWindowOptions = {
+  port: CapturePort;
+  clock: Clock;
+  settings: CaptureSettings;
+  /** Aborts the capture: the lease ended, or the server stops. */
+  signal: AbortSignal;
+  /** Resets the board and resolves with the log position at the reset, where the window starts. */
+  reset(): Promise<LogCursor>;
+};
+
+/**
+ * Records one capture window: sets `bootBaud` on the port, starts watching for the switch pattern, resets the
+ * board, and waits until `seconds` have passed since the reset began, switching to `appBaud` on the way when the
+ * settings ask for a switch (after `after` seconds, or when `pattern` appears in the board's bytes). Resolves with
+ * the log position at the reset. The port keeps the baud rate the capture ended at, the one the board talks at;
+ * when the reset fails, it goes back to the rate it had before, since the board never got to the capture.
+ */
+export async function recordWindow(options: CaptureWindowOptions): Promise<LogCursor> {
+  const { port, clock, settings, signal } = options;
+  const setBaud = (baud: number) => {
+    if (port.baud !== baud && !port.setBaud(baud)) throw new Error(`the port refused the baud rate ${baud}`);
+  };
+  const before = port.baud;
+  setBaud(settings.bootBaud);
+  const change = settings.baudSwitch;
+  let switchError: unknown;
+  const switchBaud = () => {
+    if (change === null) return;
+    try {
+      setBaud(change.appBaud);
+    } catch (error) {
+      switchError = error;
+    }
+  };
+  const unsubscribe =
+    change !== null && "pattern" in change ? port.subscribe(patternWatcher(change.pattern, switchBaud)) : () => {};
+  const timers = new AbortController();
+  try {
+    const start = clock.monotonic();
+    let from: LogCursor;
+    try {
+      from = await options.reset();
+    } catch (error) {
+      if (port.baud !== before) port.setBaud(before);
+      throw error;
+    }
+    const elapsed = () => clock.monotonic() - start;
+    const both = AbortSignal.any([signal, timers.signal]);
+    if (change !== null && "after" in change) {
+      sleep(clock, Math.max(0, change.after * 1000 - elapsed()), both).then(switchBaud, () => {});
+    }
+    await sleep(clock, Math.max(0, settings.seconds * 1000 - elapsed()), signal);
+    if (switchError !== undefined) throw switchError;
+    return from;
+  } finally {
+    timers.abort();
+    unsubscribe();
+  }
+}

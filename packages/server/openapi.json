@@ -3011,6 +3011,77 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "board.flash_health"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "verify_failed",
+                      "self_test_warning",
+                      "wear_warning",
+                      "flash_worn"
+                    ],
+                    "description": "verify_failed: an esptool write did not verify; self_test_warning: the idle self-test failed but the deep test passed; wear_warning: the farm's wear estimate passed 80%; flash_worn: the deep test failed."
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "sector": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "The self-test sector, for self_test_warning."
+                  }
+                },
+                "required": [
+                  "boardId",
+                  "kind",
+                  "message",
+                  "sector"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "board.interface_changed"
                 ]
               },
@@ -3379,6 +3450,104 @@
           "leaseLimitPerToken": {
             "type": "integer",
             "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CleanRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/CleanMode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CleanMode": {
+        "type": "string",
+        "enum": [
+          "full",
+          "reset",
+          "idle"
+        ]
+      },
+      "FlashTestResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "False when a sector read back differently; the board is then error with flash_worn."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes written, read back and erased."
+          },
+          "board": {
+            "$ref": "#/components/schemas/Board"
+          }
+        },
+        "required": [
+          "boardId",
+          "ok",
+          "bytes",
+          "board"
+        ]
+      },
+      "IdentifyResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "identify": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off"
+            ],
+            "description": "As the idle firmware's heartbeat reported it after the command."
+          },
+          "led": {
+            "type": "string",
+            "description": "The board's LED setting the command passed: auto, gpio:<n> or ws2812:<n>."
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "The board's slot, to find it on the hub."
+          }
+        },
+        "required": [
+          "boardId",
+          "identify",
+          "led",
+          "slot"
+        ]
+      },
+      "IdentifyRequest": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "default": true,
+            "description": "false stops a blink."
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "description": "How long to blink, 1 to 600 s; the firmware's default (60 s) when absent."
           }
         },
         "additionalProperties": false
@@ -4693,6 +4862,320 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LeaseSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/retry": {
+      "post": {
+        "operationId": "retryBoard",
+        "summary": "Probe a board again and clean it, e.g. after error or unreachable",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board, cleaning: probed again and cleaned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/rebaseline": {
+      "post": {
+        "operationId": "rebaselineBoard",
+        "summary": "Take a new eFuse baseline and clean the board, e.g. after tainted",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board, cleaning: its eFuses as they are now are the new baseline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/enable": {
+      "post": {
+        "operationId": "enableBoard",
+        "summary": "Return a board to the pool",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board, back in the pool.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/disable": {
+      "post": {
+        "operationId": "disableBoard",
+        "summary": "Exclude a board from the pool",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board, excluded from the pool.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/clean": {
+      "post": {
+        "operationId": "cleanBoard",
+        "summary": "Run a post-lease cleanup by hand: full, reset or idle",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The board, cleaning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Board"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/flash-test": {
+      "post": {
+        "operationId": "flashTestBoard",
+        "summary": "Run the deep flash test on an ESP board that is not leased",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deep test's result, and the board after it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlashTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/identify": {
+      "post": {
+        "operationId": "identifyBoard",
+        "summary": "Make a free board blink its LED, or stop it",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The identify state the board's next heartbeat reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentifyResult"
                 }
               }
             }

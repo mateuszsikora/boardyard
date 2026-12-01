@@ -21,6 +21,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import type { BoardPresence } from "../boards/registry.ts";
+import { RATED_ERASE_CYCLES } from "../cleanup/flash-ranges.ts";
 import type { Queryable } from "../db/repository.ts";
 import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, simBoard, slot } from "../db/schema.ts";
 import type { DriverCapabilities } from "../drivers/contract.ts";
@@ -30,9 +31,6 @@ import { loadBoards, queuedTickets, ticketSelectors } from "../leases/store.ts";
 import { unavailableReason } from "../leases/unavailable.ts";
 import { hasPerPortPower } from "../power/backend.ts";
 import { defineRoute, json } from "./route.ts";
-
-/** Erase cycles a NOR flash sector is rated for (plan KTD24). */
-export const RATED_ERASE_CYCLES = 100_000;
 
 /** How many of a board's leases `GET /boards/:id` lists, newest first. */
 export const RECENT_LEASES = 20;

@@ -235,3 +235,54 @@ export const SimBoardRequestSchema = z.strictObject({
     .describe("Filename under the server's sim-images directory"),
 });
 export const SimBoardDefinitionSchema = z.object({ ...SimBoardRequestSchema.shape, id: BoardIdSchema });
+
+/**
+ * What `POST /boards/:id/clean` does (plan U15; docs/spec.md, "Board" view): `full` the whole cleanup (fingerprint,
+ * eFuse diff, erase, idle firmware, heartbeat), `reset` the reset-only cleanup with its eFuse diff (the spec's
+ * power cycle, emulated by a reset), `idle` the idle firmware and its heartbeat without an erase. Without a mode,
+ * the board's cleanup setting.
+ */
+export const CleanModeSchema = z.enum(["full", "reset", "idle"]).meta({ id: "CleanMode" });
+export type CleanMode = z.infer<typeof CleanModeSchema>;
+
+export const CleanRequestSchema = z.strictObject({ mode: CleanModeSchema.optional() }).meta({ id: "CleanRequest" });
+export type CleanRequest = z.infer<typeof CleanRequestSchema>;
+
+/** The longest `identify` blink, as the idle firmware allows it (docs/idle-heartbeat-v1.md). */
+export const IDENTIFY_MAX_SECONDS = 600;
+
+/** Body of `POST /boards/:id/identify` (plan R35). */
+export const IdentifyRequestSchema = z
+  .strictObject({
+    on: z.boolean().default(true).describe("false stops a blink."),
+    seconds: z
+      .int()
+      .min(1)
+      .max(IDENTIFY_MAX_SECONDS)
+      .optional()
+      .describe("How long to blink, 1 to 600 s; the firmware's default (60 s) when absent."),
+  })
+  .meta({ id: "IdentifyRequest" });
+export type IdentifyRequest = z.infer<typeof IdentifyRequestSchema>;
+
+/** Response of `POST /boards/:id/identify`: the state the next heartbeat reported. */
+export const IdentifyResultSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    identify: z.enum(["on", "off"]).describe("As the idle firmware's heartbeat reported it after the command."),
+    led: z.string().describe("The board's LED setting the command passed: auto, gpio:<n> or ws2812:<n>."),
+    slot: SlotIdSchema.nullable().describe("The board's slot, to find it on the hub."),
+  })
+  .meta({ id: "IdentifyResult" });
+export type IdentifyResult = z.infer<typeof IdentifyResultSchema>;
+
+/** Response of `POST /boards/:id/flash-test`: the deep flash test (plan KTD24). */
+export const FlashTestResultSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    ok: z.boolean().describe("False when a sector read back differently; the board is then error with flash_worn."),
+    bytes: z.int().nonnegative().describe("Bytes written, read back and erased."),
+    board: BoardSchema,
+  })
+  .meta({ id: "FlashTestResult" });
+export type FlashTestResult = z.infer<typeof FlashTestResultSchema>;

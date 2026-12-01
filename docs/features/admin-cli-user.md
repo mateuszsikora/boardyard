@@ -66,14 +66,42 @@ leaseLimitPerToken  4
 
 A value must be a positive whole number. The settings are stored in the database in the data directory, so they survive restarts and updates.
 
+## Getting a board back into the pool
+
+```bash
+boardyard admin board retry <board id>
+boardyard admin board rebaseline <board id>
+boardyard admin board clean <board id> [--mode full|reset|idle]
+boardyard admin board flash-test <board id>
+boardyard admin board disable <board id>
+boardyard admin board enable <board id>
+boardyard admin board identify <board id> [--off] [--seconds N]
+```
+
+`retry` probes a board in `error` or `unreachable` again and cleans it; `rebaseline` accepts a `tainted` board's eFuses as they are now and cleans it; `clean` runs a cleanup by hand; `flash-test` runs the deep flash test and waits for it; `disable` and `enable` take a board out of the pool and put it back; `identify` blinks a free board's LED. What each does, and when a board needs it, is in [the cleanup user document](cleanup-user.md#owner-commands). They print, for example:
+
+```text
+Board c6-a1b2c3 is cleaning: probing and cleanup started.
+Board c6-a1b2c3 is cleaning: new eFuse baseline and cleanup started.
+Board c6-a1b2c3 is cleaning: cleanup started.
+Board c6-a1b2c3 passed the deep flash test over 651264 bytes; it is free.
+Board c6-a1b2c3 is excluded from the pool (disabled).
+Board c6-a1b2c3 is in the pool (free).
+Board c6-a1b2c3 is blinking (led=auto) in slot 1-2.1:3.
+Board c6-a1b2c3 stopped blinking.
+```
+
+A failed deep test prints `Board <board id> failed the deep flash test: its flash looks worn out, and it is error.` and exits 6. A board the command cannot act on now is refused with exit 6, for example `boardyard admin: Board c6-a1b2c3 is leased: it is busy. (board_unavailable)` with the hint `Try again once the lease or the running cleanup has ended.`
+
 ## Exit codes and errors
 
 | Exit | When |
 |---|---|
 | 0 | The command did what it was asked. |
 | 1 | The server is not running or cannot be reached, permission was denied, or the server refused for another reason (for example `No lease <id>.`). |
-| 2 | Unknown command, option or setting, or a value that is not a positive whole number. |
+| 2 | Unknown command, option or setting, a value that is not a positive whole number, `--seconds` outside 1 to 600, or a `--mode` other than `full`, `reset` and `idle`. |
 | 5 | The lease had already ended, other than by the owner. |
+| 6 | The board cannot do it now (`board_unavailable`, `operation_failed`), or failed the deep flash test. |
 
 Messages go to stderr, start with `boardyard admin:`, and may be followed by a `hint:` line. With `--json`, an error is printed on stdout instead, as the API's error body (`{"error": {"code": …, "message": …, "hint": …}}`), with the same exit code. While the server is still starting (migrating its database), commands get `boardyard admin: The server is still starting; try again in a moment. (internal_error)` and exit 1. When no server runs on the data directory:
 

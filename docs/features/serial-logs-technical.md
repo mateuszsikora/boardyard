@@ -8,7 +8,7 @@ How the server talks to a board's serial interface and records what crosses it (
 
 | Module | What it holds |
 |---|---|
-| `src/serial/lease-recordings.ts` | Lease and device listeners, guarded writers, persisted serial settings and per-board port ownership. |
+| `src/serial/lease-recordings.ts` | Lease and device listeners, guarded writers, persisted serial settings and per-board port ownership. `released(boardId)` resolves once the board's queued port work (the close after a lease end) is done; the cleanup pipeline waits for it before it opens the port itself ([the cleanup technical document](cleanup-technical.md#server)). |
 | `src/serial/transport.ts` | The seam: `SerialTransport` (`path`, `write`, `setBaud`, `setLines`, `close`), `TransportOpener`, `TransportOpenOptions`, `TransportHandlers` and `LineState`. |
 | `src/serial/serialport-transport.ts` | `openSerialportTransport`, the transport of real ttys, and `READ_BUFFER_BYTES`. |
 | `src/serial/fake-transport.ts` | `FakeTransports`, the transports of tests, and `FakeTransportCall`. `listen(listener)` hears every call as it happens, so a test can play a board that answers a reset or a baud change. |

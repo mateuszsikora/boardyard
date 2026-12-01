@@ -664,3 +664,35 @@ describe("GET /boards", () => {
     expect(after?.interfaces[0]).toMatchObject({ present: false, tty: null });
   });
 });
+
+describe("cleanup's hooks (plan U15)", () => {
+  it("replaceBoard takes the board offline and probes its device again as a new board", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const old = f.only();
+    f.fake.answer("1-2.1.3", { chip: "esp32s3", mac: S3_MAC });
+    f.registry.replaceBoard(old.id);
+    await f.registry.settled();
+    const rows = f.boards();
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.id === old.id)?.status).toBe("offline");
+    const fresh = rows.find((row) => row.id !== old.id);
+    expect(fresh).toMatchObject({ chip: "esp32s3", fingerprintValue: S3_MAC, status: "free" });
+    expect(f.registry.preferredInterface(fresh?.id ?? "")?.tty).toBe("/dev/ttyUSB0");
+  });
+
+  it("busy keeps a removed interface waiting 10 s, as a driver operation does", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const { id } = f.only();
+    const done = f.registry.busy(id);
+    await f.unplug("1-2.1.3");
+    expect(f.only().status).toBe("free");
+    await f.plug(cp2102({ tty: "ttyUSB1" }));
+    done();
+    expect(f.only().status).toBe("free");
+    expect(f.registry.preferredInterface(id)?.tty).toBe("/dev/ttyUSB1");
+  });
+});

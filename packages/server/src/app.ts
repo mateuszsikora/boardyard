@@ -6,6 +6,7 @@ import { type LogFormat, type LogRead, OPERATIONS, type OperationSpec, operation
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAdminRoutes } from "./api/admin.ts";
+import { registerBoardActionRoutes } from "./api/board-actions.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
 import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
@@ -21,6 +22,7 @@ import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
 import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
 import type { BoardPresence } from "./boards/registry.ts";
+import type { BoardActions } from "./cleanup/board-actions.ts";
 import type { Repository } from "./db/repository.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
@@ -72,6 +74,8 @@ export type Services = {
     reset(id: string, boardId: string, kind: ResetKind): Promise<unknown>;
   };
   presence?: BoardPresence;
+  /** The owner's board actions (plan U15); absent in route tests that do not need them. */
+  boardActions?: BoardActions;
 };
 
 export type AppOptions = {
@@ -130,6 +134,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerEventRoutes(app, services);
   registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
+  registerBoardActionRoutes(app, services);
   registerOpenApiRoute(app);
 
   checkRoutesRegistered(app.routes, operations);

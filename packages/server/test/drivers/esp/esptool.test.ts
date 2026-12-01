@@ -35,6 +35,8 @@ type Answer = {
   efuse?: string;
   hang?: boolean;
   ignoreTerm?: boolean;
+  fill?: number;
+  short?: number;
 };
 
 /** The fake esptool as a command, and what it logged: one entry per run. */
@@ -350,6 +352,49 @@ describe("EspDriver", () => {
       ["--before", "default-reset", "--after", "watchdog-reset", "erase-flash"],
     ]);
   });
+
+  it("erases a region and reads flash back through a temporary file (plan U15)", async () => {
+    const tool = fakeTool({ fill: 0xab });
+    const driver = new EspDriver({ esptool: tool.command });
+    await driver.eraseRegion(target("uart"), 0x9000, 0x6000, call());
+    const read = await driver.readFlash(target("usb-serial-jtag"), 0x8000, 0xc00, call());
+    expect(read).toHaveLength(0xc00);
+    expect(read[0]).toBe(0xab);
+    const runs = tool.runs().map((run) => run.args?.slice(2));
+    expect(runs[1]).toEqual(["--before", "default-reset", "--after", "hard-reset", "erase-region", "0x9000", "0x6000"]);
+    expect(runs[2]?.slice(0, 7)).toEqual([
+      "--before",
+      "usb-reset",
+      "--after",
+      "hard-reset",
+      "read-flash",
+      "0x8000",
+      "0xc00",
+    ]);
+    const short = new EspDriver({ esptool: fakeTool({ fill: 0, short: 1 }).command });
+    await expect(short.readFlash(target("uart"), 0x8000, 0xc00, call())).rejects.toThrow(
+      "esptool read-flash returned 3071 of 3072 bytes",
+    );
+  });
+
+  it("tells a verify failure and a chip out of download mode from other failures", async () => {
+    const verify = new EspDriver({
+      esptool: fakeTool({
+        stderr: "ERROR: A fatal error occurred: MD5 of file does not match data in flash!\n",
+        exit: 2,
+      }).command,
+    });
+    const image = { parts: [{ offset: 0, data: new Uint8Array(8) }] };
+    await expect(verify.flash(target("uart"), image, call())).rejects.toMatchObject({ failure: "verify" });
+    const connect = new EspDriver({ esptool: fakeTool({ print: "connect-failed.txt", exit: 2 }).command });
+    await expect(connect.eraseRegion(target("uart"), 0, 0x1000, call())).rejects.toMatchObject({ failure: "connect" });
+    const other = new EspDriver({ esptool: fakeTool({ print: "serial-exception.txt", exit: 2 }).command });
+    await expect(other.erase(target("uart"), call())).rejects.toMatchObject({ failure: null });
+    const efuse = fakeTool({ print: "connect-failed.txt", exit: 2 });
+    const espefuse = new EspDriver({ esptool: fakeTool({}).command, espefuse: efuse.command });
+    await expect(espefuse.readEfuse(target("uart"), call())).rejects.toMatchObject({ failure: "connect" });
+    // Eight runs of the stand-in esptool, each a Node process: slow on a loaded machine.
+  }, 20_000);
 
   it("flashes every part at its offset from temporary files, removed afterwards", async () => {
     const tool = fakeTool({});

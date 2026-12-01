@@ -2,7 +2,7 @@
 // identified, reset, flashed and erased with esptool, and their eFuses read with espefuse, each as a subprocess
 // killed at the call's deadline (plan KTD6, plan R33). Documented in docs/features/boards-technical.md.
 
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import { normalizeMac } from "../../boards/identity.ts";
@@ -23,6 +23,8 @@ import { Esptool, type EsptoolOptions, parseChipInfo, withTempDir } from "./espt
 import { resetInvocation, resetLines, resetStrategy } from "./reset.ts";
 
 export const ESP_FAMILY = "esp";
+
+const hex = (value: number) => `0x${value.toString(16)}`;
 
 /**
  * The USB IDs the esp driver takes (docs/spec.md, "Drivers"): Espressif's own VID (native USB), and the UART
@@ -172,7 +174,47 @@ export class EspDriver implements Driver {
     });
   }
 
-  /** `esptool erase-flash`: the whole flash. Plan U15 narrows cleanup to the region in use. */
+  /** `esptool erase-region <offset> <size>`; both must be multiples of the 4 KB erase sector. */
+  async eraseRegion(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<void> {
+    const strategy = resetStrategy(target.device.interfaceType);
+    await this.#esptool.run(
+      {
+        port: target.port,
+        before: strategy.before,
+        after: strategy.hardReset,
+        command: "erase-region",
+        args: [hex(offset), hex(size)],
+      },
+      "eraseRegion",
+      call.signal,
+    );
+  }
+
+  /** `esptool read-flash <offset> <size> <file>`, through a temporary file. */
+  async readFlash(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<Uint8Array> {
+    const strategy = resetStrategy(target.device.interfaceType);
+    return withTempDir(async (dir) => {
+      const file = join(dir, "read.bin");
+      await this.#esptool.run(
+        {
+          port: target.port,
+          before: strategy.before,
+          after: strategy.hardReset,
+          command: "read-flash",
+          args: [hex(offset), hex(size), file],
+        },
+        "readFlash",
+        call.signal,
+      );
+      const data = await readFile(file);
+      if (data.length !== size) {
+        throw new DriverError("failed", "readFlash", `esptool read-flash returned ${data.length} of ${size} bytes`);
+      }
+      return new Uint8Array(data);
+    });
+  }
+
+  /** `esptool erase-flash`: the whole flash. Cleanup erases only the flash in use unless it must (plan U15). */
   async erase(target: DriverTarget, call: DriverCall): Promise<void> {
     const strategy = resetStrategy(target.device.interfaceType);
     await this.#esptool.run(

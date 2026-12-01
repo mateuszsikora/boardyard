@@ -881,7 +881,7 @@ export class LeaseEngine {
 
   // --- Internals: boards and cleanup --------------------------------------------------------------------------
 
-  /** Writes a board status and emits `board.status` when it changed. */
+  /** Writes a board status and emits `board.status` when it changed; `error`, `tainted` and `unreachable` as notifications. */
   #setBoardStatus(ctx: CommandContext, boardId: string, status: BoardStatus, detail: string | null): void {
     const previous = ctx.tx
       .select({ status: board.status, detail: board.statusDetail })
@@ -894,9 +894,12 @@ export class LeaseEngine {
     if (previous.status === status) return;
     // A board that leaves `cleaning` (unplugged, replaced) makes its running cleanup's outcome void.
     if (previous.status === "cleaning") ctx.commit(() => this.#cleanupCurrent.delete(boardId));
+    const outOfPool = status === "error" || status === "tainted" || status === "unreachable";
     ctx.emit({
       type: "board.status",
-      level: status === "error" || status === "tainted" || status === "unreachable" ? "warning" : "info",
+      level: outOfPool ? "warning" : "info",
+      // A board taken out of the pool by a failed check is a notification for the owner (docs/spec.md).
+      notification: outOfPool,
       boardId,
       data: { boardId, status, previous: previous.status, unavailableReason: unavailableReason(status, detail) },
     });

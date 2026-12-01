@@ -13,6 +13,7 @@ import { parseChipInfo } from "../../packages/server/src/drivers/esp/esptool.ts"
 import { startServer } from "../../packages/server/src/main.ts";
 
 import {
+  BoardDetailSchema,
   ESP_CHIPS,
   FlashResultSchema,
   LeaseRequestResultSchema,
@@ -25,7 +26,8 @@ if (selected && !chips.some((chip) => chip === selected)) throw new Error("Unkno
 for (const chip of chips.filter((chip) => !selected || chip === selected)) {
   test(chip, async (t) => {
     const mac = "02:00:00:00:00:01";
-    const image = join(process.env.IDLE_FIRMWARE_DIR ?? "firmware/idle/dist", `boardyard-idle-${chip}.bin`);
+    const idleFirmwareDir = process.env.IDLE_FIRMWARE_DIR ?? "firmware/idle/dist";
+    const image = join(idleFirmwareDir, `boardyard-idle-${chip}.bin`);
     const firmware = await readFile(image);
     const dir = await mkdtemp(join(tmpdir(), "boardyard-sim-"));
     const server = await startServer(
@@ -35,6 +37,7 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
         port: 0,
         insecureOpen: true,
         adminSocket: join(dir, "admin.sock"),
+        idleFirmwareDir,
       },
       { drivers: [new EspDriver()] },
     );
@@ -175,5 +178,11 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
     assert.equal(released.status, 200);
     await server.engine.settled();
     assert.equal(await server.sims.driverPort(boardId), undefined);
+    // The agent wrote flash through the tunnel: cleanup ran a full erase-flash, the idle firmware and its heartbeat
+    // (plan U15), and the board is back in the pool.
+    const cleaned = BoardDetailSchema.parse(await (await fetch(`${server.url}/api/v1/boards/${boardId}`)).json());
+    assert.equal(cleaned.status, "free", JSON.stringify(cleaned.unavailableReason));
+    assert.equal(cleaned.health.odometer.cleanups, 1);
+    assert.equal(cleaned.health.lastSelfTest?.flash, "ok");
   });
 }

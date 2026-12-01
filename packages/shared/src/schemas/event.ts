@@ -93,6 +93,19 @@ export const EventSchema = z
       }),
     ),
     event(
+      "board.flash_health",
+      z.object({
+        boardId: BoardIdSchema,
+        kind: z
+          .enum(["verify_failed", "self_test_warning", "wear_warning", "flash_worn"])
+          .describe(
+            "verify_failed: an esptool write did not verify; self_test_warning: the idle self-test failed but the deep test passed; wear_warning: the farm's wear estimate passed 80%; flash_worn: the deep test failed.",
+          ),
+        message: z.string(),
+        sector: z.int().nonnegative().nullable().describe("The self-test sector, for self_test_warning."),
+      }),
+    ),
+    event(
       "board.interface_changed",
       z.object({
         boardId: BoardIdSchema,

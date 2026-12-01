@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, loadConfig } from "../src/config.ts";
+import { ConfigError, DEFAULT_IDLE_FIRMWARE_DIR, loadConfig } from "../src/config.ts";
 
 describe("loadConfig", () => {
   it("needs no variable at all: /data, port 80 on every interface, open mode off", () => {
@@ -9,7 +9,9 @@ describe("loadConfig", () => {
       port: 80,
       insecureOpen: false,
       adminSocket: "/data/admin.sock",
+      idleFirmwareDir: DEFAULT_IDLE_FIRMWARE_DIR,
     });
+    expect(DEFAULT_IDLE_FIRMWARE_DIR.endsWith("/firmware/idle/dist")).toBe(true);
   });
 
   it("reads every variable, and treats an empty one as unset", () => {
@@ -19,6 +21,7 @@ describe("loadConfig", () => {
         BOARDYARD_HOST: "127.0.0.1",
         BOARDYARD_PORT: "8080",
         BOARDYARD_INSECURE_OPEN: "1",
+        BOARDYARD_IDLE_FIRMWARE_DIR: "/opt/idle",
       }),
     ).toEqual({
       dataDir: "/srv/farm",
@@ -26,6 +29,7 @@ describe("loadConfig", () => {
       port: 8080,
       insecureOpen: true,
       adminSocket: "/srv/farm/admin.sock",
+      idleFirmwareDir: "/opt/idle",
     });
     expect(loadConfig({ BOARDYARD_PORT: "", BOARDYARD_INSECURE_OPEN: "" })).toMatchObject({
       port: 80,

@@ -1,0 +1,256 @@
+import { eq } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { checkKind, PROBE_CHECK_INTERVAL_MS } from "../../src/cleanup/healthcheck.ts";
+import { waitForHeartbeat } from "../../src/cleanup/idle-console.ts";
+import { FakeClock } from "../../src/clock.ts";
+import { boardSettings } from "../../src/db/schema.ts";
+import type { FlashImage } from "../../src/drivers/contract.ts";
+import { flush } from "../leases/helpers.ts";
+import { cleanupFarm, fakeImages, pathOf } from "./helpers.ts";
+
+describe("the healthcheck of free boards", () => {
+  it("listens to the heartbeat of a free board without touching it", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-000101" });
+    await farm.healthcheck.check(id);
+    expect(farm.consoles.opens).toBe(1);
+    expect(farm.driver.calls).toEqual([]);
+    expect(farm.boardRow(id).status).toBe("free");
+  });
+
+  it("gives a free board whose heartbeat stopped one idle re-flash, which brings it back", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000102" });
+    farm.consoles.set(id, mac, { alive: false });
+    const flash = farm.driver.flash.bind(farm.driver);
+    farm.driver.flash = async (target, image: FlashImage, call) => {
+      await flash(target, image, call);
+      farm.consoles.set(id, mac, { alive: true });
+    };
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.ops()).toEqual(["flash"]);
+    expect(farm.boardRow(id).status).toBe("free");
+    expect(farm.health(id).failures).toEqual({ healthcheck_heartbeat: 1 });
+  });
+
+  it("sets error when the re-flash brings no heartbeat either", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000103" });
+    farm.consoles.set(id, mac, { alive: false });
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.ops()).toEqual(["flash"]);
+    expect(farm.boardRow(id)).toMatchObject({ status: "error", statusDetail: "no_heartbeat" });
+  });
+
+  it("probes a board without idle firmware every 10 min, and sets error after a failed reset and probe", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000104" });
+    farm.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, id)).run();
+    await farm.healthcheck.check(id);
+    await farm.healthcheck.check(id);
+    expect(farm.ops()).toEqual(["probe"]);
+    farm.clock.advance(PROBE_CHECK_INTERVAL_MS);
+    farm.driver.answer(pathOf(id), { fail: "no answer" });
+    await farm.healthcheck.check(id);
+    expect(farm.ops()).toEqual(["probe", "probe", "reset", "probe"]);
+    expect(farm.boardRow(id)).toMatchObject({ status: "error", statusDetail: "healthcheck_failed" });
+    void mac;
+  });
+
+  it("stops listening when the board is leased", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000105" });
+    farm.consoles.set(id, mac, { alive: false });
+    const check = farm.healthcheck.check(id);
+    await flush();
+    farm.lease(id);
+    await check;
+    await farm.settle();
+    expect(farm.driver.calls).toEqual([]);
+    expect(farm.boardRow(id).status).toBe("leased");
+  });
+
+  it("checks nothing on generic-serial and simulated boards", () => {
+    const images = fakeImages();
+    expect(checkKind({ family: "generic-serial", chip: null, cleanup: "full" }, images)).toBeNull();
+    expect(checkKind({ family: "sim", chip: "esp32c6", cleanup: "full" }, images)).toBeNull();
+    expect(checkKind({ family: "esp", chip: "esp32c6", cleanup: "full" }, images)).toBe("heartbeat");
+    expect(checkKind({ family: "esp", chip: "esp32c6", cleanup: "reset" }, images)).toBe("probe");
+    expect(checkKind({ family: "esp", chip: "esp32h2", cleanup: "full" }, images)).toBe("probe");
+  });
+});
+
+describe("identify", () => {
+  it("sends identify with the seconds and the LED setting, and answers the state the heartbeat reports", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-a1b2c3" });
+    farm.repo.db.update(boardSettings).set({ led: "gpio:8" }).where(eq(boardSettings.boardId, id)).run();
+    expect(await farm.actions.identify(id, { on: true, seconds: 30 })).toEqual({
+      boardId: id,
+      identify: "on",
+      led: "gpio:8",
+      slot: "1-2:1",
+    });
+    expect(await farm.actions.identify(id, { on: false })).toMatchObject({ identify: "off" });
+    expect(farm.consoles.commands.map((c) => c.line)).toEqual(["identify on 30 led=gpio:8", "identify off"]);
+  });
+
+  it("refuses a leased board and names its slot as the fallback", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-000106" });
+    farm.lease(id);
+    const refused = farm.actions.identify(id, { on: true });
+    await expect(refused).rejects.toMatchObject({
+      code: "board_unavailable",
+      message: `Board ${id} cannot blink: it is leased, and only a free board blinks.`,
+      hint: "It is in slot 1-2:1 (hub 1-2, port 1); unplug the board you suspect there and check that this board goes offline.",
+    });
+    expect(farm.consoles.commands).toEqual([]);
+  });
+
+  it("refuses a board with led=none and one without idle firmware", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-000107" });
+    farm.repo.db.update(boardSettings).set({ led: "none" }).where(eq(boardSettings.boardId, id)).run();
+    await expect(farm.actions.identify(id, { on: true })).rejects.toThrow(/its LED setting is none/);
+    farm.repo.db
+      .update(boardSettings)
+      .set({ led: "auto", cleanup: "reset" })
+      .where(eq(boardSettings.boardId, id))
+      .run();
+    await expect(farm.actions.identify(id, { on: true })).rejects.toThrow(/does not run the idle firmware/);
+  });
+
+  it("reports the firmware's refusal, and a board that sends no heartbeat", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000108" });
+    // The firmware refuses led=none itself too; the server never sends it, so force the console's answer.
+    farm.repo.db.update(boardSettings).set({ led: "gpio:8 led=none" }).where(eq(boardSettings.boardId, id)).run();
+    await expect(farm.actions.identify(id, { on: true })).rejects.toMatchObject({
+      code: "operation_failed",
+      message: "The idle firmware refused: led=none: this board has no LED to blink",
+    });
+    farm.repo.db.update(boardSettings).set({ led: "auto" }).where(eq(boardSettings.boardId, id)).run();
+    farm.consoles.set(id, mac, { alive: false });
+    const silent = farm.actions.identify(id, { on: true });
+    const outcome = expect(silent).rejects.toMatchObject({ code: "operation_failed" });
+    await flush();
+    farm.clock.advance(5_000);
+    await outcome;
+  });
+});
+
+describe("one user of a board's port at a time", () => {
+  it("an owner request stops a running heartbeat check and waits for the port before its first step", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000201" });
+    farm.consoles.set(id, mac, { alive: false });
+    const check = farm.healthcheck.check(id);
+    await flush();
+    expect(farm.consoles.openNow).toBe(1);
+    const openAtFirstStep: number[] = [];
+    const probe = farm.driver.probe.bind(farm.driver);
+    farm.driver.probe = async (target, call) => {
+      openAtFirstStep.push(farm.consoles.openNow);
+      return probe(target, call);
+    };
+    farm.consoles.set(id, mac, { alive: true });
+    const done = farm.actions.retry(id);
+    await farm.drive(check);
+    await farm.settle();
+    expect((await done).outcome).toEqual({ status: "free" });
+    expect(openAtFirstStep).toEqual([0]);
+    // The check gave up without counting a missing heartbeat.
+    expect(farm.health(id).failures).toEqual({});
+  });
+
+  it("a lease that starts during identify stops it, and the board is told to stop blinking", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000202" });
+    farm.consoles.set(id, mac, { answers: false });
+    const identify = farm.actions.identify(id, { on: true, seconds: 600 });
+    const outcome = expect(identify).rejects.toThrow("the board was leased");
+    await flush();
+    farm.lease(id);
+    await outcome;
+    expect(farm.consoles.commands.map((c) => c.line)).toEqual(["identify on 600 led=auto", "identify off"]);
+    expect(farm.consoles.openNow).toBe(0);
+  });
+
+  it("an identify that waited for the port refuses a board sent to cleanup meanwhile", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000204" });
+    farm.consoles.set(id, mac, { answers: false });
+    const first = farm.actions.identify(id, { on: true });
+    const firstOutcome = expect(first).rejects.toThrow("the board is being cleaned");
+    await flush();
+    const second = farm.actions.identify(id, { on: true });
+    const secondOutcome = expect(second).rejects.toMatchObject({
+      message: `Board ${id} cannot blink: it is cleaning, and only a free board blinks.`,
+      details: { status: "cleaning" },
+    });
+    const openAtFirstStep: number[] = [];
+    const probe = farm.driver.probe.bind(farm.driver);
+    farm.driver.probe = async (target, call) => {
+      openAtFirstStep.push(farm.consoles.openNow);
+      return probe(target, call);
+    };
+    farm.consoles.set(id, mac, { answers: true });
+    const done = farm.actions.clean(id, "full");
+    await farm.settle();
+    await firstOutcome;
+    await secondOutcome;
+    expect((await done).outcome).toEqual({ status: "free" });
+    expect(openAtFirstStep).toEqual([0]);
+    expect(farm.consoles.commands.map((c) => c.line)).toEqual(["identify on led=auto", "identify off"]);
+  });
+
+  it("a lease that starts during a probe check stops it, and the leased board is never reset", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000203" });
+    farm.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, id)).run();
+    farm.driver.answer(pathOf(id), { hold: true });
+    const check = farm.healthcheck.check(id);
+    await flush();
+    farm.lease(id);
+    await check;
+    expect(farm.ops()).toEqual(["probe"]);
+    expect(farm.boardRow(id).status).toBe("leased");
+    farm.driver.release(pathOf(id), { chip: "esp32c6", mac });
+  });
+});
+
+describe("waitForHeartbeat", () => {
+  it("opens the port again when it is not there yet", async () => {
+    const clock = new FakeClock();
+    let attempts = 0;
+    const heartbeat = waitForHeartbeat({
+      clock,
+      open: async (handlers) => {
+        attempts++;
+        if (attempts < 3) throw new Error("ENOENT");
+        setImmediate(() =>
+          handlers.data(
+            new TextEncoder().encode(
+              "BOARDYARD-IDLE v1 chip=esp32 mac=24:0a:c4:00:00:01 uptime=1 flash=ok sector=0 psram=none identify=off\n",
+            ),
+          ),
+        );
+        return {
+          path: "x",
+          write: async () => {},
+          purge: async () => {},
+          setBaud: async () => {},
+          setLines: async () => {},
+          close: async () => handlers.closed(null),
+        };
+      },
+    });
+    for (let i = 0; i < 5; i++) {
+      await flush();
+      clock.advance(500);
+    }
+    expect(await heartbeat).toMatchObject({ chip: "esp32", flash: "ok" });
+    expect(attempts).toBe(3);
+  });
+});

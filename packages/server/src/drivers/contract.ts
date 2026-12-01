@@ -78,8 +78,12 @@ export interface Driver {
    * when the lines reach no reset on that interface, and the caller uses `reset` or `enterBootloader` instead.
    */
   resetLines?(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null;
-  /** Erases the flash; the region is plan U15's (only the flash in use). */
+  /** Erases the whole flash (`erase-flash`). Cleanup erases only the flash in use with `eraseRegion` (plan U15). */
   erase?(target: DriverTarget, call: DriverCall): Promise<void>;
+  /** Erases `size` bytes from `offset`, both multiples of the erase sector (4 KB). */
+  eraseRegion?(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<void>;
+  /** Reads `size` bytes of flash from `offset`. */
+  readFlash?(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<Uint8Array>;
   /** The eFuse dump that is the board's baseline on first sight (docs/spec.md, "Protection against permanent damage"). */
   readEfuse?(target: DriverTarget, call: DriverCall): Promise<unknown>;
 }
@@ -87,16 +91,29 @@ export interface Driver {
 /** Why a driver call failed: past its deadline, given up by the caller, or failed on its own. */
 export type DriverErrorKind = "timeout" | "aborted" | "failed";
 
+/**
+ * What a `failed` call found, when the driver can tell: `verify`, written flash read back differently (esptool's MD5
+ * check, plan KTD24); `connect`, the chip did not answer in download mode (plan U15 reports the board `unreachable`).
+ */
+export type DriverFailure = "verify" | "connect";
+
 export class DriverError extends Error {
   override readonly name = "DriverError";
   readonly kind: DriverErrorKind;
   /** The call, e.g. `probe`. */
   readonly operation: string;
+  readonly failure: DriverFailure | null;
 
-  constructor(kind: DriverErrorKind, operation: string, message: string, options?: { cause?: unknown }) {
+  constructor(
+    kind: DriverErrorKind,
+    operation: string,
+    message: string,
+    options?: { cause?: unknown; failure?: DriverFailure },
+  ) {
     super(message, options);
     this.kind = kind;
     this.operation = operation;
+    this.failure = options?.failure ?? null;
   }
 }
 

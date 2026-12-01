@@ -20,8 +20,9 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/status` | The owner's view: active leases of every mode and the number of waiting tickets. |
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
+| `POST /api/v1/boards/<id>/retry`, `…/rebaseline`, `…/enable`, `…/disable`, `…/clean`, `…/flash-test`, `…/identify` | The owner's board actions: get a board out of `error`, `tainted` or `unreachable`, take it out of the pool or back, clean it by hand (`{"mode":"full"}`, `"reset"` or `"idle"`), test its flash, or make it blink (`{"on":true,"seconds":30}`). See [cleanup and board health](cleanup-user.md#owner-commands). |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings` and the board actions are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
@@ -65,7 +66,7 @@ Read the serial log of a board of your lease: `GET /api/v1/leases/<id>/log?forma
 
 ## Events
 
-The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, and `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID) so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
+The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID), and `board.flash_health` (a write that did not verify, a self-test warning, a wear warning, or worn-out flash; [the cleanup user document](cleanup-user.md#flash-health)) so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
 
 ```json
 {"id":"42","type":"ticket.granted","at":"2026-11-27T10:00:05.000Z","level":"info","data":{"ticketId":"ticket_0XjZ…","leaseId":"lease_Hq2n…"}}

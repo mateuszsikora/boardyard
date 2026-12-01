@@ -56,6 +56,15 @@ export const OPERATION_STATES = ["running", "succeeded", "failed", "interrupted"
 /** A flash region the farm erased or wrote, with how many times (plan KTD24). */
 export type EraseRegion = { offset: number; size: number; cycles: number };
 
+/** A flash range in bytes: a region a server-side flash wrote during a lease (plan U15). */
+export type FlashRange = { offset: number; size: number };
+
+/** A sector of the idle firmware's `selftest` partition that failed a self-test whose deep test then passed (KTD24). */
+export type FlashWarning = { sector: number | null; at: number };
+
+/** The LED the idle firmware blinks for `identify` (plan R35): `auto`, `none`, `gpio:<n>` or `ws2812:<n>`. */
+export type LedSetting = string;
+
 /** RFC2217 session state of a tunnel, so a resumed WebSocket skips renegotiation (plan KTD8). */
 export type TelnetState = { options: Record<string, boolean> };
 
@@ -165,6 +174,8 @@ export const boardSettings = sqliteTable("board_settings", {
   keepPowered: flag("keep_powered").notNull().default(false),
   cleanup: text("cleanup", { enum: CLEANUP_MODES }).notNull().default("full"),
   excluded: flag("excluded").notNull().default(false),
+  /** The LED `identify` blinks (plan R35); the idle firmware's `led=` value. */
+  led: text("led").$type<LedSetting>().notNull().default("auto"),
   updatedAt: time("updated_at").notNull(),
 });
 
@@ -194,6 +205,8 @@ export const boardHealth = sqliteTable("board_health", {
   lastSelfTestPsram: text("last_self_test_psram"),
   lastDeepTestAt: time("last_deep_test_at"),
   lastDeepTestOk: flag("last_deep_test_ok"),
+  /** Self-test failures whose deep test passed, newest last (plan KTD24); at most FLASH_WARNINGS_KEPT. */
+  flashWarnings: text("flash_warnings", { mode: "json" }).$type<FlashWarning[]>().notNull().default(sql`'[]'`),
 });
 
 /** A network or virtual resource (docs/spec.md, "Data model": resource). Unused until M4. */
@@ -261,6 +274,8 @@ export const leaseItem = sqliteTable(
     powerRestorePending: flag("power_restore_pending").notNull().default(false),
     /** Set once the agent flashed through the tunnel; cleanup then erases the whole flash (plan U12, U15). */
     tunnelFlashed: flag("tunnel_flashed").notNull().default(false),
+    /** The ranges server-side flashes wrote during the lease; cleanup's partial erase covers them too (plan U15). */
+    flashRegions: text("flash_regions", { mode: "json" }).$type<FlashRange[]>().notNull().default(sql`'[]'`),
     baud: integer("baud"),
     dtr: flag("dtr"),
     rts: flag("rts"),

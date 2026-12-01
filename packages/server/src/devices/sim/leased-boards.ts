@@ -30,11 +30,7 @@ export class LeasedSimBoards {
     const id = options.path.slice(4);
     const definition = this.#definition(id);
     if (!definition) throw new Error(`No simulated board ${id}`);
-    let started = this.#running.get(id);
-    if (!started) {
-      started = startSimBoard({ ...definition, image: join(this.#dataDir, "sim-images", definition.image) });
-      this.#running.set(id, started);
-    }
+    const started = this.#start(id, definition);
     const fail = (error: unknown) => {
       if (this.#running.get(id) !== started) return;
       void this.release(id);
@@ -60,6 +56,23 @@ export class LeasedSimBoards {
       throw error;
     }
   };
+  #start(id: string, definition: NonNullable<ReturnType<LeasedSimBoards["definition"]>>) {
+    let started = this.#running.get(id);
+    if (!started) {
+      started = startSimBoard({ ...definition, image: join(this.#dataDir, "sim-images", definition.image) });
+      this.#running.set(id, started);
+    }
+    return started;
+  }
+  definition(id: string) {
+    return this.#definition(id);
+  }
+  /** Starts the board's simulator when it does not run (a cleanup that restarts after a server restart, plan U15). */
+  async ensure(id: string): Promise<void> {
+    const definition = this.#definition(id);
+    if (!definition) throw new Error(`No simulated board ${id}`);
+    await this.#start(id, definition);
+  }
   async driverPort(id: string) {
     return (await this.#running.get(id))?.driverPort();
   }

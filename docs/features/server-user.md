@@ -33,6 +33,7 @@ The server periodically reclaims space from ended session logs. The owner can in
 | `BOARDYARD_HOST` | `0.0.0.0` | Address the HTTP server listens on; `0.0.0.0` is every IPv4 interface. |
 | `BOARDYARD_PORT` | `80` | TCP port of the HTTP server, so `http://boardyard.local` works without a port. Use a port above 1023 to run without root on Linux. `0` picks a free port. |
 | `BOARDYARD_INSECURE_OPEN` | unset | Must be `1` for the server to start in M1 ([authentication](auth-user.md#starting-a-server-without-authentication)). |
+| `BOARDYARD_IDLE_FIRMWARE_DIR` | `firmware/idle/dist` of the boardyard tree the server runs from | Where cleanup finds the idle firmware images, `boardyard-idle-<chip>.bin`, which `firmware/idle/build.sh` writes. Without the image for a chip, the cleanup of its boards ends in `error` ([cleanup](cleanup-user.md)). |
 | `UV_THREADPOOL_SIZE` | `16` | Node's worker thread pool, which serial ports and file writes use. `boardyard serve` sets 16 when it is unset; a value you set is kept. |
 
 An empty variable counts as unset. Lease settings (`maxDuration`, `ticketTtl`, `leaseLimitPerToken`) are not environment variables: they are stored in the database and changed with [`boardyard admin settings set`](admin-cli-user.md#changing-the-lease-settings).

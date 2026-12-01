@@ -6,6 +6,7 @@ import { afterEach } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import type { Repository } from "../src/db/repository.ts";
 import { board, boardInterface, boardSettings, hub, slot } from "../src/db/schema.ts";
+import { resetOnlyCleanup } from "../src/leases/cleanup.ts";
 import type { Logger } from "../src/log.ts";
 import { type RunningServer, type StartOptions, startServer } from "../src/main.ts";
 import { tempDir } from "./db/helpers.ts";
@@ -33,7 +34,13 @@ afterEach(async () => {
 });
 
 /** A server in open mode on 127.0.0.1 and a free port, closed after the test. */
-export async function startTestServer(options: Omit<StartOptions, "logger"> & { dataDir?: string } = {}) {
+/**
+ * A server in a temporary data directory. Its cleanup is the reset-only stand-in unless `pipeline` is set or a
+ * `cleanup` is given, so tests of other features need no idle firmware and no heartbeat.
+ */
+export async function startTestServer(
+  options: Omit<StartOptions, "logger"> & { dataDir?: string; pipeline?: boolean } = {},
+) {
   const dataDir = options.dataDir ?? tempDir("boardyard-srv-");
   const logger = new MemoryLogger();
   const config = loadConfig({
@@ -42,7 +49,9 @@ export async function startTestServer(options: Omit<StartOptions, "logger"> & { 
     BOARDYARD_PORT: "0",
     BOARDYARD_INSECURE_OPEN: "1",
   });
-  const server = await startServer(config, { ...options, logger });
+  const { pipeline, ...rest } = options;
+  const cleanup = rest.cleanup ?? (pipeline === true ? undefined : resetOnlyCleanup());
+  const server = await startServer(config, { ...rest, ...(cleanup === undefined ? {} : { cleanup }), logger });
   running.push(server);
   return { server, config, logger, dataDir };
 }

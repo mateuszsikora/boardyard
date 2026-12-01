@@ -10,6 +10,7 @@ describe("loadConfig", () => {
       insecureOpen: false,
       adminSocket: "/data/admin.sock",
       idleFirmwareDir: DEFAULT_IDLE_FIRMWARE_DIR,
+      timesyncDir: "/run/systemd/timesync",
     });
     expect(DEFAULT_IDLE_FIRMWARE_DIR.endsWith("/firmware/idle/dist")).toBe(true);
   });
@@ -22,6 +23,7 @@ describe("loadConfig", () => {
         BOARDYARD_PORT: "8080",
         BOARDYARD_INSECURE_OPEN: "1",
         BOARDYARD_IDLE_FIRMWARE_DIR: "/opt/idle",
+        BOARDYARD_TIMESYNC_DIR: "/host/timesync",
       }),
     ).toEqual({
       dataDir: "/srv/farm",
@@ -30,6 +32,7 @@ describe("loadConfig", () => {
       insecureOpen: true,
       adminSocket: "/srv/farm/admin.sock",
       idleFirmwareDir: "/opt/idle",
+      timesyncDir: "/host/timesync",
     });
     expect(loadConfig({ BOARDYARD_PORT: "", BOARDYARD_INSECURE_OPEN: "" })).toMatchObject({
       port: 80,

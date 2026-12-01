@@ -45,6 +45,7 @@ import { EventBus } from "./events/bus.ts";
 import { BoardOperations, resetLinesOf } from "./leases/board-operations.ts";
 import type { CleanupHandler } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
+import { RestartRecovery } from "./leases/recovery.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import { PowerService } from "./power/service.ts";
 import { sleep } from "./serial/capture.ts";
@@ -97,6 +98,8 @@ export type RunningServer = {
   /** The post-lease cleanup (plan U15). */
   readonly cleanup: CleanupPipeline;
   readonly healthcheck: FreeBoardHealthcheck;
+  /** Restart recovery (plan U10): the restart grace, the clock watch, and leases whose board is missing. */
+  readonly recovery: RestartRecovery;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
   /**
@@ -177,6 +180,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
 
   let database: Awaited<ReturnType<typeof openDatabase>> | undefined;
   let engine: LeaseEngine | undefined;
+  let recovery: RestartRecovery | undefined;
   let devices: DeviceSource | undefined;
   let boards: BoardRegistry | undefined;
   let sims: LeasedSimBoards | undefined;
@@ -216,6 +220,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     // The registry's aborted probes and eFuse reads return before the engine and the database close.
     boards?.stop();
     await boards?.settled();
+    recovery?.stop();
     engine?.stop();
     // Aborted cleanups record what they did and release their simulators before the database closes.
     await engine?.settled();
@@ -507,7 +512,16 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       clock,
     });
 
-    engine.start();
+    // Restart recovery starts the engine: leases and tickets come back with the restart grace, and deadlines from
+    // before the restart wait for the clock (plan U10, KTD3).
+    const restart = new RestartRecovery({
+      engine,
+      timesyncDir: config.timesyncDir,
+      present: (boardId) => registry.isPresent(boardId),
+      logger,
+    });
+    recovery = restart;
+    restart.start();
     if (options.devices !== undefined) {
       devices = options.devices;
       await devices.start((event) => {
@@ -516,6 +530,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       });
     }
     registry.reconcile();
+    restart.checkBoards();
     power.recover(logger);
     operations.recover();
     if (options.healthcheck !== false) checks.start();
@@ -559,6 +574,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       recordings: serial,
       cleanup,
       healthcheck: checks,
+      recovery: restart,
       events,
       close,
     };

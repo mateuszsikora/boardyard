@@ -9,6 +9,8 @@ export const CONFIG_DEFAULTS = {
   dataDir: "/data",
   host: "0.0.0.0",
   port: 80,
+  /** The host's systemd-timesyncd state directory, bind-mounted read-only into the container (plan KTD3). */
+  timesyncDir: "/run/systemd/timesync",
 } as const;
 
 /** File name of the admin socket in the data directory (plan KTD23). */
@@ -21,6 +23,7 @@ export const ENV = {
   port: "BOARDYARD_PORT",
   insecureOpen: "BOARDYARD_INSECURE_OPEN",
   idleFirmwareDir: "BOARDYARD_IDLE_FIRMWARE_DIR",
+  timesyncDir: "BOARDYARD_TIMESYNC_DIR",
 } as const;
 
 /**
@@ -50,6 +53,11 @@ export type Config = {
   adminSocket: string;
   /** The idle firmware images, `boardyard-idle-<chip>.bin` (plan U15). */
   idleFirmwareDir: string;
+  /**
+   * Where systemd-timesyncd creates its `synchronized` file once the system clock is synchronized; restart
+   * recovery waits for it before it enforces deadlines from before a restart (plan KTD3, U10).
+   */
+  timesyncDir: string;
 };
 
 /** A configuration value the server cannot use. The entry point prints the message and exits 1. */
@@ -93,5 +101,6 @@ export function loadConfig(env: Env = process.env): Config {
     insecureOpen: open === "1",
     adminSocket: join(dataDir, ADMIN_SOCKET_FILE),
     idleFirmwareDir: read(env, ENV.idleFirmwareDir) ?? DEFAULT_IDLE_FIRMWARE_DIR,
+    timesyncDir: read(env, ENV.timesyncDir) ?? CONFIG_DEFAULTS.timesyncDir,
   };
 }

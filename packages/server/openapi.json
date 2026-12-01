@@ -3085,6 +3085,57 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "server.clock_unsynchronized"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "waitedSeconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "How long the server waited for the clock to synchronize before it trusted it as it is."
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "waitedSeconds",
+                  "message"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "board.interface_changed"
                 ]
               },

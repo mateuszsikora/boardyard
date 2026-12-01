@@ -1,6 +1,8 @@
 // Shared helpers of the server tests: a running server in a temporary data directory, boards inserted the way the
 // board registry (plan U6) will, and a logger that keeps what the server logged.
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { BoardStatus } from "@boardyard/shared";
 import { afterEach } from "vitest";
 import { loadConfig } from "../src/config.ts";
@@ -33,13 +35,20 @@ afterEach(async () => {
   for (const server of running.splice(0)) await server.close();
 });
 
-/** A server in open mode on 127.0.0.1 and a free port, closed after the test. */
+/** A timesync directory whose clock has synchronized: it holds the `synchronized` file. */
+export function synchronizedTimesyncDir(): string {
+  const dir = tempDir("boardyard-timesync-");
+  writeFileSync(join(dir, "synchronized"), "");
+  return dir;
+}
+
 /**
  * A server in a temporary data directory. Its cleanup is the reset-only stand-in unless `pipeline` is set or a
- * `cleanup` is given, so tests of other features need no idle firmware and no heartbeat.
+ * `cleanup` is given, so tests of other features need no idle firmware and no heartbeat. Its clock counts as
+ * synchronized unless `timesyncDir` names another directory.
  */
 export async function startTestServer(
-  options: Omit<StartOptions, "logger"> & { dataDir?: string; pipeline?: boolean } = {},
+  options: Omit<StartOptions, "logger"> & { dataDir?: string; pipeline?: boolean; timesyncDir?: string } = {},
 ) {
   const dataDir = options.dataDir ?? tempDir("boardyard-srv-");
   const logger = new MemoryLogger();
@@ -48,8 +57,9 @@ export async function startTestServer(
     BOARDYARD_HOST: "127.0.0.1",
     BOARDYARD_PORT: "0",
     BOARDYARD_INSECURE_OPEN: "1",
+    BOARDYARD_TIMESYNC_DIR: options.timesyncDir ?? synchronizedTimesyncDir(),
   });
-  const { pipeline, ...rest } = options;
+  const { pipeline, timesyncDir: _timesyncDir, ...rest } = options;
   const cleanup = rest.cleanup ?? (pipeline === true ? undefined : resetOnlyCleanup());
   const server = await startServer(config, { ...rest, ...(cleanup === undefined ? {} : { cleanup }), logger });
   running.push(server);

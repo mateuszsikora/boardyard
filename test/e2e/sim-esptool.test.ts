@@ -38,6 +38,7 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
         insecureOpen: true,
         adminSocket: join(dir, "admin.sock"),
         idleFirmwareDir,
+        timesyncDir: join(dir, "timesync"),
       },
       { drivers: [new EspDriver()] },
     );

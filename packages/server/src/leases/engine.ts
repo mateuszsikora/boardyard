@@ -98,6 +98,25 @@ export type LeaseStarted = { leaseId: string; boardIds: string[]; restored: bool
 /** What lease-end listeners get: the tunnel layer closes the lease's tunnels with it (plan U12). */
 export type LeaseEnded = { leaseId: string; end: LeaseEnd; boardIds: string[] };
 
+/** Options of `start`; restart recovery (plan U10) sets them, and without them deadlines are rebuilt as stored. */
+export type EngineStartOptions = {
+  /**
+   * The restart grace (plan R7): a restored lease's idle deadline and a restored ticket's heartbeat deadline are at
+   * least this long after the start, so the downtime does not end them. 0 by default.
+   */
+  graceMs?: number;
+  /**
+   * Holds the absolute deadlines of restored leases (`hard_expires_at`, the post-restart remainder of
+   * `maxDuration`) until `enforceAbsoluteDeadlines()`, for a wall clock that is not synchronized yet (plan KTD3).
+   */
+  deferAbsoluteDeadlines?: boolean;
+  /**
+   * Grants nothing from the queue until `releaseGrants()`: the boards' statuses are from before the restart until
+   * the first device scan has been handled, and a board stored `free` may be gone (plan U10).
+   */
+  holdGrants?: boolean;
+};
+
 /** Who removed a ticket from the queue (the `by` of `ticket.cancelled`). */
 export type CancelledBy = "client" | "owner" | "token_revoked" | "token_expired";
 
@@ -180,6 +199,10 @@ export class LeaseEngine {
   readonly #cleanupCurrent = new Map<string, number>();
   /** Invalid settings already reported, as `<key>=<JSON value>`. */
   readonly #reportedSettings = new Set<string>();
+  /** Restored leases whose absolute deadlines wait for `enforceAbsoluteDeadlines` (plan KTD3). */
+  readonly #deferredDeadlines = new Set<string>();
+  /** True from `start({ holdGrants })` until `releaseGrants()`. */
+  #grantsHeld = false;
   #cleanup: CleanupHandler;
   #started = false;
   #stopped = false;
@@ -228,41 +251,53 @@ export class LeaseEngine {
   /**
    * Rebuilds the in-memory state from SQLite: deadlines of active leases and queued tickets from their persisted
    * UTC times, timers, unsatisfiable tickets, grants for boards that are free with tickets waiting, and the
-   * cleanup of boards with `needs_cleanup` that are `cleaning`, `free` or `powered_off`. Restart grace periods and
-   * board checks are restart recovery's (plan U10).
+   * cleanup of boards with `needs_cleanup` that are `cleaning`, `free` or `powered_off`. With `options` (restart
+   * recovery, plan U10), idle and heartbeat deadlines get the grace and absolute deadlines wait for the clock;
+   * the board checks after a restart are restart recovery's.
    */
-  start(): void {
+  start(options: EngineStartOptions = {}): void {
     if (this.#started) throw new Error("LeaseEngine.start: already started");
     this.#started = true;
+    const graceMs = options.graceMs ?? 0;
+    this.#grantsHeld = options.holdGrants === true;
     this.#scheduler.run("start", (ctx) => {
       const settings = this.#settings(ctx.tx);
       const remaining = (at: Date | null) => (at === null ? null : ctx.mono + (at.getTime() - ctx.now.getTime()));
+      const withGrace = (deadline: number | null) =>
+        deadline === null ? null : Math.max(deadline, ctx.mono + graceMs);
       for (const row of activeLeases(ctx.tx)) {
+        // TODO(owner): long leases (plan U27) must defer their `until` deadline the same way.
+        const deferred = options.deferAbsoluteDeadlines === true && row.mode === "normal" && row.hardExpiresAt !== null;
         const runtime: LeaseRuntime = {
           activities: new Map(),
           state: "active",
           idleTimeoutMs: row.mode === "normal" && row.idleTimeout !== null ? row.idleTimeout * 1000 : null,
           // A null idle_expires_at on a normal lease was frozen by an operation the restart interrupted: the
           // lease gets a full idleTimeout from now.
-          idleDeadline:
+          idleDeadline: withGrace(
             row.mode !== "normal" || row.idleTimeout === null
               ? null
               : row.idleExpiresAt === null
                 ? ctx.mono + row.idleTimeout * 1000
                 : remaining(row.idleExpiresAt),
-          hardDeadline: row.mode === "normal" ? remaining(row.hardExpiresAt) : null,
+          ),
+          hardDeadline: row.mode === "normal" && !deferred ? remaining(row.hardExpiresAt) : null,
           lastActivity: row.lastActivityAt ?? row.createdAt,
           writtenAt: ctx.mono,
         };
-        ctx.commit(() => this.#addLeaseRuntime(row.id, runtime));
+        ctx.commit(() => {
+          if (deferred) this.#deferredDeadlines.add(row.id);
+          this.#addLeaseRuntime(row.id, runtime);
+        });
         const boardIds = leaseItems(ctx.tx, row.id).map((item) => item.boardId);
         ctx.effect(() => this.#leaseStarted({ leaseId: row.id, boardIds, restored: true }));
       }
       for (const row of queuedTickets(ctx.tx)) {
         const heartbeat = row.lastHeartbeatAt;
         const runtime: TicketRuntime = {
-          heartbeatDeadline:
+          heartbeatDeadline: withGrace(
             heartbeat === null ? null : remaining(new Date(heartbeat.getTime() + settings.ticketTtl * 1000)),
+          ),
           lastHeartbeat: heartbeat,
           writtenAt: ctx.mono,
           unsatisfiableSince: null,
@@ -276,6 +311,60 @@ export class LeaseEngine {
       this.#afterBoardsChanged(ctx);
     });
     this.#armMaintenance();
+  }
+
+  /**
+   * Arms the absolute deadlines `start` deferred, from the wall clock as it is now (plan KTD3): a lease past its
+   * `hard_expires_at` ends `expired_max` as soon as the timers run, the earliest deadline first, each lease once.
+   * Returns how many leases it armed; a second call arms none.
+   */
+  enforceAbsoluteDeadlines(): number {
+    if (this.#stopped || this.#deferredDeadlines.size === 0) return 0;
+    const now = this.#clock.now().getTime();
+    const mono = this.#clock.monotonic();
+    let armed = 0;
+    for (const leaseId of this.#deferredDeadlines) {
+      const runtime = this.#leases.get(leaseId);
+      const at = getLease(this.#repo.db, leaseId)?.hardExpiresAt ?? null;
+      if (runtime === undefined || at === null) continue;
+      runtime.hardDeadline = mono + (at.getTime() - now);
+      this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, "expired_max"));
+      armed++;
+    }
+    this.#deferredDeadlines.clear();
+    return armed;
+  }
+
+  /**
+   * Writes the UTC deadlines of every active lease again from their monotonic ones and the wall clock now:
+   * `hard_expires_at` and `idle_expires_at`, each when armed. Restart recovery calls it once the clock has
+   * synchronized, so deadlines written while the clock lagged do not shorten the leases after the next restart
+   * (plan KTD3). A ticket's `last_heartbeat_at` stays the time of its heartbeat: its TTL is a minute, which the
+   * restart grace covers. Returns how many leases it wrote.
+   */
+  persistDeadlines(): number {
+    if (this.#stopped) return 0;
+    return this.#scheduler.run("persistDeadlines", (ctx) => {
+      const wall = (mono: number) => new Date(ctx.now.getTime() + (mono - ctx.mono));
+      let written = 0;
+      for (const [leaseId, runtime] of this.#leases) {
+        const deadlines = {
+          ...(runtime.hardDeadline === null ? {} : { hardExpiresAt: wall(runtime.hardDeadline) }),
+          ...(runtime.idleDeadline === null ? {} : { idleExpiresAt: wall(runtime.idleDeadline) }),
+        };
+        if (Object.keys(deadlines).length === 0) continue;
+        ctx.tx.update(lease).set(deadlines).where(eq(lease.id, leaseId)).run();
+        written++;
+      }
+      return written;
+    });
+  }
+
+  /** Ends `start({ holdGrants })`: grants from the queue again, and grants what the queue can get now. */
+  releaseGrants(): void {
+    if (!this.#grantsHeld) return;
+    this.#grantsHeld = false;
+    this.boardsChanged();
   }
 
   /** Clears every timer and refuses further commands; running cleanups finish but change nothing. */
@@ -447,14 +536,22 @@ export class LeaseEngine {
     options: { detail?: string | null; boardId?: string | null } = {},
   ): boolean {
     this.#assertRunning();
-    return this.#scheduler.run("endLease", (ctx) => {
-      const row = getLease(ctx.tx, leaseId);
-      if (row === undefined) throw new BoardyardError("not_found", { message: `No lease ${leaseId}.` });
-      if (row.endedAt !== null) return false;
-      this.#endLease(ctx, row, reason, options);
-      this.#afterBoardsChanged(ctx);
-      return true;
-    });
+    return this.#scheduler.run("endLease", (ctx) => this.endLeaseIn(ctx, leaseId, reason, options));
+  }
+
+  /** `endLease` in the caller's command, so a board change and the end commit or roll back together. */
+  endLeaseIn(
+    ctx: CommandContext,
+    leaseId: string,
+    reason: LeaseEndReason,
+    options: { detail?: string | null; boardId?: string | null } = {},
+  ): boolean {
+    const row = getLease(ctx.tx, leaseId);
+    if (row === undefined) throw new BoardyardError("not_found", { message: `No lease ${leaseId}.` });
+    if (row.endedAt !== null) return false;
+    this.#endLease(ctx, row, reason, options);
+    this.#afterBoardsChanged(ctx);
+    return true;
   }
 
   acceptsTunnelInput(id: string): boolean {
@@ -872,6 +969,7 @@ export class LeaseEngine {
     }
     ctx.commit(() => {
       this.#leases.delete(row.id);
+      this.#deferredDeadlines.delete(row.id);
       this.#timers.clear(`idle:${row.id}`);
       this.#timers.clear(`max:${row.id}`);
       this.activity.forget(row.id);
@@ -984,6 +1082,7 @@ export class LeaseEngine {
    * U32).
    */
   #grantQueue(ctx: CommandContext): void {
+    if (this.#grantsHeld) return;
     const rows = queuedTickets(ctx.tx).filter((row) => row.state === "waiting");
     if (rows.length === 0) return;
     const tickets = rows.map((row) => ({ row, selectors: ticketSelectors(ctx.tx, row.id) }));

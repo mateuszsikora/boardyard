@@ -113,3 +113,43 @@ Status: decided (#68)
 `unavailableReason` gives an `unreachable` board that is `recoverable` (it has a UART bridge) its own message: release EN and GPIO0, or whatever holds them, then retry the board, with BOOT held during the reset only for a board without auto-reset. esptool puts such a board into download mode through DTR and RTS by itself, and many UART boards (a LOLIN32 on a CH340) have no BOOT button at all; on the Raspberry Pi a board held in reset came back with `retry` alone. A board on native USB only keeps "hold BOOT and press reset on it": firmware that turns USB off or crashes at boot cannot be reached by esptool, and BOOT is the only way into download mode. The flag is read from the board row, so the event and `GET /boards` agree, and the code stays `unreachable` for both. The flag stays true once the board has shown a UART interface, so a board with two ports that is now plugged in by its native USB port only gets the UART bridge's message although its cleanup ran over native USB; plugging in the UART port, or BOOT and reset, gets it back.
 
 **Rejected:** a separate code for unreachable UART boards, because clients would have to learn a new code for the same status, and what differs is only the advice for people; choosing the message by whether a UART interface is present now, because `setBoardStatus` sees the board row and not the registry, and the case is a board with two ports plugged in by the wrong one; and naming `boardyard admin board retry` in the message, because agents read the same message (`by boards`) and cannot run admin commands, and the owner's documents name the command.
+
+## Restart recovery holds only the absolute deadlines of restored leases for the clock
+
+Status: decided (#17)
+
+Plan KTD3 says absolute deadlines wait for clock sync after a restart. The engine starts with the restored leases' `hard_expires_at` unarmed and arms it once restart recovery trusts the clock, while idle and heartbeat deadlines get the 2 minute grace at once and are not held: they are short, the agent moves them, and a lagging clock only makes them later. A lease granted after the start keeps its `maxDuration` on the monotonic clock, so it ends on time whatever the clock does. The grace is applied in `engine.start` rather than after the device scan, because the scan awaits I/O and a deadline already past would fire during it. The grace is written only with a lease's other deadlines once the clock is synchronized, which is at once when the `synchronized` file already exists; a second restart computes it again either way, as the later of the stored deadline and now plus the grace.
+
+**Rejected:** holding every restored deadline until the clock is trusted, because a lease nobody uses would then live up to 15 minutes after a restart. **Rejected:** applying the grace after the first scan, because timers already due fire while the scan runs.
+
+## The clock-not-synchronized notification is a server.clock_unsynchronized event
+
+Status: decided (#17)
+
+Notifications are event rows with the `notification` flag (plan U28), so the "clock not synchronized" notification of plan KTD3 needs an event type. It is `server.clock_unsynchronized`, with no lease, ticket or board, so every token sees it, and with `waitedSeconds` and the message the server logs. It is stored on every start where the timesync directory exists and the file does not appear within 15 minutes, whether or not a lease was restored, because log timestamps and new deadlines shown in UTC are just as wrong. Without the directory nothing is stored: the server cannot tell whether another NTP client synchronized the clock.
+
+**Rejected:** a notification only when restored leases waited, because the owner would not learn about a farm without internet until a restart happened during a lease.
+
+## Deadlines are written again when the clock synchronizes
+
+Status: decided (#17)
+
+A lease's UTC deadlines are written at the grant and with activity, from the wall clock of the moment. A lease granted before NTP synchronized the clock is stored with deadlines that lag by the coming NTP step: harmless in the same run, whose timers are monotonic, but the next restart would read them and end the lease early, the unsafe way plan KTD3 rules out. So restart recovery watches the clock on every start, and when the `synchronized` file appears, also after the 15 minute wait has ended, the engine writes every active lease's deadlines again from its monotonic ones (`persistDeadlines`). When the file appears after the wait, the restored leases stay armed as they were, from the lagging clock, and are written so. Their stored `hard_expires_at` may come from a synchronized clock before a power loss, and then the lease runs late by the NTP step, or from the same lagging clock earlier in this boot (a container restart before the internet came back), and then arming from it would end the lease early by the step. Nothing in the row tells the two apart, and only the first error is the safe way plan KTD3 allows. Tickets are not rewritten: `last_heartbeat_at` stays the time of the heartbeat, and a ticket's one-minute TTL is within the restart grace anyway.
+
+**Rejected:** writing deadlines as offsets on the server's own monotonic clock (`Clock.monotonic()`, `performance.now()`), because that clock starts again with each process, so on its own it cannot bridge a restart; the kernel's `CLOCK_MONOTONIC`, which runs from the boot and outlives the process, is the postponed variant below. **Rejected:** stopping the checks after the wait, because a farm whose internet comes back later would keep lagging rows. **Rejected:** arming the restored leases again from their stored `hard_expires_at` when the clock synchronizes after the wait, because a lease this boot stored with the lagging clock would end early, at once after a long outage. **Postponed:** storing the kernel boot ID and a `CLOCK_MONOTONIC` anchor with the lease (TODO(owner)), which would arm a lease from the same boot exactly from the anchor and one stored with a synchronized clock exactly from its UTC time; it needs a migration and a clock seam for the kernel's monotonic clock. **Rejected:** writing a ticket's heartbeat deadline minus `ticketTtl` as its `last_heartbeat_at`, because the column would then hold a time in the future and move with a changed `ticketTtl`.
+
+## Restart recovery grants the queue only after the first scan
+
+Status: decided (#17)
+
+The engine would grant waiting tickets from the stored board statuses in `start`, before the device scan. A board stored `free` that is no longer plugged in would then be leased, and its fresh lease ended `server_restart` with `board_missing`, which says the wrong thing and costs the ticket its place. Restart recovery starts the engine with grants held and releases them at the end of `checkBoards`, when `reconcile` has marked absent boards `offline`. The API does not listen before that, so no request is kept waiting.
+
+**Rejected:** granting at once and accepting the rare misleading end, because the hold is one flag.
+
+## A board missing after a restart goes offline before its lease ends
+
+Status: decided (#17)
+
+Restart recovery ends the lease of a board the first scan did not find with `server_restart`, as the spec says, and sets the board `offline` first, as the board registry does for an unplug. The lease's end then gives the board `needs_cleanup` without starting a cleanup that would wait for an absent interface, and the cleanup runs when the board comes back. A board whose slot its lease switched off (`lease_item.power_slot_id`) is not looked for: it is absent by the agent's choice, and power recovery restores or verifies it. The board and the lease end change in one command, so a failure cannot leave a lease on a board marked `offline`. The decision is made at once after the scan, without the 10 s re-enumeration window a running server gives a leased board: the board had the whole downtime to come back, and the API waits for recovery.
+
+**Rejected:** ending the lease with the board still `leased`, because the end would move it to `cleaning` and its cleanup would fail on the missing board after its presence wait. **Rejected:** waiting `REENUMERATION_GRACE_MS` for boards with a native USB interface, because firmware that keeps re-enumerating for the whole restart would only delay the answer.

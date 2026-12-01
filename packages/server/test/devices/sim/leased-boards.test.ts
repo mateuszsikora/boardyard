@@ -26,6 +26,7 @@ it.each(["startup", "crash"])("ends the lease on simulator %s failure", async (f
       insecureOpen: true,
       adminSocket: join(dataDir, "admin.sock"),
       idleFirmwareDir: dataDir,
+      timesyncDir: join(dataDir, "timesync"),
     },
     { cleanup: resetOnlyCleanup() },
   );

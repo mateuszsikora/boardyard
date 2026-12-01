@@ -16,7 +16,7 @@ import {
   type LeaseBoard,
 } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import type { BoardPresence } from "../boards/registry.ts";
@@ -27,6 +27,7 @@ import { isMatchable } from "../leases/allocator.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { loadBoards, queuedTickets, ticketSelectors } from "../leases/store.ts";
 import { unavailableReason } from "../leases/unavailable.ts";
+import { hasPerPortPower } from "../power/backend.ts";
 import { defineRoute, json } from "./route.ts";
 
 /** Erase cycles a NOR flash sector is rated for (plan KTD24). */
@@ -44,6 +45,15 @@ export const TUNNEL_ORDER: readonly InterfaceType[] = ["uart", "usb-serial-jtag"
  */
 type Presence = BoardPresence | null;
 
+export function powerSlotId(boardId: string, lastSlotId: string | null, pinned: string | null, presence: Presence) {
+  if (pinned || !presence) return pinned ?? lastSlotId;
+  for (const type of TUNNEL_ORDER) {
+    const device = presence.interfaceOf(boardId, type);
+    if (device) return device.slot;
+  }
+  return null;
+}
+
 const listBoards = defineRoute("listBoards", {
   responses: { 200: json(BoardListSchema, "Every board the farm knows, present or not, ordered by ID.") },
 });
@@ -58,7 +68,12 @@ const getBoard = defineRoute("getBoard", {
  * (reset, bootloader, flash, and a power cycle by an RTS reset, plan KTD14) for `esp` and nothing but serial for
  * any other family. No v1 slot cuts VBUS, and JTAG comes later; `efuse_writable` follows the board's settings.
  */
-export function capabilitiesOf(family: string, efuseProtection: boolean, driver?: DriverCapabilities): Capabilities {
+export function capabilitiesOf(
+  family: string,
+  efuseProtection: boolean,
+  driver?: DriverCapabilities,
+  realPower = false,
+): Capabilities {
   const esp = family === "esp";
   const declared = driver ?? { reset: esp, bootloader: esp, flash: esp, power_cycle: esp ? "emulated" : "none" };
   return {
@@ -66,8 +81,8 @@ export function capabilitiesOf(family: string, efuseProtection: boolean, driver?
     reset: declared.reset,
     bootloader: declared.bootloader,
     flash: declared.flash,
-    power: false,
-    power_cycle: declared.power_cycle,
+    power: realPower,
+    power_cycle: realPower ? "real" : declared.power_cycle,
     jtag: false,
     efuse_writable: !efuseProtection,
   };
@@ -83,16 +98,29 @@ type BoardRow = {
 };
 
 /** The boards with their settings, health and last slot, ordered by ID; only `ids` when given. */
-function boardRows(q: Queryable, ids?: readonly string[]): BoardRow[] {
-  return q
-    .select({ board, settings: boardSettings, health: boardHealth, slot })
+function boardRows(q: Queryable, ids: readonly string[] | undefined, presence: Presence): BoardRow[] {
+  const targets = q
+    .select({ boardId: leaseItem.boardId, slotId: leaseItem.powerSlotId })
+    .from(leaseItem)
+    .innerJoin(lease, eq(lease.id, leaseItem.leaseId))
+    .where(and(isNull(lease.endedAt), isNotNull(leaseItem.powerSlotId)))
+    .as("power_target");
+  const rows = q
+    .select({ board, settings: boardSettings, health: boardHealth, slot, pinned: targets.slotId })
     .from(board)
     .leftJoin(boardSettings, eq(boardSettings.boardId, board.id))
     .leftJoin(boardHealth, eq(boardHealth.boardId, board.id))
+    .leftJoin(targets, eq(targets.boardId, board.id))
     .leftJoin(slot, eq(slot.id, board.lastSlotId))
     .where(ids === undefined ? undefined : inArray(board.id, [...ids]))
     .orderBy(asc(board.id))
     .all();
+  return rows.map((row) => {
+    const id = powerSlotId(row.board.id, row.board.lastSlotId, row.pinned, presence);
+    if (id === null) return { ...row, slot: null };
+    if (id === row.slot?.id) return row;
+    return { ...row, slot: q.select().from(slot).where(eq(slot.id, id)).get() ?? null };
+  });
 }
 
 /** Each board's interface rows, the one the tunnel prefers first. */
@@ -151,6 +179,7 @@ function basicsOf(
         row.board.family,
         row.settings?.efuseProtection ?? true,
         presence?.capabilities(row.board.family),
+        hasPerPortPower(row.slot),
       ),
       tags: row.settings?.tags ?? [],
     },
@@ -166,7 +195,10 @@ export function leaseBoards(q: Queryable, ids: readonly string[], presence: Pres
   if (ids.length === 0) return new Map();
   const interfaces = interfaceRows(q, ids);
   return new Map(
-    boardRows(q, ids).map((row) => [row.board.id, basicsOf(row, interfaces.get(row.board.id) ?? [], presence)]),
+    boardRows(q, ids, presence).map((row) => [
+      row.board.id,
+      basicsOf(row, interfaces.get(row.board.id) ?? [], presence),
+    ]),
   );
 }
 
@@ -180,7 +212,7 @@ export function boardViews(
   ids?: readonly string[],
   presence: Presence = null,
 ): Board[] {
-  const rows = boardRows(q, ids);
+  const rows = boardRows(q, ids, presence);
   const interfaces = interfaceRows(q, ids);
 
   const holders = new Map<string, Holder>();
@@ -229,7 +261,7 @@ export function boardViews(
       recoverable: basics.recoverable,
       capabilities: basics.capabilities,
       power:
-        present && lastSlot !== null
+        lastSlot !== null && (present || (holder !== null && lastSlot.powerState === "off"))
           ? { backend: lastSlot.powerBackend, verdict: lastSlot.powerVerdict, state: lastSlot.powerState }
           : null,
       tags: basics.tags,

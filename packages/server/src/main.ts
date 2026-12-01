@@ -28,10 +28,12 @@ import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
 import type { Driver } from "./drivers/contract.ts";
 import { EspDriver } from "./drivers/esp/driver.ts";
+import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
+import { PowerService } from "./power/service.ts";
 import { LeaseRecordings } from "./serial/lease-recordings.ts";
 import { openSerialportTransport } from "./serial/serialport-transport.ts";
 import type { TransportOpener } from "./serial/transport.ts";
@@ -144,6 +146,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let devices: DeviceSource | undefined;
   let boards: BoardRegistry | undefined;
   let recordings: LeaseRecordings | undefined;
+  let power: PowerService | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -155,6 +158,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   };
   const shutdown = async () => {
     // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
+    await power?.close();
     events?.close();
     await closeWebSockets(sockets, WEBSOCKET_CLOSE_GRACE_MS);
     await Promise.all([
@@ -166,6 +170,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
             http?.closeAllConnections();
           }),
     ]);
+
     await devices?.stop();
     // The registry's aborted probes and eFuse reads return before the engine and the database close.
     boards?.stop();
@@ -184,6 +189,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       onError: (error) => logger.error("lease engine:", error),
     });
     const registry = new BoardRegistry({
+      verifyLateReturn: (leaseId, boardId, slotId, expected) => {
+        void powerService
+          .verifyLateReturn(leaseId, boardId, slotId, expected)
+          .catch((error) => logger.warn(`Late power return of ${boardId}: ${error}`));
+      },
       repo,
       engine,
       onInterface: (boardId, device, present, previous) =>
@@ -203,6 +213,61 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       preferredInterface: (boardId) => registry.preferredInterface(boardId),
     });
     recordings = serial;
+    const reset = async (id: string, boardId: string, kind: ResetKind, abort?: AbortSignal, slotId?: string) => {
+      const port = await serial.readyPort(id, boardId);
+      const leaseSignal = serial.leaseSignal(id, boardId);
+      if (!port || !leaseSignal) throw new Error("The lease has no serial port.");
+      return port.yieldTo(
+        () =>
+          registry.operate(
+            boardId,
+            "reset",
+            30_000,
+            (driver, preferred, call) => {
+              if (slotId) return driver.reset(preferred, call);
+              const device = registry.interfaceOf(boardId, port.device.interfaceType);
+              if (!device || device.tty !== port.device.tty) throw new Error("The tunnel interface disappeared.");
+              const target = { port: device.tty, device };
+              return kind === "bootloader" ? driver.enterBootloader(target, call) : driver.reset(target, call);
+            },
+            abort ? AbortSignal.any([abort, leaseSignal]) : leaseSignal,
+            slotId,
+          ),
+        { kind: "reset", detail: kind },
+      );
+    };
+
+    const powerService = new PowerService(
+      engine,
+      {
+        present: (boardId) => registry.preferredInterface(boardId) !== undefined,
+        reset: async (id, boardId, signal, slotId) => {
+          await reset(id, boardId, "run", signal, slotId);
+        },
+        fingerprint: async (id, boardId, slotId, signal) => {
+          const port = await serial.readyPort(id, boardId);
+          const device = registry.powerInterface(boardId, slotId);
+          if (!device || port?.state === "yielded") return undefined;
+          const verify = () => registry.identifyPowerInterface(boardId, device, signal);
+          const verified = port ? (await port.yieldTo(verify)).value : await verify();
+          if (!verified) return undefined;
+          const reopened = await serial.readyPort(id, boardId);
+          if (!reopened || (reopened.device.usbPath === verified.device.usbPath && reopened.state !== "open"))
+            return undefined;
+          return registry.preferredInterface(boardId, slotId)?.key === verified.device.key
+            ? verified.fingerprint
+            : undefined;
+        },
+      },
+      logger,
+    );
+    power = powerService;
+    const tunnel = {
+      port: serial.readyPort.bind(serial),
+      leaseSignal: serial.leaseSignal.bind(serial),
+      reset: (id: string, boardId: string, kind: ResetKind) =>
+        powerService.withBoard(boardId, () => reset(id, boardId, kind)),
+    };
     engine.start();
     if (options.devices !== undefined) {
       devices = options.devices;
@@ -212,33 +277,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       });
     }
     registry.reconcile();
+    power.recover(logger);
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
     const services: Services = {
-      tunnel: {
-        port: serial.readyPort.bind(serial),
-        leaseSignal: serial.leaseSignal.bind(serial),
-        reset: async (id, boardId, kind) => {
-          const port = serial.port(id, boardId);
-          const signal = serial.leaseSignal(id, boardId);
-          if (!port || !signal) throw new Error("The lease has no serial port.");
-          return port.yieldTo(
-            () =>
-              registry.operate(
-                boardId,
-                "reset",
-                30_000,
-                (driver, _preferred, call) => {
-                  const device = registry.interfaceOf(boardId, port.device.interfaceType);
-                  if (!device || device.tty !== port.device.tty) throw new Error("The tunnel interface disappeared.");
-                  const target = { port: device.tty, device };
-                  return kind === "bootloader" ? driver.enterBootloader(target, call) : driver.reset(target, call);
-                },
-                signal,
-              ),
-            { kind: "reset", detail: kind },
-          );
-        },
-      },
+      power,
+      tunnel,
       repo,
       engine,
       events,

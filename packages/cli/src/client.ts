@@ -1,0 +1,297 @@
+// The HTTP and WebSocket client of `by` (plan U17, KTD17, KTD18): routes come from the operation registry of
+// @boardyard/shared, answers are parsed with its schemas, error bodies become BoardyardErrors with their exit codes,
+// and a request is sent again on its own only when the registry's `resend` allows it. `WS /events` uses the `ws`
+// package, which sends the bearer header on Node and Bun alike. Documented in docs/features/cli-technical.md.
+
+import {
+  API_BASE_PATH,
+  BoardyardError,
+  ErrorBodySchema,
+  type FarmEvent,
+  getOperation,
+  IDEMPOTENCY_KEY_HEADER,
+  isServerCompatible,
+  type RouteId,
+  safeParseEvent,
+  type VersionResponse,
+  VersionResponseSchema,
+} from "@boardyard/shared";
+import { WebSocket } from "ws";
+import type { z } from "zod";
+
+/** How often a request that may be resent is tried in all, and the pause before each repeat. */
+export const RESEND_DELAYS_MS = [250, 1000] as const;
+
+/** The pauses between reconnects of the event stream: they grow to the last value and stay there. */
+export const EVENT_RECONNECT_DELAYS_MS = [250, 1000, 2000, 5000] as const;
+
+export type FetchLike = (input: URL, init: RequestInit) => Promise<Response>;
+
+export type ClientOptions = {
+  /** The server's base URL, ending in `/`. */
+  server: URL;
+  token: string | null;
+  /** This client's version, sent as the user agent and checked against the server's range. */
+  version: string;
+  /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
+  signal: AbortSignal;
+  fetch?: FetchLike;
+};
+
+export type CallOptions = {
+  /** Values for the `:name` parameters of the route's path. */
+  params?: Record<string, string>;
+  query?: Record<string, string | undefined>;
+  /** A JSON body. */
+  json?: unknown;
+  /** A multipart body. */
+  form?: FormData;
+  headers?: Record<string, string>;
+  /** Replaces the client's signal, e.g. for a release that must run after Ctrl+C. */
+  signal?: AbortSignal;
+};
+
+/** True when `error` is the abort of `signal`, which callers rethrow as it is. */
+function abortedBy(signal: AbortSignal, error: unknown): boolean {
+  return signal.aborted && (error === signal.reason || (error as { name?: string })?.name === "AbortError");
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+export class Client {
+  readonly server: URL;
+  readonly #token: string | null;
+  readonly #version: string;
+  readonly #signal: AbortSignal;
+  readonly #fetch: FetchLike;
+
+  constructor(options: ClientOptions) {
+    this.server = options.server;
+    this.#token = options.token;
+    this.#version = options.version;
+    this.#signal = options.signal;
+    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+  }
+
+  /** The URL of a registry path such as `/api/v1/leases/:id`, under the server's base URL. */
+  url(path: string, params: Record<string, string> = {}): URL {
+    const filled = path.replace(/:([A-Za-z]+)/g, (_, name: string) => {
+      const value = params[name];
+      if (value === undefined) throw new Error(`missing path parameter ${name} of ${path}`);
+      return encodeURIComponent(value);
+    });
+    return new URL(filled.slice(1), this.server);
+  }
+
+  #headers(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      "user-agent": `by/${this.#version}`,
+      ...(this.#token === null ? {} : { authorization: `Bearer ${this.#token}` }),
+      ...extra,
+    };
+  }
+
+  /**
+   * `GET /api/version`, then the check every command makes before anything else: throws `client_outdated` (exit 7)
+   * when the server does not serve this client's API version or this client's version is outside its range.
+   */
+  async checkVersion(): Promise<VersionResponse> {
+    const version = await this.call("getVersion", VersionResponseSchema);
+    if (!isServerCompatible(version, this.#version)) {
+      const { min, below } = version.clients;
+      throw new BoardyardError("client_outdated", {
+        message: `This by is ${this.#version}; the server ${version.server} supports clients from ${min} up to, not including, ${below}, and the APIs ${version.apis.join(", ")} (by uses ${API_BASE_PATH}).`,
+        details: { client: this.#version, server: version.server, clients: version.clients, apis: version.apis },
+      });
+    }
+    return version;
+  }
+
+  /**
+   * Sends the request of route `id` and parses a 2xx answer with `schema`. A non-2xx answer throws its
+   * BoardyardError, an unreachable server `server_unreachable`, and an abort the signal's reason. A route whose
+   * `resend` is `safe`, or `with-idempotency-key` with that header set, is sent again after a network failure or a
+   * retryable 5xx answer, RESEND_DELAYS_MS apart.
+   */
+  async call<S extends z.ZodType>(id: RouteId, schema: S, options: CallOptions = {}): Promise<z.output<S>> {
+    const { body } = await this.request(id, schema, options);
+    return body;
+  }
+
+  /** Like `call`, with the HTTP status of the answer, for routes whose status means something (201 or 202). */
+  async request<S extends z.ZodType>(
+    id: RouteId,
+    schema: S,
+    options: CallOptions = {},
+  ): Promise<{ status: number; body: z.output<S> }> {
+    const operation = getOperation(id);
+    const signal = options.signal ?? this.#signal;
+    const url = this.url(operation.path, options.params);
+    for (const [name, value] of Object.entries(options.query ?? {})) {
+      if (value !== undefined) url.searchParams.set(name, value);
+    }
+    const resend =
+      operation.resend === "safe" ||
+      (operation.resend === "with-idempotency-key" && options.headers?.[IDEMPOTENCY_KEY_HEADER] !== undefined);
+    const delays = resend ? RESEND_DELAYS_MS : [];
+    for (let attempt = 0; ; attempt++) {
+      const init: RequestInit = {
+        method: operation.method,
+        headers: this.#headers({
+          ...(options.json === undefined ? {} : { "content-type": "application/json" }),
+          ...options.headers,
+        }),
+        signal,
+      };
+      if (options.json !== undefined) init.body = JSON.stringify(options.json);
+      else if (options.form !== undefined) init.body = options.form;
+      let error: BoardyardError;
+      try {
+        const response = await this.#fetch(url, init);
+        const text = await response.text();
+        if (response.ok) return { status: response.status, body: parseAnswer(schema, text, url) };
+        error = errorOf(response.status, text, url);
+        if (!(error.retryable && response.status >= 500)) throw error;
+      } catch (caught) {
+        if (abortedBy(signal, caught)) throw this.#aborted(signal, url);
+        if (caught instanceof BoardyardError) throw caught;
+        const cause = caught as Error & { cause?: { code?: string; message?: string } };
+        error = new BoardyardError("server_unreachable", {
+          message: `The server at ${this.server.origin} could not be reached: ${cause.cause?.message ?? cause.message}.`,
+          cause: caught,
+        });
+      }
+      const delay = delays[attempt];
+      if (delay === undefined) throw error;
+      await sleep(delay, signal).catch(() => {
+        throw this.#aborted(signal, url);
+      });
+    }
+  }
+
+  /**
+   * What an aborted request throws: the reason of a signal that stopped the command (Ctrl+C, an `Interrupted`), as it
+   * is; a timeout of the request's own signal (a release after Ctrl+C) as `server_unreachable`.
+   */
+  #aborted(signal: AbortSignal, url: URL): unknown {
+    const reason: unknown = signal.reason;
+    if (signal === this.#signal || (reason as { name?: string })?.name !== "TimeoutError") return reason;
+    return new BoardyardError("server_unreachable", {
+      message: `The server at ${this.server.origin} did not answer ${url.pathname} in time.`,
+      cause: reason,
+    });
+  }
+
+  /**
+   * Subscribes to `WS /events`, reconnecting after EVENT_RECONNECT_DELAYS_MS while it stays open. `onEvent` gets
+   * every event this version knows; `onDrop` is called once per lost connection with why, and `onOpen` on every
+   * connection. `ready` settles when the first attempt has opened or failed, never rejecting: the caller polls
+   * anyway, so events only make it faster.
+   */
+  subscribe(handlers: {
+    onEvent: (event: FarmEvent) => void;
+    onOpen?: () => void;
+    onDrop?: (reason: string) => void;
+  }): { ready: Promise<void>; close: () => void } {
+    const url = this.url(getOperation("subscribeEvents").path);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    let closed = false;
+    let socket: WebSocket | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let failures = 0;
+    let settle: () => void = () => {};
+    const ready = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const connect = () => {
+      if (closed) return;
+      const current = new WebSocket(url, { headers: this.#headers() });
+      socket = current;
+      let opened = false;
+      current.on("open", () => {
+        opened = true;
+        failures = 0;
+        settle();
+        handlers.onOpen?.();
+      });
+      current.on("message", (data) => {
+        let raw: unknown;
+        try {
+          raw = JSON.parse(data.toString());
+        } catch {
+          return;
+        }
+        const parsed = safeParseEvent(raw);
+        if (parsed.kind === "event") handlers.onEvent(parsed.event);
+      });
+      current.on("error", () => {});
+      current.on("close", (code, reason) => {
+        settle();
+        if (closed) return;
+        handlers.onDrop?.(opened ? `closed (${code}${reason.length > 0 ? `: ${reason}` : ""})` : "could not connect");
+        const delay = EVENT_RECONNECT_DELAYS_MS[Math.min(failures, EVENT_RECONNECT_DELAYS_MS.length - 1)];
+        failures++;
+        timer = setTimeout(connect, delay);
+      });
+    };
+    connect();
+    return {
+      ready,
+      close: () => {
+        closed = true;
+        clearTimeout(timer);
+        socket?.removeAllListeners("close");
+        socket?.on("error", () => {});
+        socket?.terminate();
+        settle();
+      },
+    };
+  }
+}
+
+function parseAnswer<S extends z.ZodType>(schema: S, text: string, url: URL): z.output<S> {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw unexpected(url, "is not JSON");
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw unexpected(url, `does not match the expected schema: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+function unexpected(url: URL, problem: string): BoardyardError {
+  return new BoardyardError("internal_error", {
+    message: `The answer of ${url.pathname} ${problem}.`,
+    hint: "Check that the address names a boardyard server; by and the server may be of different versions.",
+  });
+}
+
+/** The BoardyardError of a non-2xx answer: its error body, or `internal_error` naming the status. */
+function errorOf(status: number, text: string, url: URL): BoardyardError {
+  try {
+    const body = ErrorBodySchema.safeParse(JSON.parse(text));
+    if (body.success) return BoardyardError.fromBody(body.data, status);
+  } catch {
+    // Not JSON: a proxy's page, for example.
+  }
+  return new BoardyardError("internal_error", {
+    message: `The server answered ${url.pathname} with HTTP ${status} and no boardyard error.`,
+    retryable: status >= 500,
+    status,
+    hint: "Check that the address names a boardyard server and not a proxy in front of it.",
+  });
+}

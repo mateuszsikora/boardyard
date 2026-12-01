@@ -1,0 +1,111 @@
+import {
+  BoardListSchema,
+  ErrorBodySchema,
+  FlashResultSchema,
+  getOperation,
+  isDoneAnswer,
+  LeaseSchema,
+  PowerResultSchema,
+  ResetResultSchema,
+} from "@boardyard/shared";
+import { describe, expect, it } from "vitest";
+import { BANNER, by, jsonResponse, startFarm } from "../helpers.ts";
+import { appFile } from "../images.ts";
+
+describe("by boards", () => {
+  it("prints a table, and the board list with --json", async () => {
+    const farm = await startFarm();
+    await farm.lease("bob", { chip: "esp32c6" });
+    const human = await by(farm, ["boards"]);
+    expect(human.code).toBe(0);
+    const lines = human.stdout.trimEnd().split("\n");
+    expect(lines[0]).toMatch(/^BOARD\s+CHIP\s+SLOT\s+INTERFACES\s+STATUS\s+QUEUE\s+TAGS\s+NOTE$/);
+    expect(lines).toHaveLength(4);
+    expect(human.stdout).toMatch(/esp32c6\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
+    const json = await by(farm, ["boards", "--json"]);
+    expect(BoardListSchema.parse(JSON.parse(json.stdout)).boards).toHaveLength(3);
+  });
+
+  it("exits 2 for an unknown flag and for an unknown command", async () => {
+    const farm = await startFarm();
+    expect((await by(farm, ["boards", "--color"])).code).toBe(2);
+    const unknown = await by(farm, ["frobnicate"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain("Unknown command: frobnicate.");
+  });
+});
+
+describe("the lease commands", () => {
+  it("flash, reset, power and release a leased board", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+
+    const flashed = await by(farm, ["flash", lease.id, appFile(), "--capture", "3s", "--json"]);
+    expect(flashed.code).toBe(0);
+    const flash = FlashResultSchema.parse(JSON.parse(flashed.stdout));
+    expect(flash.written).toEqual([{ offset: 0x10000, size: 4096 }]);
+
+    const human = await by(farm, ["reset", lease.id, "--capture", "2s"]);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain(BANNER);
+    expect(human.stdout).not.toContain("[reset");
+
+    const bootloader = await by(farm, ["reset", lease.id, "--bootloader", "--json"]);
+    expect(ResetResultSchema.parse(JSON.parse(bootloader.stdout))).toMatchObject({ mode: "bootloader", capture: null });
+
+    const power = await by(farm, ["power", lease.id, "cycle", "--json"]);
+    expect(power.code).toBe(0);
+    expect(PowerResultSchema.parse(JSON.parse(power.stdout))).toMatchObject({ action: "cycle", emulated: true });
+    expect(power.stderr).toContain("(emulated: the slot cannot cut power, so the board was reset through RTS)");
+
+    const released = await by(farm, ["release", lease.id, "--json"]);
+    expect(released.code).toBe(0);
+    expect(LeaseSchema.parse(JSON.parse(released.stdout)).ended?.reason).toBe("released");
+    const again = await by(farm, ["release", lease.id, "--json"]);
+    expect(again.code).toBe(0);
+    expect(again.stderr).toContain(`Lease ${lease.id} was already released.`);
+    expect(LeaseSchema.parse(JSON.parse(again.stdout)).id).toBe(lease.id);
+  });
+
+  it("exits 5 when an already released lease is no longer in the lease list", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await by(farm, ["release", lease.id, "--json"], {
+      intercept: (request) =>
+        request.path.startsWith("/api/v1/leases?") ? jsonResponse(200, { leases: [] }) : undefined,
+    });
+    expect(result.code).toBe(5);
+    const error = ErrorBodySchema.parse(JSON.parse(result.stdout)).error;
+    expect(error).toMatchObject({ code: "lease_ended", details: { endReason: "released" } });
+    // Not the registry's done answer, which a client would read as a successful release.
+    expect(isDoneAnswer(getOperation("releaseLease"), error)).toBe(false);
+  });
+
+  it("exits 5 for an operation on a lease that ended", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await by(farm, ["reset", lease.id]);
+    expect(result.code).toBe(5);
+    expect(result.stderr).toContain("(released)");
+  });
+
+  it("exits 1 for another token's lease and 2 for a malformed capture", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("bob", { chip: "esp32" });
+    expect((await by(farm, ["power", lease.id, "off"])).code).toBe(1);
+    const bad = await by(farm, ["reset", lease.id, "--app-baud", "921600", "--capture", "5s"]);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("--app-baud");
+    expect(bad.requests).toEqual([]);
+  });
+
+  it("prints help without contacting the server", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--help"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Only the first round is a first boot");
+    expect(result.requests).toEqual([]);
+  });
+});

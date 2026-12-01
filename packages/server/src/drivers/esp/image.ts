@@ -5,11 +5,11 @@
 // secure boot, which burn eFuses for good. Documented in docs/features/boards-technical.md.
 
 import { crc32 } from "node:zlib";
-import { BoardyardError, FlashOffsetSchema, MAX_FLASH_OFFSET } from "@boardyard/shared";
+import { BoardyardError, FlashOffsetSchema, MAX_FLASH_IMAGE_BYTES, MAX_FLASH_OFFSET } from "@boardyard/shared";
 import type { FlashImage } from "../contract.ts";
 
-/** The most an image may hold, all parts together, unless the caller sets another limit. */
-export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+/** The most an image may hold, all parts together, unless the caller sets another limit: the API's limit. */
+export const MAX_IMAGE_BYTES = MAX_FLASH_IMAGE_BYTES;
 
 /** The file of an ESP-IDF build directory that lists what to flash where. */
 export const FLASHER_ARGS = "flasher_args.json";

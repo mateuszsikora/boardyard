@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+// The `by` command (plan U17, R23): finds the command, parses its arguments, resolves the server and token, checks
+// GET /api/version, runs the command, and turns its outcome into an exit code (EXIT_CODES of @boardyard/shared,
+// 130 and 143 after SIGINT and SIGTERM). No prompts, ever. Documented in docs/features/cli-user.md and
+// docs/features/cli-technical.md.
+
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { BoardyardError, EXIT_CODES } from "@boardyard/shared";
+import packageJson from "../package.json" with { type: "json" };
+import { GLOBAL_HELP } from "./args.ts";
+import { Client, type FetchLike } from "./client.ts";
+import { acquireCommand } from "./commands/acquire.ts";
+import { boardsCommand } from "./commands/boards.ts";
+import { flashCommand } from "./commands/flash.ts";
+import { powerCommand } from "./commands/power.ts";
+import { releaseCommand } from "./commands/release.ts";
+import { resetCommand } from "./commands/reset.ts";
+import { runCommand } from "./commands/run.ts";
+import { resolveSettings } from "./config.ts";
+import { CLEANUP_TIMEOUT_MS, type Command, type Context, Interrupted, type Prepared } from "./context.ts";
+import { type Io, Output } from "./output.ts";
+
+/** This client's version: the `version` of packages/cli/package.json, one version for the repository. */
+export const CLIENT_VERSION: string = packageJson.version;
+
+/** The longest pause between ticket heartbeats while `acquire --wait` waits. */
+export const HEARTBEAT_CAP_MS = 10_000;
+
+export const COMMANDS: readonly Command[] = [
+  boardsCommand,
+  acquireCommand,
+  flashCommand,
+  resetCommand,
+  powerCommand,
+  releaseCommand,
+  runCommand,
+];
+
+export type MainIo = Io & {
+  env: Readonly<Record<string, string | undefined>>;
+  cwd: string;
+  home: string;
+  platform: NodeJS.Platform;
+  /** Aborted with an Interrupted on SIGINT or SIGTERM. */
+  signal: AbortSignal;
+  /** Replaces the global fetch, for tests. */
+  fetch?: FetchLike;
+  /** Replaces HEARTBEAT_CAP_MS, for tests. */
+  heartbeatCapMs?: number;
+  /** Replaces CLEANUP_TIMEOUT_MS, for tests. */
+  cleanupTimeoutMs?: number;
+};
+
+function topHelp(): string {
+  const width = Math.max(...COMMANDS.map((command) => command.name.length));
+  const lines = COMMANDS.map((command) => `  ${command.name.padEnd(width)}  ${command.summary}`);
+  return `Usage: by <command> [options]
+
+Lease ESP boards of a boardyard farm, flash them and read their output. Built for agents: --json on every
+command, no prompts, and these exit codes: 0 ok, 1 error, 2 usage, 3 no matching board, 4 queue timeout,
+5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM.
+
+Commands:
+${lines.join("\n")}
+
+Run by <command> --help for its options.
+
+${GLOBAL_HELP}`;
+}
+
+/** The arguments before `--`. */
+const flags = (args: readonly string[]) => {
+  const end = args.indexOf("--");
+  return end === -1 ? args : args.slice(0, end);
+};
+
+/** Runs `by` with `args`; resolves to the exit code. */
+export async function main(args: readonly string[], io: MainIo): Promise<number> {
+  const [name, ...rest] = args;
+  if (name === undefined || name === "--help" || name === "-h" || name === "help") {
+    (name === undefined ? io.stderr : io.stdout)(topHelp());
+    return name === undefined ? EXIT_CODES.usage : EXIT_CODES.ok;
+  }
+  if (name === "--version") {
+    io.stdout(`${CLIENT_VERSION}\n`);
+    return EXIT_CODES.ok;
+  }
+  const command = COMMANDS.find((each) => each.name === name);
+  const out = new Output(io, flags(rest).includes("--json"));
+  if (command === undefined) {
+    out.error(
+      new BoardyardError("invalid_request", {
+        message: `Unknown command: ${name}.`,
+        hint: "Run by --help to list the commands.",
+      }),
+    );
+    return EXIT_CODES.usage;
+  }
+  if (flags(rest).some((arg) => arg === "--help" || arg === "-h")) {
+    io.stdout(`${command.help}\n${GLOBAL_HELP}`);
+    return EXIT_CODES.ok;
+  }
+  try {
+    const prepared: Prepared = command.parse(rest);
+    const settings = await resolveSettings({
+      flags: { server: prepared.globals.server, token: prepared.globals.token },
+      env: io.env,
+      home: io.home,
+      platform: io.platform,
+    });
+    const client = new Client({
+      server: settings.server,
+      token: settings.token,
+      version: CLIENT_VERSION,
+      signal: io.signal,
+      ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
+    });
+    const ctx: Context = {
+      client,
+      out,
+      signal: io.signal,
+      cwd: io.cwd,
+      heartbeatCapMs: io.heartbeatCapMs ?? HEARTBEAT_CAP_MS,
+      cleanupTimeoutMs: io.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS,
+    };
+    await client.checkVersion();
+    return await prepared.run(ctx);
+  } catch (error) {
+    if (error instanceof Interrupted) {
+      io.stderr(`by: ${error.message}\n`);
+      return error.exitCode;
+    }
+    if (error instanceof BoardyardError) {
+      out.error(error);
+      return error.exitCode;
+    }
+    io.stderr(`by: unexpected failure: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+    return EXIT_CODES.error;
+  }
+}
+
+/**
+ * True when this file is the program Node runs. `import.meta.main` exists from Node 24.2; on 24.0 and 24.1 the
+ * path of the entry script (through the bin shim's symlinks) is compared with this module's instead.
+ */
+function isEntryPoint(): boolean {
+  const entry = (import.meta as { main?: boolean }).main;
+  if (entry !== undefined) return entry;
+  const script = process.argv[1];
+  if (script === undefined) return false;
+  try {
+    return realpathSync(script) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
+  const controller = new AbortController();
+  // The first signal aborts the command, which then releases its lease; a second one exits at once.
+  const onSignal = (signal: "SIGINT" | "SIGTERM") => {
+    const interrupted = new Interrupted(signal);
+    if (controller.signal.aborted) process.exit(interrupted.exitCode);
+    controller.abort(interrupted);
+  };
+  const onInt = () => onSignal("SIGINT");
+  const onTerm = () => onSignal("SIGTERM");
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  main(process.argv.slice(2), {
+    stdout: (chunk) => process.stdout.write(chunk),
+    stderr: (text) => process.stderr.write(text),
+    env: process.env,
+    cwd: process.cwd(),
+    home: homedir(),
+    platform: process.platform,
+    signal: controller.signal,
+  }).then(
+    (code) => {
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      process.stderr.write(`by: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+      process.exitCode = EXIT_CODES.error;
+    },
+  );
+}

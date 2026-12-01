@@ -258,9 +258,21 @@ export class LogicalPort {
     return true;
   }
 
-  purge(direction: PurgeDirection): Promise<boolean> {
+  /**
+   * Clears the receive buffer (1), the transmit buffer (2) or both (3). A transmit purge cancels the writes not yet
+   * dispatched. With `tty: false` (the tunnel during a board operation, whose log must keep every byte), or while a
+   * driver operation holds the port or the device is gone, it only does that and succeeds without touching a tty:
+   * there the port has no tty to flush, and the board's bytes reach subscribers again only from the reopen on
+   * (esptool purges right after the reset sequence that the tunnel turns into a driver reset). False after `close`
+   * and when the flush fails.
+   */
+  purge(direction: PurgeDirection, tty = true): Promise<boolean> {
+    if (this.#closed) return Promise.resolve(false);
     const transport = this.#transport;
-    if (!transport || this.#yielded || this.#closed) return Promise.resolve(false);
+    if (!tty || !transport || this.#yielded) {
+      if (direction & 2) this.#cancelWrites();
+      return Promise.resolve(true);
+    }
     const result = this.#enqueue(
       "purge",
       () => {

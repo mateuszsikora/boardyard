@@ -233,6 +233,68 @@ describe("LogicalPort", () => {
     expect(entries(await read("lines"))).toEqual(["[baud 921600]"]);
   });
 
+  it("applies a repeated baud rate to the transport but records a marker only when the rate changes", async () => {
+    const { transports, port, read } = await setup();
+    expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
+    expect(port.setBaud(921600)).toBe(true);
+    expect(port.setBaud(921600)).toBe(true);
+    expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
+    expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
+    await port.settled();
+    expect(transports.calls.slice(1)).toEqual(
+      [DEFAULT_BAUD, 921600, 921600, DEFAULT_BAUD, DEFAULT_BAUD].map((baud) => ({
+        path: "/dev/ttyACM0",
+        op: "baud",
+        baud,
+      })),
+    );
+    expect(entries(await read("lines"))).toEqual(["[baud 921600]", `[baud ${DEFAULT_BAUD}]`]);
+  });
+
+  it("records no marker for a rate the transport refused, nor for going back to the rate the log shows", async () => {
+    const { transports, port, read } = await setup();
+    let refused = false;
+    transports.listen((call) => {
+      if (call.op === "baud" && call.baud === 921600 && !refused) {
+        refused = true;
+        throw new Error("EIO");
+      }
+    });
+    port.setBaud(921600);
+    port.setBaud(DEFAULT_BAUD);
+    port.setBaud(921600);
+    await port.settled();
+    expect(refused).toBe(true);
+    expect(transports.calls.filter((call) => call.op === "baud").map((call) => call.baud)).toEqual([
+      921600,
+      DEFAULT_BAUD,
+      921600,
+    ]);
+    expect(entries(await read("lines"))).toEqual(["[baud 921600]"]);
+  });
+
+  it("records no marker for the unchanged rate while the device is gone, nor on its return", async () => {
+    const { transports, port, read } = await setup();
+    transports.lose(JTAG.tty);
+    expect(port.state).toBe("gone");
+    expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
+    expect(port.setBaud(921600)).toBe(true);
+    expect(port.setBaud(921600)).toBe(true);
+    transports.restore(JTAG.tty);
+    expect(await port.deviceAdded(JTAG)).toBe(true);
+    await port.settled();
+    expect(transports.calls.filter((call) => call.op === "open").at(-1)).toEqual({
+      path: JTAG.tty,
+      op: "open",
+      baud: 921600,
+    });
+    expect(entries(await read("lines"))).toEqual([
+      `[interface_changed ${JTAG.tty} disconnected]`,
+      "[baud 921600]",
+      `[interface_changed ${JTAG.tty} (${JTAG.interfaceType})]`,
+    ]);
+  });
+
   it("follows the device through re-enumeration under a new tty, with interface markers and no duplicated bytes", async () => {
     const { transports, port, read } = await setup();
     port.setBaud(460800);

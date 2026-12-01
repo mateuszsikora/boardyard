@@ -200,8 +200,10 @@ export class LogicalPort {
   }
 
   /**
-   * Changes the baud rate, records a `baud` marker, and keeps it for reopening. Dropped (false) during a driver
-   * operation and after `close`; while the device is gone, it applies when the device returns.
+   * Changes the baud rate and keeps it for reopening. The transport gets the rate on every call, since an adapter
+   * may need it again, but the `baud` marker is recorded only when the rate differs from the one the log last
+   * showed (the rate the port opened at, or the last marker). Dropped (false) during a driver operation and after
+   * `close`; while the device is gone, it applies when the device returns.
    */
   setBaud(baud: number): boolean {
     if (this.#yielded || this.#closed) return false;
@@ -354,7 +356,12 @@ export class LogicalPort {
     this.#recorder = null;
   }
 
+  /**
+   * Records a `baud` marker when `baud` is not the rate the log last showed (the rate the port opened at, or the
+   * last marker); an unchanged rate records nothing.
+   */
   #markBaud(baud: number) {
+    if (baud === this.#loggedBaud) return;
     this.#loggedBaud = baud;
     this.#recorder?.mark("baud", String(baud));
   }
@@ -443,7 +450,7 @@ export class LogicalPort {
     }
     this.#transport = transport;
     if (this.#lowLatency > 0) transport.setReadCoalescing?.(false);
-    if (this.#loggedBaud !== this.#baud) this.#markBaud(this.#baud);
+    this.#markBaud(this.#baud);
     const lines = this.#lines;
     if (lines !== null && device.interfaceType !== "usb-serial-jtag")
       this.#enqueue(`lines on ${transport.path}`, () => transport.setLines({ ...lines }));

@@ -106,11 +106,14 @@ export class EspDriver implements Driver {
     };
   }
 
-  async reset(target: DriverTarget, call: DriverCall): Promise<void> {
+  async reset(target: { port: string; device: Pick<SerialDevice, "interfaceType"> }, call: DriverCall): Promise<void> {
     await this.#esptool.run(resetInvocation("run", target.port, target.device.interfaceType), "reset", call.signal);
   }
 
-  async enterBootloader(target: DriverTarget, call: DriverCall): Promise<void> {
+  async enterBootloader(
+    target: { port: string; device: Pick<SerialDevice, "interfaceType"> },
+    call: DriverCall,
+  ): Promise<void> {
     await this.#esptool.run(
       resetInvocation("bootloader", target.port, target.device.interfaceType),
       "enterBootloader",

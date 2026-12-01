@@ -16,7 +16,8 @@
     "commits:check": "node scripts/check-commits.ts",
     "docs:check": "node scripts/check-docs.ts",
     "docs:index": "node scripts/decisions-index.ts",
-    "test:docs": "node --test \"scripts/test/**/*.test.ts\""
+    "test:docs": "node --test \"scripts/test/**/*.test.ts\"",
+    "test:e2e": "node --test test/e2e/sim-esptool.test.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -16,8 +16,10 @@ import {
   LeaseSettingsSchema,
   type LeaseSummary,
   LeaseSummarySchema,
+  SimBoardDefinitionSchema,
 } from "@boardyard/shared";
 import type { z } from "zod";
+
 import { ADMIN_SOCKET_FILE, dataDirFrom } from "../config.ts";
 
 export type AdminIo = {
@@ -29,6 +31,9 @@ export type AdminIo = {
 export const ADMIN_USAGE = `Usage: boardyard admin <command> [--json]
 
 Commands, sent to the running server over <data dir>/admin.sock:
+  sim list                       List simulated board definitions.
+  sim add <chip> <mac> <image>   Define a simulated board with a file from sim-images/.
+  sim remove <board id>          Remove an unused definition.
   status                         Active leases (normal, long, hold) and waiting tickets.
   lease release <lease id>       End a lease as the owner (reason revoked_by_user).
   settings                       Show the lease settings.
@@ -213,7 +218,34 @@ export async function runAdmin(args: readonly string[], io: AdminIo): Promise<nu
   try {
     const { words } = parseArgs(args);
     const [command, ...rest] = words;
-    if (command === "status" && rest.length === 0) {
+    if (command === "sim" && rest[0] === "list" && rest.length === 1) {
+      const rows = await adminRequest(
+        socket,
+        "GET",
+        getOperation("listSimBoards").path,
+        SimBoardDefinitionSchema.array(),
+      );
+      print(
+        rows,
+        `${table([["BOARD", "CHIP", "MAC", "IMAGE"], ...rows.map((row) => [row.id, row.chip, row.mac, row.image])])}\n`,
+      );
+    } else if (command === "sim" && rest[0] === "add" && rest.length === 4) {
+      const [, chip, mac, image] = rest;
+      const row = await adminRequest(socket, "POST", getOperation("defineSimBoard").path, SimBoardDefinitionSchema, {
+        chip,
+        mac,
+        image,
+      });
+      print(row, `Defined ${row.id}.\n`);
+    } else if (command === "sim" && rest[0] === "remove" && rest.length === 2) {
+      const row = await adminRequest(
+        socket,
+        "DELETE",
+        getOperation("removeSimBoard").path.replace(":id", encodeURIComponent(rest[1] as string)),
+        SimBoardDefinitionSchema,
+      );
+      print(row, `Removed ${row.id}.\n`);
+    } else if (command === "status" && rest.length === 0) {
       const status = await adminRequest(socket, "GET", `${API_BASE_PATH}/status`, FarmStatusSchema);
       print(status, formatStatus(status));
     } else if (command === "lease" && rest[0] === "release" && rest.length === 2) {

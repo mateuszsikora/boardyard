@@ -71,6 +71,9 @@ export const ChipSchema = z
 /** Families with a driver in v1 (plan R4). */
 export const FAMILIES = ["esp", "generic-serial"] as const;
 
+/** Owner-defined simulated boards share the ESP driver and require explicit selection. */
+export const SIM_FAMILY = "sim";
+
 /** Chips the v1 esp driver is verified on (plan M1 exit criterion). */
 export const ESP_CHIPS = ["esp32", "esp32s3", "esp32c3", "esp32c6"] as const;
 

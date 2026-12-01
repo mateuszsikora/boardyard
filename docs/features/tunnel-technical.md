@@ -19,3 +19,7 @@ On ESP UART and USB-Serial/JTAG, `EspResetDetector` holds the RTS-asserted, DTR-
 ## See also
 
 [Tunnel usage](tunnel-user.md) · [Serial port internals](serial-logs-technical.md)
+
+## Simulated boards
+
+For a simulated UART, the tunnel passes DTR and RTS to the transport. Its DevKit detector translates each reset pulse into strap and reset messages on the recording connection. See [simulated boards](sim-boards-technical.md).

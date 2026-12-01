@@ -173,3 +173,13 @@ Status: postponed
 Plan U7 asks for tests on recorded esptool outputs per chip. No board was attached while the driver was built, so `packages/server/test/fixtures/esptool/` holds `flash-id` outputs of an ESP32, -S3, -C3 and -C6 written after the format strings of esptool 5.7.0, with made-up MACs; the ESP32-C6 eFuse summary is real output of `espefuse --virt`, and the signed images of `packages/server/test/fixtures/images/` are real output of `espsecure sign-data`. Recording the four `flash-id` outputs on the RPi is left to the hardware checklist (plan U21), tracked in #47.
 
 **Rejected:** waiting for hardware before writing the driver, because the parser follows esptool's source, which the fixtures copy, and plan U13 builds on the driver.
+
+## Simulated and physical MAC fingerprints have separate kinds
+
+Status: decided (#13)
+
+An owner can give a simulated chip the MAC of the physical board whose firmware is under test. Boardyard identifies the simulator with the fingerprint kind `sim-mac` and the configured six-byte MAC. The existing unique index on kind and value then preserves a separate board ID, lease history and settings for each. Removing a definition preserves the board row, so defining the same simulated chip and MAC again restores its identity.
+
+On a simulated UART the lease tunnel forwards modem lines to the transport's DevKit detector (KTD16). That detector drives the virtual strap and reset directly. The private RFC2217 endpoint remains available to server-side esptool operations. This keeps agent data and its reset on the same connection and avoids starting a second esptool while an agent is synchronizing with the ROM.
+
+**Rejected:** using `mac` for both families, because registering a simulator could then collide with a physical board in the farm database.

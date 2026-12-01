@@ -413,3 +413,7 @@ Not covered by the tests: the esp driver with a real esptool on real hardware, a
 - [Board and device decisions](../decisions/boards.md).
 - [The server technical document](server-technical.md#topology): the `hub` and `slot` tables.
 - `docs/spec.md`, "Hardware and environment" (the UH720 port map) and "Board detection and identity".
+
+## Simulated boards
+
+Physical-device reconciliation skips the sim family. The virtual board fingerprint kind is `sim-mac`, keeping its ID and history independent of a physical board with the same MAC. See [simulated boards](sim-boards-technical.md).

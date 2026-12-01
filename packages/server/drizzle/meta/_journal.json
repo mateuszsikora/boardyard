@@ -22,6 +22,13 @@
       "when": 1796050837259,
       "tag": "0002_session_log_gaps",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796074508950,
+      "tag": "0003_sim_boards",
+      "breakpoints": true
     }
   ]
 }

@@ -61,3 +61,7 @@ Anything else (the port already in use, a data directory it may not write) is lo
 - [Admin CLI](admin-cli-user.md)
 - [Boards and slots](boards-user.md)
 - [The API](api-user.md)
+
+## Simulated boards
+
+The server starts esp32sim when a lease opens a simulated board. Place initial images in `sim-images/` under the data directory. See [simulated boards](sim-boards-user.md).

@@ -9,3 +9,5 @@ If the server cannot start the log when it grants or restores a lease, it retrie
 If the server cannot add the next log segment to the index, live subscribers still receive the board’s bytes. When the index becomes writable again, a gap marker reports the number of encoded bytes lost, including record headers. Recording continues on the same port.
 
 When firmware replaces its native USB console with a CDC port in the same slot, recording resumes on the replacement identified by the board registry, even if its tty and USB interface number both change.
+
+A simulated UART records a `reset` marker with detail `run` or `bootloader` when the tunnel modem lines trigger a reset.

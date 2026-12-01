@@ -328,6 +328,7 @@ export class LogicalPort {
       transport = await this.#open(
         { path: device.tty, baud: this.#baud },
         {
+          reset: (kind) => this.mark("reset", kind),
           data: (chunk) => this.#received(transport, chunk),
           closed: (error) => this.#transportClosed(transport, error),
         },

@@ -97,3 +97,7 @@ The server remembers each hub by where it is plugged in and its vendor and produ
 
 - [Boards and slots: technical](boards-technical.md)
 - [Server](server-user.md)
+
+## Simulated boards
+
+Simulated boards appear with family `sim`, a recoverable virtual UART and the ESP capabilities. Their USB IDs and physical slot are null. See [simulated boards](sim-boards-user.md).

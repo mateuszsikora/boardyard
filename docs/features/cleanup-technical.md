@@ -149,3 +149,5 @@ Not covered: esp32c6 and USB-Serial/JTAG (no emulation), whether the pins actual
 - [The leases technical document](leases-technical.md), for the cleanup seam the pipeline of plan U15 will fill
 - `firmware/idle/README.md`
 - The CI job `firmware` in [the development guide](../guides/development.md#ci)
+
+The heartbeat reads the six-byte factory address with `esp_read_mac(mac, ESP_MAC_EFUSE_FACTORY)`. On ESP32-C6 the separate IEEE 802.15.4 address is eight bytes. Failure to read the factory address stops startup before the firmware can publish a heartbeat with an incorrect board identity.

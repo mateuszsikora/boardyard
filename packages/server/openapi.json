@@ -359,7 +359,8 @@
             "enum": [
               "mac",
               "usb-serial",
-              "slot"
+              "slot",
+              "sim-mac"
             ]
           },
           "value": {
@@ -384,16 +385,25 @@
             "description": "uart: a USB-UART bridge; usb-serial-jtag: Espressif native USB-Serial/JTAG; usb-cdc: any other USB serial device."
           },
           "slot": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
             "description": "Slot: <hub USB path>:<port>, e.g. 1-2.1:3, or usb<bus>:<port> on a root hub, e.g. usb1:1."
           },
           "vid": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[0-9a-f]{4}$"
           },
           "pid": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[0-9a-f]{4}$"
           },
           "serial": {
@@ -3472,6 +3482,240 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sim-boards": {
+      "get": {
+        "operationId": "listSimBoards",
+        "summary": "List simulated board definitions",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Simulated boards.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "chip": {
+                        "type": "string",
+                        "enum": [
+                          "esp32",
+                          "esp32s3",
+                          "esp32c3",
+                          "esp32c6"
+                        ]
+                      },
+                      "mac": {
+                        "type": "string",
+                        "pattern": "^(?:[\\da-fA-F]{2}:){5}[\\da-fA-F]{2}$"
+                      },
+                      "image": {
+                        "type": "string",
+                        "maxLength": 255,
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.bin$",
+                        "description": "Filename under the server's sim-images directory"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                        "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                      }
+                    },
+                    "required": [
+                      "chip",
+                      "mac",
+                      "image",
+                      "id"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "defineSimBoard",
+        "summary": "Define a simulated ESP board",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chip": {
+                    "type": "string",
+                    "enum": [
+                      "esp32",
+                      "esp32s3",
+                      "esp32c3",
+                      "esp32c6"
+                    ]
+                  },
+                  "mac": {
+                    "type": "string",
+                    "pattern": "^(?:[\\da-fA-F]{2}:){5}[\\da-fA-F]{2}$"
+                  },
+                  "image": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.bin$",
+                    "description": "Filename under the server's sim-images directory"
+                  }
+                },
+                "required": [
+                  "chip",
+                  "mac",
+                  "image"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Board defined.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "chip": {
+                      "type": "string",
+                      "enum": [
+                        "esp32",
+                        "esp32s3",
+                        "esp32c3",
+                        "esp32c6"
+                      ]
+                    },
+                    "mac": {
+                      "type": "string",
+                      "pattern": "^(?:[\\da-fA-F]{2}:){5}[\\da-fA-F]{2}$"
+                    },
+                    "image": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.bin$",
+                      "description": "Filename under the server's sim-images directory"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                      "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                    }
+                  },
+                  "required": [
+                    "chip",
+                    "mac",
+                    "image",
+                    "id"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sim-boards/{id}": {
+      "delete": {
+        "operationId": "removeSimBoard",
+        "summary": "Remove a simulated board definition",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed definition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "chip": {
+                      "type": "string",
+                      "enum": [
+                        "esp32",
+                        "esp32s3",
+                        "esp32c3",
+                        "esp32c6"
+                      ]
+                    },
+                    "mac": {
+                      "type": "string",
+                      "pattern": "^(?:[\\da-fA-F]{2}:){5}[\\da-fA-F]{2}$"
+                    },
+                    "image": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.bin$",
+                      "description": "Filename under the server's sim-images directory"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                      "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                    }
+                  },
+                  "required": [
+                    "chip",
+                    "mac",
+                    "image",
+                    "id"
+                  ]
                 }
               }
             }

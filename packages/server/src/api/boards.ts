@@ -14,6 +14,7 @@ import {
   type Holder,
   type InterfaceType,
   type LeaseBoard,
+  SIM_FAMILY,
 } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { asc, desc, eq, inArray } from "drizzle-orm";
@@ -21,7 +22,7 @@ import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import type { BoardPresence } from "../boards/registry.ts";
 import type { Queryable } from "../db/repository.ts";
-import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, slot } from "../db/schema.ts";
+import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, simBoard, slot } from "../db/schema.ts";
 import type { DriverCapabilities } from "../drivers/contract.ts";
 import { isMatchable } from "../leases/allocator.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
@@ -59,7 +60,7 @@ const getBoard = defineRoute("getBoard", {
  * any other family. No v1 slot cuts VBUS, and JTAG comes later; `efuse_writable` follows the board's settings.
  */
 export function capabilitiesOf(family: string, efuseProtection: boolean, driver?: DriverCapabilities): Capabilities {
-  const esp = family === "esp";
+  const esp = family === "esp" || family === SIM_FAMILY;
   const declared = driver ?? { reset: esp, bootloader: esp, flash: esp, power_cycle: esp ? "emulated" : "none" };
   return {
     serial: true,
@@ -76,6 +77,7 @@ export function capabilitiesOf(family: string, efuseProtection: boolean, driver?
 const iso = (date: Date | null | undefined) => (date === null || date === undefined ? null : date.toISOString());
 
 type BoardRow = {
+  simId: string | null;
   board: typeof board.$inferSelect;
   settings: typeof boardSettings.$inferSelect | null;
   health: typeof boardHealth.$inferSelect | null;
@@ -85,8 +87,9 @@ type BoardRow = {
 /** The boards with their settings, health and last slot, ordered by ID; only `ids` when given. */
 function boardRows(q: Queryable, ids?: readonly string[]): BoardRow[] {
   return q
-    .select({ board, settings: boardSettings, health: boardHealth, slot })
+    .select({ board, simId: simBoard.id, settings: boardSettings, health: boardHealth, slot })
     .from(board)
+    .leftJoin(simBoard, eq(simBoard.id, board.id))
     .leftJoin(boardSettings, eq(boardSettings.boardId, board.id))
     .leftJoin(boardHealth, eq(boardHealth.boardId, board.id))
     .leftJoin(slot, eq(slot.id, board.lastSlotId))
@@ -117,6 +120,7 @@ type BoardBasics = { board: LeaseBoard; tunnelInterface: InterfaceType | null };
 
 /** Whether the board is present: from the registry, or without one, unless it is `offline`. */
 function isPresent(row: BoardRow, presence: Presence): boolean {
+  if (row.board.family === SIM_FAMILY) return row.simId !== null;
   return presence === null ? row.board.status !== "offline" : presence.isPresent(row.board.id);
 }
 
@@ -126,7 +130,7 @@ function basicsOf(
   presence: Presence,
 ): BoardBasics {
   const boardPresent = row.board.status !== "offline";
-  const interfaces = own.map((each) => {
+  const interfaces: LeaseBoard["interfaces"] = own.map((each) => {
     const device = presence?.interfaceOf(row.board.id, each.type);
     return {
       type: each.type,
@@ -138,6 +142,16 @@ function basicsOf(
       present: presence === null ? boardPresent : device !== undefined,
     };
   });
+  if (row.board.family === SIM_FAMILY)
+    interfaces.push({
+      type: "uart",
+      slot: null,
+      vid: null,
+      pid: null,
+      serial: null,
+      tty: null,
+      present: row.simId !== null,
+    });
   const tunnel = interfaces.find((each) => each.present);
   return {
     board: {
@@ -267,7 +281,7 @@ function healthOf(row: typeof board.$inferSelect, health: typeof boardHealth.$in
   const cycles = Math.max(0, ...(health?.eraseRegions ?? []).map((region) => region.cycles));
   return {
     flashWear:
-      row.family === "esp"
+      row.family === "esp" || row.family === SIM_FAMILY
         ? { estimatedPercent: (cycles / RATED_ERASE_CYCLES) * 100, ratedCycles: RATED_ERASE_CYCLES, lowerBound: true }
         : null,
     lastVerify:

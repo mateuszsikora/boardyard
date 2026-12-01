@@ -43,7 +43,7 @@ export async function apiSetup() {
   const events = new EventBus(base.engine.scheduler, base.repo.db, (error) => errors.push(error));
   const app = createApp({
     resolve: bearerResolver,
-    services: { repo: base.repo, engine: base.engine, events, logCursor: emptyLogCursors },
+    services: { dataDir: base.dataDir, repo: base.repo, engine: base.engine, events, logCursor: emptyLogCursors },
     logger,
   });
 

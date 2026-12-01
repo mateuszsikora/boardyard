@@ -292,6 +292,36 @@ export const OPERATIONS = [
     perBoard: false,
     summary: "Change lease settings",
   },
+  {
+    id: "defineSimBoard",
+    transport: "http",
+    method: "POST",
+    path: api("/sim-boards"),
+    scope: "owner",
+    resend: "never",
+    perBoard: false,
+    summary: "Define a simulated ESP board",
+  },
+  {
+    id: "listSimBoards",
+    transport: "http",
+    method: "GET",
+    path: api("/sim-boards"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "List simulated board definitions",
+  },
+  {
+    id: "removeSimBoard",
+    transport: "http",
+    method: "DELETE",
+    path: api("/sim-boards/:id"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "Remove a simulated board definition",
+  },
 ] as const satisfies readonly OperationSpec[];
 
 /**

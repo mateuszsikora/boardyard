@@ -81,3 +81,7 @@ Not covered: `EACCES` from a socket of another user (the tests run as one user);
 - [Admin CLI](admin-cli-user.md), the user document.
 - [The auth technical document](auth-technical.md): principals and scopes.
 - [The API technical document](api-technical.md#owner-routes): the owner routes.
+
+## Simulated boards
+
+The three `sim` subcommands use the owner operations on the admin socket and validate responses against the definition schema. See [simulated boards](sim-boards-technical.md).

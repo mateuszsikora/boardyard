@@ -11,6 +11,7 @@ import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
 import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
+import { registerSimBoards } from "./api/sim-boards.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
@@ -40,6 +41,7 @@ export type AppEnv = {
  * registry, plan U6; without one, every board that is not `offline` counts as present).
  */
 export type Services = {
+  dataDir: string;
   repo: Repository;
   engine: LeaseEngine;
   events: EventBus;
@@ -102,6 +104,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerTunnel(app, services);
   registerTicketRoutes(app, services);
   registerEventRoutes(app, services);
+  registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
   registerOpenApiRoute(app);
 

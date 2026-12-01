@@ -15,7 +15,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 | `src/db/migrate.ts` | `migrateDatabase`, `pendingMigrations`, `MigrationError`, `MIGRATIONS_FOLDER`, `MIGRATIONS_TABLE`. |
 | `src/db/backup.ts` | `backupDatabase`, `listBackups`, `pruneBackups`, `backupFileName`, `BACKUP_DIR`, `KEPT_BACKUPS`. |
 | `src/db/repository.ts` | The `Repository` class (transactions, settings, retention), `EVENT_RETENTION_MS`, `IDEMPOTENCY_KEY_TTL_MS`, and the `Transaction` and `Queryable` types. |
-| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), `0002_session_log_gaps.sql` (records failed segment tails), and `meta/_journal.json` with one snapshot per migration. |
+| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), `0002_session_log_gaps.sql` (records failed segment tails), `0003_sim_boards.sql` (simulated board definitions), and `meta/_journal.json` with one snapshot per migration. |
 | `src/clock.ts` | `Clock`, `systemClock`, `FakeClock`, `TimeoutHandle` and `MAX_TIMEOUT_MS` (see [Clock](#clock)). |
 | `drizzle.config.ts` | drizzle-kit's configuration: dialect `sqlite`, schema `./src/db/schema.ts`, output `./drizzle`. |
 
@@ -226,3 +226,7 @@ Not covered: the signal handling of `boardyard serve` (the tests call `startServ
 - [The API technical document](api-technical.md): the shared enums the schema stores.
 - [Server and database decisions](../decisions/server.md).
 - [The development guide](../guides/development.md): commands and workspace.
+
+## Simulated boards
+
+Migration `0003_sim_boards.sql` stores the board ID, chip, MAC and initial image filename in `sim_board`. Closing the server also closes the RFC2217 listeners and simulator processes. See [simulated boards](sim-boards-technical.md).

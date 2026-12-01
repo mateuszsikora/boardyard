@@ -234,8 +234,11 @@ The schemas of `src/schemas/farm.ts`, answers of the public health check and of 
 | `forceReleaseLease` | `POST /api/v1/leases/:id/force-release` | owner |
 | `getSettings` | `GET /api/v1/settings` | owner |
 | `updateSettings` | `PATCH /api/v1/settings` | owner |
+| `defineSimBoard` | `POST /api/v1/sim-boards` | owner |
+| `listSimBoards` | `GET /api/v1/sim-boards` | owner |
+| `removeSimBoard` | `DELETE /api/v1/sim-boards/:id` | owner |
 
-The owner routes are the ones plan U4 builds for `boardyard admin` ([the decision](../decisions/api.md#the-owner-routes-of-m1-are-status-force-release-and-settings)); later units that add owner routes add them here first ([the decision](../decisions/api.md#the-operation-registry-lists-only-routes-that-are-specified)).
+Owner routes include farm administration (plan U4) and simulated board definitions (plan U36).
 
 ### Server routes
 
@@ -405,3 +408,9 @@ Not covered: the routes of plan U13 and plan U16 do not exist yet; responses are
 - [The plan](../plan.md): plan R21, plan R22, plan KTD13, plan KTD17, plan KTD22
 
 The tunnel handler lives in `packages/server/src/tunnel/ws-tunnel.ts`. On refused WebSocket upgrades the Node adapter sends an empty body. The HTTP status and `X-Boardyard-Error` header carry the failure, with `X-Boardyard-Reason` for an ended lease. See [tunnel internals](tunnel-technical.md).
+
+## Simulated boards
+
+The registry entries `defineSimBoard`, `listSimBoards` and `removeSimBoard` require owner scope. The POST body contains `chip`, `mac` and `image`. GET returns definitions in board ID order. DELETE takes the board ID in the path. See [simulated boards](sim-boards-technical.md).
+
+A simulator definition requires an existing image file in `sim-images/`. Duplicate definitions and attempts to reuse a simulated MAC for a different chip return HTTP 409 (`board_unavailable`). Removing or restoring a definition publishes the board status transition. A tainted board keeps its status across removal and restoration.

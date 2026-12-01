@@ -193,3 +193,11 @@ Status: decided (#14)
 This takes up what [the esptool reset decision](#the-esp-driver-resets-boards-through-esptool) left for plan U13. The driver's own `reset` and `enterBootloader` stay esptool runs for everything else (the tunnel's recognised sequences, power cycles emulated by a reset).
 
 **Rejected:** esptool's `--after hard-reset` and a capture that starts when the port reopens, because it misses the banner the capture is for. **Rejected:** starting the capture before the write, because the port is lent to esptool during it and records nothing.
+
+## Driver calls on a simulated board get four times the deadline
+
+Status: decided
+
+A simulated board's driver calls (a lease's flash and reset, every cleanup step) run with `simDeadlineMs`, four times the deadline a USB board gets (`SIM_DEADLINE_FACTOR` in `packages/server/src/devices/sim/leased-boards.ts`). The deadlines were sized for esptool on a tty, where a command takes milliseconds. On a simulated board esptool goes through pyserial's RFC2217 client (plan KTD16), which renegotiates the port settings and the flow control on every change of the read timeout, polling for each reply every 50 ms, and esptool changes the timeout before and after each command: measured on the loopback, a timeout change costs about 105 ms, a command about 0.2 s, and `esptool flash-id` on an ESP32-S3 (88 commands) 28 to 34 s, against 30 s for the cleanup's fingerprint step. The `sim-e2e` job failed on that step from #56 on, and on the esp32c3 server-side flash (87 s) from #55 on. The deadlines only stop an esptool that hangs, so a longer one costs nothing on a run that works.
+
+**Rejected:** raising `STEP_TIMEOUTS` and `flashTimeoutMs` for every board, because a hung esptool on a USB board would then hold the board four times as long. **Rejected:** reaching the simulator through `socket://` without RFC2217, which has no per-command cost, because esptool then cannot reset the chip with DTR/RTS (plan KTD16). **Rejected:** lowering pyserial's cost from the server, because the 50 ms polls are in the client and the server already answers within milliseconds.

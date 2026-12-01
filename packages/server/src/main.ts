@@ -34,7 +34,7 @@ import { MigrationError } from "./db/migrate.ts";
 import { Repository } from "./db/repository.ts";
 import { board } from "./db/schema.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
-import { LeasedSimBoards } from "./devices/sim/leased-boards.ts";
+import { LeasedSimBoards, simDeadlineMs } from "./devices/sim/leased-boards.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
 import type { SerialDevice } from "./devices/topology.ts";
 import { type Driver, DriverError, withDeadline } from "./drivers/contract.ts";
@@ -329,11 +329,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       operate: (boardId, operation, timeoutMs, run, signal) => {
         const sim = simulated.device(boardId);
         if (sim === undefined) return registry.operate(boardId, operation, timeoutMs, run, signal);
-        // esptool reaches a simulated board through its RFC2217 loopback (plan KTD16).
+        // esptool reaches a simulated board through its RFC2217 loopback (plan KTD16), which is slower per command.
         return withDeadline(
           clock,
           operation,
-          timeoutMs,
+          simDeadlineMs(timeoutMs),
           async (call) => {
             const port = await simulated.driverPort(boardId);
             if (port === undefined) throw new Error(`the simulator of ${boardId} is not running`);
@@ -394,7 +394,13 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           busnum: 0,
           devnum: 0,
         };
-        return withDeadline(clock, operation, timeoutMs, (call) => run(driver, { port, device }, call), signal);
+        return withDeadline(
+          clock,
+          operation,
+          simDeadlineMs(timeoutMs),
+          (call) => run(driver, { port, device }, call),
+          signal,
+        );
       },
       console: (boardId) => async (handlers) => {
         if (isSim(boardId)) return simulated.open({ path: `sim:${boardId}`, baud: IDLE_BAUD }, handlers);

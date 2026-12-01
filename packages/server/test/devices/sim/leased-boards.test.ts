@@ -1,5 +1,4 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { board, lease, simBoard } from "../../../src/db/schema.ts";
@@ -9,24 +8,14 @@ import { resetOnlyCleanup } from "../../../src/leases/cleanup.ts";
 import { startServer } from "../../../src/main.ts";
 import { tempDir } from "../../db/helpers.ts";
 import { setup } from "../../leases/helpers.ts";
+import { fakeEsp32simSource, installEsp32sim } from "./fake-esp32sim.ts";
 
 it.each(["startup", "crash"])("ends the lease on simulator %s failure", async (failure) => {
   const dataDir = tempDir("sim-failure-");
   const pidFile = join(dataDir, "pid");
-  const binary = join(dataDir, "esp32sim");
   // Exercise actual child exit and WebSocket closure without installing ROMs in unit CI.
-  const workingSource = `
-    const { WebSocketServer } = require(${JSON.stringify(createRequire(import.meta.url).resolve("ws"))});
-    const port = Number(process.argv.at(-1));
-    const server = new WebSocketServer({host: "127.0.0.1", port});
-    server.on("listening", () => console.error("board UI: http://127.0.0.1:" + port + "/"));
-    server.on("connection", ws => {
-      require("node:fs").appendFileSync(${JSON.stringify(`${pidFile}.connections`)}, "1");
-      ws.send(JSON.stringify({t: "board", chip: "esp32"}));
-    });
-    require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-  `;
-  const install = (code: string) => writeFile(binary, `#!${process.execPath}\n${code}`, { mode: 0o755 });
+  const workingSource = fakeEsp32simSource(pidFile);
+  const install = (code: string) => installEsp32sim(dataDir, code);
   await install(failure === "startup" ? 'console.error("bad ROM");process.exit(1)' : workingSource);
   vi.stubEnv("PATH", `${dataDir}:${process.env.PATH}`);
   const server = await startServer(

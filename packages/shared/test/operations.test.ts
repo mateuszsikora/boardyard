@@ -90,6 +90,8 @@ describe("operation registry", () => {
       "forceReleaseLease",
       "getSettings",
       "updateSettings",
+      "getLogUsage",
+      "updateLogLimits",
     ]);
   });
 

@@ -195,7 +195,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     boards = registry;
     const serial = new LeaseRecordings({
       dataDir: config.dataDir,
-      db: repo.db,
+      repo,
       engine,
       logger,
       clock: options.clock ?? systemClock,
@@ -242,6 +242,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       repo,
       engine,
       events,
+      retention: serial.retention,
       logCursor: serial.cursor.bind(serial),
       presence: registry,
     };

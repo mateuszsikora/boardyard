@@ -11,6 +11,9 @@ import {
   LeaseSettingsUpdateSchema,
   type LeaseSummary,
   LeaseSummarySchema,
+  LogLimitsSchema,
+  LogLimitsUpdateSchema,
+  LogUsageSchema,
 } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { z } from "zod";
@@ -18,6 +21,7 @@ import type { AppEnv, Services } from "../app.ts";
 import type { LeaseView } from "../leases/engine.ts";
 import { LEASE_SETTINGS, readLeaseSettings } from "../leases/settings.ts";
 import { getLease, queuedTickets } from "../leases/store.ts";
+import { retentionLimits } from "../serial/retention.ts";
 import { defineRoute, json } from "./route.ts";
 
 const getStatus = defineRoute("getStatus", {
@@ -56,6 +60,28 @@ export function leaseSummary(lease: LeaseView): LeaseSummary {
 }
 
 export function registerAdminRoutes(app: OpenAPIHono<AppEnv>, services: () => Services, version: string): void {
+  app.openapi(
+    defineRoute("getLogUsage", {
+      responses: { 200: json(LogUsageSchema, "Session log bytes, available disk bytes and retention limits.") },
+    }),
+    async (c) => c.json(await services().retention.usage(), 200),
+  );
+
+  app.openapi(
+    defineRoute("updateLogLimits", {
+      request: { body: { required: true, content: { "application/json": { schema: LogLimitsUpdateSchema } } } },
+      responses: { 200: json(LogLimitsSchema, "The session log retention limits in force.") },
+    }),
+    (c) => {
+      const { repo, engine } = services();
+      const changes = c.req.valid("json");
+      engine.scheduler.run("updateLogLimits", (ctx) => {
+        for (const [key, value] of Object.entries(changes)) repo.setSetting(`logs.${key}`, value, ctx.now, ctx.tx);
+      });
+      return c.json(retentionLimits(repo), 200);
+    },
+  );
+
   app.openapi(getStatus, (c) => {
     const { repo, engine } = services();
     const leases = engine.listLeases(undefined, { active: true }).map(leaseSummary);

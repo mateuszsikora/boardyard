@@ -415,3 +415,67 @@ describe("a capture from a Linux host with the UH720", () => {
     }
   });
 });
+
+const CAPTURED_PI = fileURLToPath(new URL("../fixtures/sysfs-rpi4-uh720-captured/", import.meta.url));
+
+describe("a capture from a Raspberry Pi 4 with the UH720 in its socket 2", () => {
+  it("has the seven slots without USB3 twins, skips the VL805 and the USB3 halves, and puts each board in its slot", async () => {
+    const snapshot = await readSysfs(join(CAPTURED_PI, "sys"));
+    const topology = buildTopology(snapshot);
+    expect(topology.slots.map((s) => [s.id, s.usb3Twin])).toEqual(
+      ["1-1.2:2", "1-1.2:3", "1-1.2:4", "1-1.2.1:1", "1-1.2.1:2", "1-1.2.1:3", "1-1.2.1:4"].map((id) => [id, null]),
+    );
+    expect(topology.hubs.map((h) => [h.path, h.vid, h.pid, h.usb3Twin])).toEqual([
+      ["1-1.2", "0bda", "5411", null],
+      ["1-1.2.1", "0bda", "5411", null],
+    ]);
+    expect(topology.skippedHubs.map((h) => [h.path, h.vid, h.pid, h.reason])).toEqual([
+      ["1-1", "2109", "3431", "it is a hub of the host, whose sockets are not slots"],
+      ...["2-2", "2-2.1"].map((path) => [
+        path,
+        "0bda",
+        "0411",
+        "it is the USB3 half of a hub whose USB2 half could not be matched, and a USB3 port alone is not a slot",
+      ]),
+    ]);
+    expect(topology.ignored).toEqual([]);
+    expect(topology.devices).toMatchObject([
+      {
+        slot: "1-1.2:4",
+        usbPath: "1-1.2.4",
+        vid: "2341",
+        pid: "0043",
+        interfaceType: "usb-cdc",
+        driver: "cdc_acm",
+        tty: "/dev/ttyACM1",
+      },
+      {
+        slot: "1-1.2.1:1",
+        usbPath: "1-1.2.1.1",
+        vid: "1a86",
+        pid: "7523",
+        serial: null,
+        interfaceType: "uart",
+        driver: "ch341",
+        tty: "/dev/ttyUSB0",
+      },
+      {
+        slot: "1-1.2.1:3",
+        usbPath: "1-1.2.1.3",
+        vid: "303a",
+        pid: "1001",
+        serial: "7C:DF:A1:00:00:03",
+        interfaceType: "usb-serial-jtag",
+        driver: "cdc_acm",
+        tty: "/dev/ttyACM0",
+      },
+    ]);
+    // The only peer link is between the root hubs' first ports, and the device tree describes no port.
+    const ports = snapshot.devices.flatMap((d) => d.ports.map((p) => ({ ...p, hub: d.path })));
+    const links = ports.filter((p) => p.peer !== null).map((p) => `${p.hub}:${p.port}->${p.peer}`);
+    expect(links.sort()).toEqual(["usb1:1->usb2:1", "usb2:1->usb1:1"]);
+    // usb1 has one port, usb2 four, and the five hubs (1-1, 1-1.2, 1-1.2.1, 2-2, 2-2.1) four each.
+    expect(ports).toHaveLength(25);
+    expect(ports.filter((p) => p.connectType !== "unknown")).toEqual([]);
+  });
+});

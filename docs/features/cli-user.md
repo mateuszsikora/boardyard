@@ -1,0 +1,160 @@
+# The `by` CLI
+
+`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and releases the lease however it ends, Ctrl+C included.
+
+This milestone ships the commands `boards`, `acquire`, `flash`, `reset`, `power`, `release` and `run`. `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@kolektiv/boardyard` package once it is linked).
+
+## Point `by` at the farm
+
+`by` needs the server's address and, once the server checks tokens, a token. Each is looked up in this order, and the first one found wins:
+
+| Value | 1. Flag | 2. Environment | 3. `~/.config/boardyard/config.toml` | Default |
+|---|---|---|---|---|
+| Server | `--server ADDRESS` | `BOARDYARD_SERVER` | `server = "…"` | `boardyard.local` |
+| Token | `--token TOKEN` | `BOARDYARD_TOKEN` | `token = "…"` | none |
+
+An address is a host (`boardyard.local`), a host and port (`boardyard.local:8080`, `[::1]:8080`), or an `http://` or `https://` URL. A config file looks like this:
+
+```toml
+server = "boardyard.local"
+token = "…"
+```
+
+The file holds a token, so on Linux and macOS `by` reads it only when nobody but you can read or write it (mode `0600` or narrower). Otherwise every command stops with exit 1:
+
+```text
+by: /home/me/.config/boardyard/config.toml has mode 0644, so other users may read the token in it; by reads it only with mode 0600 or narrower.
+hint: Run: chmod 600 /home/me/.config/boardyard/config.toml
+```
+
+Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all. In this milestone the server has no authentication ([authentication](auth-user.md)), so a token is optional.
+
+Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions; install a `by` inside that range.
+
+## Commands
+
+| Command | What it does | stdout without `--json` |
+|---|---|---|
+| `by boards` | Lists the boards: ID, chip, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. | the table |
+| `by acquire [selector] [--wait DURATION]` | Leases a board that matches the selector. | the lease ID |
+| `by flash LEASE IMAGE [--offset OFFSET] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
+| `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. | the capture, if any |
+| `by power LEASE off\|on\|cycle` | Switches the slot's power, or cycles it. | nothing |
+| `by release LEASE` | Ends the lease; releasing it again succeeds too. | nothing |
+| `by run [selector] IMAGE [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
+
+`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `flash`, `reset` and `power`); on `acquire` and `run` it selects one board by ID.
+
+### Selector and lease options (`acquire`, `run`)
+
+| Option | Meaning |
+|---|---|
+| `--chip CHIP` | e.g. `esp32`, `esp32s3`, `esp32c3`, `esp32c6` |
+| `--family FAMILY` | e.g. `esp`; `--family sim` for [simulated boards](sim-boards-user.md) |
+| `--tag TAG` | a tag the board must carry; repeat it for several |
+| `--interface TYPE` | `uart`, `usb-serial-jtag` or `usb-cdc` |
+| `--board BOARD_ID` | one board by ID; not with the four options above |
+| `--allow-efuse-writable` | also match boards whose eFuses may be written |
+| `--idle-timeout DURATION` | end the lease after this long without activity, 10 s to 30 min; 5 min by default |
+| `--label TEXT` | free text to find the lease again |
+| `--wait DURATION` | how long to wait in the queue when every matching board is busy; 10 min by default (also for `--wait` alone), `--wait 0` does not queue |
+
+Durations are written `10` or `10s` (seconds), `500ms`, `5m`, `1.5m` or `2h`.
+
+### Capture options (`flash`, `reset`, `run`)
+
+A capture records the board's output from before the reset, so it holds the ROM bootloader's banner too ([session logs](serial-logs-user.md)).
+
+| Option | Meaning |
+|---|---|
+| `--capture DURATION` | record for this long, whole seconds from 1 s to 10 min |
+| `--format lines\|raw` | lines of text (default) or the board's raw bytes |
+| `--boot-baud N` | baud rate of the bootloader phase, 115200 by default |
+| `--app-baud N` | baud rate after the switch, 115200 by default |
+| `--baud-switch-after DURATION` | switch to `--app-baud` this long after the reset |
+| `--baud-switch-pattern TEXT` | switch to `--app-baud` when this text appears |
+
+Without `--json`, a `lines` capture is printed as the board's lines, one per line, and a `raw` capture as the board's bytes; markers (such as the reset) and the bytes sent to the board are left out. With `--json` the whole capture is in the result.
+
+### Images (`flash`, `run`)
+
+IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` uploads only the files `flash_files` lists; or a single `.bin`. A `.bin` is written at `--offset` (decimal or `0x` hexadecimal). Without `--offset`, an application image goes to `0x10000` and a merged image (the bootloader at `0x0`, or at `0x1000` as on the ESP32, and a partition table at `0x8000`) to `0x0`; for any other file, a bootloader alone included, `by` stops with exit 2 and asks for `--offset`.
+
+## Waiting for a board
+
+When every matching board is busy, `by acquire` and `by run` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes its place to stderr whenever it changes, for example `Waiting in the queue: position 2 (ticket t_…).`; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
+
+A wait ends in one of these ways:
+
+| Outcome | Exit | Message on stderr |
+|---|---|---|
+| A board was granted | 0 | `Leased <board> (<chip>) as <lease>; ends after 300 s without activity, at … at the latest.` |
+| The wait (10 min, or `--wait DURATION`) ran out | 4 | `by: No board was granted within <duration>; the ticket was cancelled.` |
+| No present board can serve the selector any more | 3 | the `no_matching_board` error |
+| The ticket expired or was removed | 4 | the `ticket_expired` or `ticket_cancelled` error |
+| Ctrl+C or SIGTERM | 130 or 143 | `by: interrupted by SIGINT` |
+
+Whenever `by` gives up, it cancels its ticket, and if a board was granted while it was cancelling, it releases that lease too and says `Released lease <lease>, granted while the ticket was being cancelled.`, so nothing is left behind. Ctrl+C that arrives before the server's answer to the lease request is covered too: `by` sends the request again with the same idempotency key, gets the lease or ticket the first one created, and gives it back (`Released lease <lease>, granted to the interrupted request.`).
+
+When nothing in the farm could ever match, `by` exits 3 at once and shows what exists and the boards that came closest, for example:
+
+```text
+by: No board matches the selector.
+chips that exist: esp32, esp32c6
+families: esp; tags: psram; interfaces: uart
+closest boards:
+  c6-a1b2c3: chip is esp32c6, not esp32h2
+hint: details lists the families, chips, tags, and interfaces that exist and the closest boards; relax the selector.
+```
+
+## `by run`
+
+`by run --chip esp32 build/ --capture 10s` leases an ESP32, flashes the build, prints the 10 s capture that starts before the reset after flashing, and releases the lease. The lease is released on every way out: success, a failed flash or reset, Ctrl+C (exit 130) and SIGTERM (exit 143). A second Ctrl+C exits at once, without waiting for the release.
+
+### Several boots in one lease (`--repeat`)
+
+`--repeat N` flashes once and then resets the board and captures again until there are N captures, all in the same lease, so N runs cost one cleanup. N is 1 to 100, and it needs `--capture`. Round 1 is the capture of the flash; rounds 2 to N each start at a reset.
+
+Only round 1 is a first boot: the firmware initialises NVS, calibrates the PHY and formats its file system then, and the later rounds are warm boots whose output differs. With `--cold`, `by` erases the data partitions (`nvs`, `phy`, `fat`, `spiffs` and `littlefs`) before every round, round 1 included, so each round boots like the first; each round after the first is then a flash of the erased partitions instead of a reset. Where the image itself writes into a data partition, those bytes are written back instead of erased, in round 1 as in the others. Each partition is uploaded and written in full, so a large file system partition makes every round slower (a 1 MB partition is 1 MB of upload and of flash writing per round); when one upload would exceed the 16 MiB the server accepts, `by run` stops with exit 2 (`payload_too_large`) before leasing anything. When the data partitions end past the leased board's flash (a table for 16 MB on a 4 MB board), it stops with exit 2 after leasing, before the first flash, and releases the lease. `--cold` needs the image's partition table: a build directory, or a merged image that holds it at `0x8000`; for an application image alone it stops with exit 2 before leasing anything. It names what it erases: `--cold erases before every round: nvs (nvs at 0x9000), phy_init (phy at 0xf000).`
+
+Without `--out`, the captures go to stdout; with `--repeat` above 1, each comes after a line `--- round N/M ---`. With `--out DIR`, each round is written to `DIR/round-N.log` (`round-N.bin` for `--format raw`) and stdout lists the files.
+
+When a round fails, `by run` still releases the lease, says which rounds completed (`Round 2/3 did not complete; round 1 completed.`), prints the error, and exits with the error's code.
+
+## Output and exit codes
+
+stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease), `by run`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run`, which prints its result with `interrupted` set; the exit code (130 or 143) says what happened.
+
+`by run --json` prints, also when a round failed or the command was interrupted:
+
+| Field | Meaning |
+|---|---|
+| `lease` | the lease as granted |
+| `boardId` | the board |
+| `flash` | `written` (offset and size of each region) and `verified` of the image's flash |
+| `repeat`, `cold` | the options |
+| `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture` |
+| `released` | false only when the lease had already ended for another reason |
+| `error` | why the run stopped early, or null |
+| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped it, else null |
+
+| Exit | Meaning |
+|---|---|
+| 0 | the command did what it was asked |
+| 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error |
+| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses) |
+| 3 | no board can ever satisfy the selector |
+| 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
+| 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000) |
+| 6 | the board, or an operation on it, failed or cannot be done |
+| 7 | this `by` is outside the range of clients the server supports |
+| 130, 143 | interrupted by SIGINT (Ctrl+C) or SIGTERM |
+
+The error codes behind these exits are listed in [the API technical document](api-technical.md#failure-modes).
+
+## See also
+
+- [The CLI technical document](cli-technical.md)
+- [Leases, tickets and the queue](leases-user.md)
+- [The HTTP API](api-user.md)
+- [Flash, reset and the serial log](api-user.md#flash-reset-and-the-serial-log)

@@ -1,0 +1,330 @@
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { RunResultSchema } from "../../src/commands/run.ts";
+import { Interrupted } from "../../src/context.ts";
+import {
+  BANNER,
+  by,
+  eventually,
+  FIRST_BOOT,
+  jsonResponse,
+  NVS_OFFSET,
+  requestsTo,
+  startFarm,
+  tempDir,
+  WARM_BOOT,
+} from "../helpers.ts";
+import { appFile, buildDir, mergedFile, PARTITIONS } from "../images.ts";
+
+const captureLines = (round: { capture: { log: unknown } | null }) => {
+  const log = round.capture?.log as { format: string; entries: { kind: string; text?: string; marker?: string }[] };
+  return log.entries;
+};
+
+describe("by run", () => {
+  it("leases, flashes with a capture, prints the capture, and releases", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "10s"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(BANNER);
+    expect(result.stdout).toContain(FIRST_BOOT);
+    expect(result.stderr).toMatch(/Flashed \w+-[0-9a-f]{6}: 0x10000 \(4096 bytes\); verified\./);
+    expect(result.stderr).toMatch(/Released lease [\w-]+\./);
+    const [lease] = await farm.leasesOf("alice");
+    expect(lease?.ended?.reason).toBe("released");
+    expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
+    // A single .bin that is an application image goes to 0x10000.
+    expect(farm.driver.callsOf("flash")[0]?.image?.parts.map((part) => part.offset)).toEqual([0x10000]);
+  });
+
+  it("with --repeat 3, flashes once and returns three numbered captures that each start at a reset", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "5s", "--repeat", "3", "--json"]);
+    expect(result.code).toBe(0);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run.rounds.map((round) => [round.round, round.operation])).toEqual([
+      [1, "flash"],
+      [2, "reset"],
+      [3, "reset"],
+    ]);
+    for (const round of run.rounds) {
+      expect(captureLines(round)[0]).toMatchObject({ kind: "marker", marker: "reset" });
+    }
+    // Only the first round is a first boot.
+    expect(captureLines(run.rounds[0] as never).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    expect(captureLines(run.rounds[1] as never).some((entry) => entry.text === WARM_BOOT)).toBe(true);
+    expect(farm.driver.callsOf("flash")).toHaveLength(1);
+    expect(requestsTo(result, "POST", "/api/v1/leases/").filter((r) => r.path.endsWith("/reset"))).toHaveLength(2);
+    expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
+    expect(run.released).toBe(true);
+    expect(run.error).toBeNull();
+  });
+
+  it("prints each round after a separator line, or writes it to --out", async () => {
+    const farm = await startFarm();
+    const printed = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "2s", "--repeat", "2"]);
+    expect(printed.code).toBe(0);
+    expect(printed.stdout).toMatch(/^--- round 1\/2 ---\n[\s\S]*--- round 2\/2 ---\n/);
+    const out = tempDir("by-out-");
+    const written = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      appFile(),
+      "--capture",
+      "2s",
+      "--repeat",
+      "2",
+      "--out",
+      out,
+    ]);
+    expect(written.code).toBe(0);
+    expect(written.stdout).toBe(`${join(out, "round-1.log")}\n${join(out, "round-2.log")}\n`);
+    expect(readFileSync(join(out, "round-2.log"), "utf8")).toContain(WARM_BOOT);
+  });
+
+  it("releases the lease and reports the completed rounds when round 2 fails", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "5s", "--repeat", "3", "--json"], {
+      intercept: (request) =>
+        request.path.endsWith("/reset")
+          ? jsonResponse(502, {
+              error: {
+                code: "operation_failed",
+                message: "The reset timed out.",
+                reason: "timeout",
+                retryable: true,
+                hint: "",
+              },
+            })
+          : undefined,
+    });
+    expect(result.code).toBe(6);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run.rounds.map((round) => round.round)).toEqual([1]);
+    expect(run.error).toMatchObject({ code: "operation_failed", reason: "timeout" });
+    expect(run.released).toBe(true);
+    expect(result.stderr).toContain("Round 2/3 did not complete; round 1 completed.");
+    expect(result.stderr).toContain("by: The reset timed out. (timeout)");
+    const [lease] = await farm.leasesOf("alice");
+    expect(lease?.ended?.reason).toBe("released");
+  });
+
+  it("with --repeat 2 --cold, erases the data partitions so round 2 is a first boot again", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      buildDir(),
+      "--capture",
+      "5s",
+      "--repeat",
+      "2",
+      "--cold",
+      "--json",
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain(
+      "--cold erases before every round: nvs (nvs at 0x9000), phy_init (phy at 0xf000), storage (spiffs at 0x110000).",
+    );
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run.rounds.map((round) => round.operation)).toEqual(["flash", "flash"]);
+    for (const round of run.rounds) {
+      expect(captureLines(round).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    }
+    const [first, second] = farm.driver.callsOf("flash");
+    // The first flash writes the build and erases the data partitions it does not write itself.
+    expect(first?.image?.parts.map((part) => part.offset)).toEqual([
+      0x1000,
+      0x8000,
+      NVS_OFFSET,
+      0xf000,
+      0x10000,
+      0x110000,
+    ]);
+    // Round 2 writes only the data partitions, erased.
+    expect(second?.image?.parts.map((part) => [part.offset, part.data.length])).toEqual([
+      [NVS_OFFSET, 0x6000],
+      [0xf000, 0x1000],
+      [0x110000, 0x10000],
+    ]);
+    expect(second?.image?.parts.every((part) => part.data.every((byte) => byte === 0xff))).toBe(true);
+  });
+
+  it("without --cold, round 2 of the same build is a warm boot", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", buildDir(), "--capture", "5s", "--repeat", "2", "--json"]);
+    expect(result.code).toBe(0);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(captureLines(run.rounds[1] as never).some((entry) => entry.text === WARM_BOOT)).toBe(true);
+  });
+
+  it("with --cold and a merged .bin, cuts the image around the data partitions and boots first every round", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      mergedFile(),
+      "--capture",
+      "5s",
+      "--repeat",
+      "2",
+      "--cold",
+      "--json",
+    ]);
+    expect(result.code).toBe(0);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    for (const round of run.rounds) {
+      expect(captureLines(round).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    }
+    const [first] = farm.driver.callsOf("flash");
+    // 0x0 to 0x9000 and 0x10000 to 0x13000 of the image, nvs and phy_init as after a first flash, the storage erased.
+    expect(first?.image?.parts.map((part) => [part.offset, part.data.length])).toEqual([
+      [0x0, 0x9000],
+      [NVS_OFFSET, 0x6000],
+      [0xf000, 0x1000],
+      [0x10000, 0x3000],
+      [0x110000, 0x10000],
+    ]);
+  });
+
+  it("refuses --cold before leasing when the erased partitions are larger than the server accepts", async () => {
+    const farm = await startFarm();
+    const huge = PARTITIONS.map((p) => (p.label === "storage" ? { ...p, size: 0x1000000 } : p));
+    const result = await by(farm, ["run", "--chip", "esp32", buildDir(huge), "--capture", "5s", "--cold"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("more than the 16777216 bytes the server accepts");
+    expect(requestsTo(result, "POST", "/api/v1/leases")).toEqual([]);
+  });
+
+  it("writes raw captures to round-N.bin with --out", async () => {
+    const farm = await startFarm();
+    const out = tempDir("by-out-");
+    const result = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      appFile(),
+      "--capture",
+      "2s",
+      "--format",
+      "raw",
+      "--out",
+      out,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe(`${join(out, "round-1.bin")}\n`);
+    expect(readFileSync(join(out, "round-1.bin"), "latin1")).toContain(`${BANNER}\r\n`);
+  });
+
+  it("prints its result with an error when the release does not answer in time", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "2s", "--json"], {
+      cleanupTimeoutMs: 200,
+      intercept: (request) =>
+        request.method === "DELETE" && request.path.startsWith("/api/v1/leases/")
+          ? new Promise<Response>(() => {})
+          : undefined,
+    });
+    expect(result.code).toBe(1);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run.released).toBe(false);
+    expect(run.error?.code).toBe("server_unreachable");
+    expect(result.stderr).toContain("did not answer /api/v1/leases/");
+    expect(result.stderr).not.toContain("unexpected failure");
+  });
+
+  it("refuses --cold after leasing when the data partitions reach past the board's flash, and releases", async () => {
+    const farm = await startFarm();
+    const far = PARTITIONS.map((p) => (p.label === "storage" ? { ...p, offset: 0x3f0000, size: 0x20000 } : p));
+    const result = await by(farm, ["run", "--chip", "esp32", buildDir(far), "--capture", "5s", "--cold"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("end at 0x410000, past the end of");
+    expect(result.stderr).toContain("4 MB flash, so --cold cannot erase them.");
+    expect(farm.driver.callsOf("flash")).toEqual([]);
+    const [lease] = await farm.leasesOf("alice");
+    expect(lease?.ended?.reason).toBe("released");
+  });
+
+  it("refuses an --out that is a file before leasing", async () => {
+    const farm = await startFarm();
+    const file = appFile();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "1s", "--out", file, "--json"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("cannot be used as a directory");
+    expect(JSON.parse(result.stdout).error.code).toBe("invalid_request");
+    expect(requestsTo(result, "POST", "/api/v1/leases")).toEqual([]);
+  });
+
+  it("refuses --repeat above 100", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "1s", "--repeat", "101"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--repeat takes 1 to 100, not 101.");
+  });
+
+  it("refuses --cold for an image without a partition table before leasing anything", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "5s", "--cold"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--cold needs the image's partition table");
+    expect(requestsTo(result, "POST", "/api/v1/leases")).toEqual([]);
+  });
+
+  it("refuses --repeat without --capture", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--repeat", "2"]);
+    expect(result.code).toBe(2);
+    expect(result.requests).toEqual([]);
+  });
+
+  it("releases the lease before main() returns when interrupted during the flash", async () => {
+    const farm = await startFarm();
+    farm.pause(true);
+    const controller = new AbortController();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "10s", "--json"], {
+      signal: controller.signal,
+      onStderr: (text) => {
+        if (text.includes("Round 1/1: flashing") && !controller.signal.aborted) {
+          setTimeout(() => controller.abort(new Interrupted("SIGINT")), 50);
+        }
+      },
+    });
+    expect(result.code).toBe(130);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run).toMatchObject({ interrupted: "SIGINT", released: true, rounds: [] });
+    expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
+    const [lease] = await farm.leasesOf("alice");
+    expect(lease?.ended?.reason).toBe("released");
+  });
+
+  it("releases the lease before exiting 130 on SIGINT", async () => {
+    const farm = await startFarm();
+    // The capture never ends while the clock stands still, so the signal arrives during the flash.
+    farm.pause(true);
+    const main = join(import.meta.dirname, "../../src/main.ts");
+    const child = spawn(process.execPath, [main, "run", "--chip", "esp32", appFile(), "--capture", "10s"], {
+      env: { ...process.env, BOARDYARD_SERVER: farm.server.url, BOARDYARD_TOKEN: "alice", HOME: tempDir("by-home-") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+    await eventually(async () => {
+      const [lease] = await farm.leasesOf("alice");
+      return lease?.state === "busy";
+    }, 10_000);
+    child.kill("SIGINT");
+    expect(await exited).toBe(130);
+    expect(stderr).toMatch(/Released lease [\w-]+\./);
+    expect(stderr).toContain("by: interrupted by SIGINT");
+    const [lease] = await farm.leasesOf("alice");
+    expect(lease?.ended?.reason).toBe("released");
+  }, 20_000);
+});

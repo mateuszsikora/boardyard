@@ -2,7 +2,7 @@
 
 For anyone setting up a working copy of boardyard to change it. It covers the toolchain, the workspace layout, the commands, CI, and releases.
 
-The repository holds the specification, the plan, the documentation tooling, the pnpm workspace of plan U1 with its four packages, and the idle firmware. `packages/shared` holds the wire contract (plan U2), and `packages/server` the server: its database layer (plan U3), the lease engine (plan U9), the runtime, HTTP app and admin CLI (plan U4), and the idle firmware's heartbeat parser (plan U14); `packages/web` and `packages/cli` are stubs. `firmware/idle` is the ESP-IDF idle firmware (plan U14). Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
+The repository holds the specification, the plan, the documentation tooling, the pnpm workspace of plan U1 with its four packages, and the idle firmware. `packages/shared` holds the wire contract (plan U2), and `packages/server` the server: its database layer (plan U3), the lease engine (plan U9), the runtime, HTTP app and admin CLI (plan U4), and the idle firmware's heartbeat parser (plan U14); `packages/cli` the `by` CLI (plan U17); `packages/web` is a stub. `firmware/idle` is the ESP-IDF idle firmware (plan U14). Each later unit of [the plan](../plan.md) adds its package's code and extends this guide.
 
 ## Setup
 
@@ -28,7 +28,7 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 | `packages/shared` | `@boardyard/shared`: the contract shared by server, CLI and UI (plan KTD1): zod schemas, error and exit codes, the operation registry. Its `package.json` exports `./src/index.ts` with no build step, and it depends on `zod` 4. What it holds is in [the API technical document](../features/api-technical.md). |
 | `packages/server` | `@boardyard/server`: the server, with the `boardyard` command (`bin`: `src/main.ts`), described in [the server technical document](../features/server-technical.md). Depends on `@boardyard/shared` (`workspace:*`), `@fastify/busboy` 3.2.6 (the streaming multipart parser of flash uploads, no dependencies, [the decision](../decisions/api.md#flash-uploads-are-parsed-as-a-stream-with-fastifybusboy)), `@serialport/bindings-cpp` 13.0.1 (the native serial port layer of `serialport`, with prebuilt binaries for Linux arm64 and x64 and macOS; its install script is denied, [the decision](../decisions/server.md#serial-ports-use-serialports-native-bindings-without-its-stream)), `better-sqlite3` 13.2.0 (prebuilt binaries, no install script), `drizzle-orm` 0.45.4, `hono` 4.13.23, `@hono/zod-openapi` 1.6.3 (routes with zod schemas and the OpenAPI document), `@hono/node-server` 2.1.11 (Node's `http` server for Hono, and its WebSocket upgrades), `ws` 8.23.1 (the WebSocket server `@hono/node-server` hands upgrades to; no install script, and its optional native add-ons are not installed), and `zod` 4.6.7, the same version as `@boardyard/shared`, so `@hono/zod-openapi` reads the shared schemas with the zod they were built with; `drizzle-kit` 0.31.11, `@types/better-sqlite3` and `@types/ws` are development dependencies, and `drizzle.config.ts` configures drizzle-kit. `openapi.json` is the generated OpenAPI document, committed. |
 | `packages/web` | `@boardyard/web`: the web UI. Stub. |
-| `packages/cli` | `@kolektiv/boardyard`, the name it will be published under: the `by` CLI and MCP server. Stub, depending only on `@boardyard/shared` (`workspace:*`). |
+| `packages/cli` | `@kolektiv/boardyard`, the name it will be published under: the `by` CLI (`bin`: `src/main.ts`), described in [the CLI technical document](../features/cli-technical.md); the MCP server will join it. Depends on `@boardyard/shared` (`workspace:*`), `smol-toml` 1.9.1 (reads `~/.config/boardyard/config.toml`; no dependencies, no native code), `ws` 8.23.1 (the `WS /events` client, which sends the bearer header on Node and Bun, plan KTD18) and `zod` 4.6.7, the version of `@boardyard/shared`. Its development dependencies are `@boardyard/server` (`workspace:*`), whose server and fakes its tests run against ([the decision](../decisions/cli.md#the-cli-is-tested-against-the-real-server-with-the-fake-driver)), and `@types/ws`. |
 | `firmware/idle` | The idle firmware, an ESP-IDF project outside the pnpm workspace, built by `firmware/idle/build.sh`; described in [the cleanup technical document](../features/cleanup-technical.md). Biome skips its C, CMake and Python files, which it does not know. |
 | `tsconfig.base.json` | Compiler settings every project extends. |
 | `tsconfig.json` | The root project: type-checks `scripts/` and `vitest.config.ts`. |
@@ -37,7 +37,7 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 | `packages/server/drizzle.config.ts` | drizzle-kit's configuration (dialect, schema file, output folder). The server's `tsconfig.json` includes it next to `src` and `test`. |
 | `.editorconfig` | UTF-8, LF, two spaces, final newline, no trailing whitespace. |
 
-Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). All packages are `private`. `packages/shared` and `packages/server` have a `typecheck` script, and `packages/server` also `start` (`node src/main.ts`), `db:generate` and `openapi`; the stubs have no scripts.
+Every `package.json` in the workspace starts at `"version": "0.0.0"`: the repository has one version for everything (plan KTD21). All packages are `private`. `packages/shared`, `packages/server` and `packages/cli` have a `typecheck` script, and `packages/server` also `start` (`node src/main.ts`), `db:generate` and `openapi`; the stub has no scripts.
 
 ### TypeScript
 
@@ -45,7 +45,7 @@ Every `package.json` in the workspace starts at `"version": "0.0.0"`: the reposi
 
 `typescript` is version 7, the native compiler, and is used only to type-check.
 
-A package is type-checked once it has a `typecheck` script. `tsc` fails on a project with no files ("No inputs were found in config file"), so the stubs have none; `packages/shared` and `packages/server` have it, and the unit that adds a package's first source file adds `"typecheck": "tsc -p tsconfig.json"` to its `package.json` ([the decision](../decisions/tooling.md#a-package-is-type-checked-once-it-has-sources)).
+A package is type-checked once it has a `typecheck` script. `tsc` fails on a project with no files ("No inputs were found in config file"), so the stub has none; `packages/shared`, `packages/server` and `packages/cli` have it, and the unit that adds a package's first source file adds `"typecheck": "tsc -p tsconfig.json"` to its `package.json` ([the decision](../decisions/tooling.md#a-package-is-type-checked-once-it-has-sources)).
 
 ### Lint and format
 
@@ -53,7 +53,7 @@ Biome 2.6 lints (the `recommended` preset), sorts imports and formats TypeScript
 
 ### Tests
 
-`pnpm test` runs Vitest 5 over the projects in `vitest.config.ts`, one per package, with `passWithNoTests`, so packages without tests (`packages/web` and `packages/cli` today) do not fail it. The documentation tooling has its own tests on `node:test` (`pnpm test:docs`), which Vitest does not run. Both are described in [the testing guide](testing.md).
+`pnpm test` runs Vitest 5 over the projects in `vitest.config.ts`, one per package, with `passWithNoTests`, so packages without tests (`packages/web` today) do not fail it. `packages/cli/vitest.config.ts` puts the CLI's project in a later group (`sequence.groupOrder: 1`): its tests start servers on a fast fake clock, and run beside the server's tests they made the event-loop lag check of `packages/server/test/serial/throughput.test.ts` fail now and then. The documentation tooling has its own tests on `node:test` (`pnpm test:docs`), which Vitest does not run. Both are described in [the testing guide](testing.md).
 
 ## Commands
 
@@ -64,7 +64,7 @@ Run from the repository root.
 | `pnpm install` | Installs the workspace. CI runs `pnpm install --frozen-lockfile`, which fails when `pnpm-lock.yaml` is out of date. |
 | `pnpm lint` | `biome check .`: lint rules, import order and formatting. Fails on any finding. |
 | `pnpm lint:fix` | `biome check --write .`: applies the formatting, the import order and the safe lint fixes. |
-| `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (`packages/shared` and `packages/server` today). |
+| `pnpm typecheck` | `tsc -p tsconfig.json` on the root project, then `pnpm -r --if-present run typecheck` in every package that has the script (`packages/shared`, `packages/server` and `packages/cli` today). |
 | `pnpm --filter @boardyard/server db:generate` | `drizzle-kit generate` in `packages/server`: writes a migration for the changes to `src/db/schema.ts` into `packages/server/drizzle/`, or prints `No schema changes, nothing to migrate` when there are none. `--name <name>` names the file. See [the server technical document](../features/server-technical.md#interfaces). |
 | `pnpm --filter @boardyard/server openapi` | `node src/main.ts openapi --out openapi.json` in `packages/server`: regenerates the committed OpenAPI document after a route or schema change; `test/api/version.test.ts` fails until it is run. |
 | `BOARDYARD_INSECURE_OPEN=1 BOARDYARD_DATA_DIR=./data BOARDYARD_PORT=8080 node packages/server/src/main.ts` | Runs a development server with its data in `./data`; see [the server user document](../features/server-user.md). |

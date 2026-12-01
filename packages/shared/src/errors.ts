@@ -218,6 +218,13 @@ export const ERRORS = {
     message: "The server could not be reached.",
     hint: "Check the server address in ~/.config/boardyard/config.toml (default boardyard.local) and the network.",
   },
+  config_invalid: {
+    status: null,
+    exit: "error",
+    retryable: false,
+    message: "The configuration file cannot be used.",
+    hint: "~/.config/boardyard/config.toml must be readable by its owner only (chmod 600) and hold server and token as TOML strings.",
+  },
 } as const satisfies Record<string, ErrorSpec>;
 
 export type ErrorCode = keyof typeof ERRORS;

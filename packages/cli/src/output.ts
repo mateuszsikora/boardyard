@@ -1,0 +1,139 @@
+// What `by` writes where (plan U17): stdout carries only the result (a lease ID or object, a board table, board
+// bytes), and with --json exactly one JSON object; progress, queue positions, reconnect notices, warnings and errors
+// go to stderr. Documented in docs/features/cli-technical.md.
+
+import {
+  type BoardyardError,
+  type Capture,
+  type LogEntry,
+  type NoMatchingBoardDetails,
+  NoMatchingBoardDetailsSchema,
+  type SelectorMismatch,
+} from "@boardyard/shared";
+
+/** The streams and environment of one `by` run; tests pass their own. */
+export type Io = {
+  stdout: (chunk: string | Uint8Array) => void;
+  stderr: (text: string) => void;
+};
+
+export class Output {
+  readonly json: boolean;
+  readonly #io: Io;
+  /** True once the result went to stdout; with --json, an error after it is not printed as a second object. */
+  #printed = false;
+
+  constructor(io: Io, json: boolean) {
+    this.#io = io;
+    this.json = json;
+  }
+
+  /** The command's result: `value` as one JSON object with --json, else `human()` (nothing when it returns ""). */
+  result(value: unknown, human: () => string | Uint8Array): void {
+    if (this.json) {
+      this.#io.stdout(`${JSON.stringify(value, null, 2)}\n`);
+      this.#printed = true;
+      return;
+    }
+    const text = human();
+    if (text.length > 0) this.#io.stdout(text);
+  }
+
+  /** Text that belongs to the result in human mode only, e.g. one round's capture while later rounds still run. */
+  stream(chunk: string | Uint8Array): void {
+    if (!this.json && chunk.length > 0) this.#io.stdout(chunk);
+  }
+
+  /** A line on stderr: progress, queue position, a warning. */
+  note(text: string): void {
+    this.#io.stderr(`${text}\n`);
+  }
+
+  /**
+   * Reports an error: on stderr as `by: <message>`, its hint and, for `no_matching_board`, what exists and the
+   * closest boards; with --json also as the error body on stdout, unless a result went there already.
+   */
+  error(error: BoardyardError): void {
+    this.#io.stderr(describeError(error));
+    if (this.json && !this.#printed) {
+      this.#io.stdout(`${JSON.stringify(error.toBody(), null, 2)}\n`);
+      this.#printed = true;
+    }
+  }
+}
+
+/** The stderr text of an error. */
+export function describeError(error: BoardyardError): string {
+  const reason = error.reason === undefined ? "" : ` (${error.reason})`;
+  const lines = [`by: ${error.message}${reason}`];
+  if (error.code === "no_matching_board") {
+    const details = NoMatchingBoardDetailsSchema.safeParse(error.details);
+    if (details.success) lines.push(...describeNoMatch(details.data));
+  }
+  if (error.hint !== "") lines.push(`hint: ${error.hint}`);
+  return `${lines.join("\n")}\n`;
+}
+
+/** What the farm has, and why each of the closest boards does not match (plan R22, AE3). */
+export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
+  const list = (values: readonly string[]) => (values.length === 0 ? "none" : values.join(", "));
+  const { available, nearMisses } = details;
+  const lines = [
+    `chips that exist: ${list(available.chips)}`,
+    `families: ${list(available.families)}; tags: ${list(available.tags)}; interfaces: ${list(available.interfaces)}`,
+  ];
+  if (nearMisses.length > 0) {
+    lines.push("closest boards:");
+    for (const miss of nearMisses) lines.push(`  ${miss.boardId}: ${miss.mismatches.map(describeMismatch).join("; ")}`);
+  }
+  return lines;
+}
+
+function describeMismatch(mismatch: SelectorMismatch): string {
+  switch (mismatch.field) {
+    case "boardId":
+      return `is ${mismatch.actual}, not ${mismatch.wanted}`;
+    case "family":
+      return mismatch.wanted === "physical"
+        ? `is a simulated board (pass --family ${mismatch.actual})`
+        : `family is ${mismatch.actual}, not ${mismatch.wanted}`;
+    case "chip":
+      return mismatch.actual === null ? "has no chip" : `chip is ${mismatch.actual}, not ${mismatch.wanted}`;
+    case "tags":
+      return `lacks the tags ${mismatch.missing.join(", ")}`;
+    case "interface":
+      return `has no ${mismatch.wanted} interface (has ${mismatch.actual.join(", ") || "none"})`;
+    case "efuse_writable":
+      return "has writable eFuses (pass --allow-efuse-writable)";
+  }
+}
+
+/**
+ * A capture as text for stdout: the board's lines (`rx`), one per line, for a `lines` capture, or the board's bytes
+ * for a `raw` one. Markers and the bytes sent to the board are left out; --json keeps them.
+ */
+export function captureText(capture: Capture): string | Uint8Array {
+  const log = capture.log;
+  if (log.format === "raw") return Buffer.from(log.data, "base64");
+  return log.entries
+    .filter((entry): entry is Extract<LogEntry, { kind: "line" }> => entry.kind === "line" && entry.dir === "rx")
+    .map((entry) => `${entry.text}\n`)
+    .join("");
+}
+
+/** Pads the columns of `rows` (the first is the header) to a table, two spaces apart. */
+export function table(rows: readonly (readonly string[])[]): string {
+  const widths: number[] = [];
+  for (const row of rows) {
+    for (const [i, cell] of row.entries()) widths[i] = Math.max(widths[i] ?? 0, cell.length);
+  }
+  return rows
+    .map((row) =>
+      row
+        .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i] ?? 0)))
+        .join("  ")
+        .trimEnd(),
+    )
+    .map((line) => `${line}\n`)
+    .join("");
+}

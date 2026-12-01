@@ -10,7 +10,10 @@ import type { Clock } from "../clock.ts";
 /** What a capture needs of the board's logical port. */
 export interface CapturePort {
   readonly baud: number;
-  /** False when the port refuses the change (a driver operation holds it, or it is closed). */
+  /**
+   * False when the port refuses the change (a driver operation holds it, or it is closed). True for the rate it
+   * already has, without a change.
+   */
   setBaud(baud: number): boolean;
   subscribe(listener: (chunk: Uint8Array) => void): () => void;
   /** Reads bytes as they arrive, not coalesced, until the returned function is called. */
@@ -73,7 +76,8 @@ export type CaptureWindowOptions = {
 export async function recordWindow(options: CaptureWindowOptions): Promise<LogCursor> {
   const { port, clock, settings, signal } = options;
   const setBaud = (baud: number) => {
-    if (port.baud !== baud && !port.setBaud(baud)) throw new Error(`the port refused the baud rate ${baud}`);
+    // The port itself skips a rate it already has, and applies again one its transport refused.
+    if (!port.setBaud(baud)) throw new Error(`the port refused the baud rate ${baud}`);
   };
   const before = port.baud;
   setBaud(settings.bootBaud);
@@ -98,7 +102,7 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
     try {
       from = await options.reset();
     } catch (error) {
-      if (port.baud !== before) port.setBaud(before);
+      port.setBaud(before);
       throw error;
     }
     const elapsed = () => clock.monotonic() - start;

@@ -233,7 +233,7 @@ describe("LogicalPort", () => {
     expect(entries(await read("lines"))).toEqual(["[baud 921600]"]);
   });
 
-  it("applies a repeated baud rate to the transport but records a marker only when the rate changes", async () => {
+  it("skips a rate the port already has, and records a marker only when the rate changes", async () => {
     const { transports, port, read } = await setup();
     expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
     expect(port.setBaud(921600)).toBe(true);
@@ -241,13 +241,11 @@ describe("LogicalPort", () => {
     expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
     expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
     await port.settled();
+    // Each transport call flushes the tty, so a rate the port already has never reaches it.
     expect(transports.calls.slice(1)).toEqual(
-      [DEFAULT_BAUD, 921600, 921600, DEFAULT_BAUD, DEFAULT_BAUD].map((baud) => ({
-        path: "/dev/ttyACM0",
-        op: "baud",
-        baud,
-      })),
+      [921600, DEFAULT_BAUD].map((baud) => ({ path: "/dev/ttyACM0", op: "baud", baud })),
     );
+    expect(port.baud).toBe(DEFAULT_BAUD);
     expect(entries(await read("lines"))).toEqual(["[baud 921600]", `[baud ${DEFAULT_BAUD}]`]);
   });
 
@@ -265,12 +263,36 @@ describe("LogicalPort", () => {
     port.setBaud(921600);
     await port.settled();
     expect(refused).toBe(true);
+    // The later change to 921600 succeeded after the refusal, so setting it again is skipped.
+    expect(port.setBaud(921600)).toBe(true);
+    await port.settled();
     expect(transports.calls.filter((call) => call.op === "baud").map((call) => call.baud)).toEqual([
       921600,
       DEFAULT_BAUD,
       921600,
     ]);
     expect(entries(await read("lines"))).toEqual(["[baud 921600]"]);
+  });
+
+  it("applies a rate again when the transport refused it the first time", async () => {
+    const { transports, port, read } = await setup();
+    let refuse = true;
+    transports.listen((call) => {
+      if (call.op === "baud" && refuse) {
+        refuse = false;
+        throw new Error("unsupported rate");
+      }
+    });
+    expect(port.setBaud(9600)).toBe(true);
+    await port.settled();
+    expect(entries(await read("lines"))).toEqual([]);
+    expect(port.setBaud(9600)).toBe(true);
+    await port.settled();
+    expect(transports.calls.filter((call) => call.op === "baud")).toHaveLength(2);
+    expect(entries(await read("lines"))).toEqual(["[baud 9600]"]);
+    expect(port.setBaud(9600)).toBe(true);
+    await port.settled();
+    expect(transports.calls.filter((call) => call.op === "baud")).toHaveLength(2);
   });
 
   it("records no marker for the unchanged rate while the device is gone, nor on its return", async () => {

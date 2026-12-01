@@ -57,6 +57,10 @@ class SerialportTransport implements SerialTransport {
   #coalescing = true;
   /** Set while the read loop waits between reads, when no read is pending; aborting it ends the wait. */
   #wait: AbortController | null = null;
+  /** True while a read of the loop is pending; between reads, the bytes that arrive wait in the kernel. */
+  #reading = false;
+  /** Set while a rate change runs; the read loop starts no read until it settles. */
+  #paused: Promise<void> | null = null;
 
   constructor(path: string, port: BindingPort, handlers: TransportHandlers, coalesceMs: number) {
     this.path = path;
@@ -125,8 +129,30 @@ class SerialportTransport implements SerialTransport {
     });
   }
 
-  setBaud(baud: number): Promise<void> {
-    return this.#port.update({ baudRate: baud });
+  /**
+   * Changes the rate. The bindings discard both directions of the tty when they change it (`tcflush(TCIOFLUSH)`),
+   * so when no read of the loop is pending, what the kernel holds is read first and handed to `data`, and the loop
+   * starts no read until the change is done: bytes the board sent before the change are not lost. Rejects once
+   * `close()` was called.
+   */
+  async setBaud(baud: number): Promise<void> {
+    const previous = this.#paused;
+    let release = () => {};
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#paused = paused;
+    try {
+      await previous;
+      // Closing reads the tty itself, and a flush now would discard what it has not read yet.
+      if (this.#closing !== undefined) throw new Error("The tty is closed.");
+      if (!this.#reading) await this.#drain();
+      // In the descriptor's queue, so the flush comes after any read already queued there.
+      await this.#withDescriptor(() => this.#port.update({ baudRate: baud }));
+    } finally {
+      if (this.#paused === paused) this.#paused = null;
+      release();
+    }
   }
 
   setLines(lines: LineState): Promise<void> {
@@ -140,15 +166,16 @@ class SerialportTransport implements SerialTransport {
 
   close(): Promise<void> {
     if (this.#closing === undefined) {
-      // Bytes that arrived while the loop waited are still in the kernel, which drops them when the descriptor
-      // closes: read them first. Setting #closing first keeps the loop from starting another read meanwhile.
-      const drained = this.#port.isOpen && this.#wait !== null ? this.#drain() : Promise.resolve();
+      // Bytes that arrived while no read was pending (the loop waited, or paused for a rate change) are still in the
+      // kernel, which drops them when the descriptor closes: read them first. Setting #closing first keeps the loop
+      // from starting another read meanwhile.
+      const drained = this.#port.isOpen && !this.#reading ? this.#drain() : Promise.resolve();
       this.#closing = drained.then(() => (this.#port.isOpen ? this.#port.close() : undefined));
     }
     return this.#closing.then(() => this.#finish(null));
   }
 
-  /** Reads what the tty holds now, without waiting for more; only while no read of the loop is pending. */
+  /** Reads what the tty holds now, without waiting for more; only while no read of the loop is pending or starts. */
   async #drain(): Promise<void> {
     const buffer = Buffer.alloc(READ_BUFFER_BYTES);
     for (let i = 0; i < DRAIN_READS; i++) {
@@ -168,7 +195,15 @@ class SerialportTransport implements SerialTransport {
     const buffer = Buffer.alloc(READ_BUFFER_BYTES);
     for (;;) {
       try {
-        const { bytesRead } = await this.#port.read(buffer, 0, buffer.length);
+        while (this.#paused !== null) await this.#paused;
+        if (this.#closing !== undefined) return;
+        this.#reading = true;
+        let bytesRead: number;
+        try {
+          ({ bytesRead } = await this.#port.read(buffer, 0, buffer.length));
+        } finally {
+          this.#reading = false;
+        }
         if (bytesRead > 0) {
           this.#handlers.data(new Uint8Array(buffer.subarray(0, bytesRead)));
           if (this.#coalescing && this.#coalesceMs > 0) {

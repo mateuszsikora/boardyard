@@ -5,7 +5,13 @@
 // present and on which tty, which `GET /boards` shows. Board rows are written through the lease engine's
 // scheduler, and leases end through the engine. Documented in docs/features/boards-technical.md.
 
-import type { BoardInterface, Fingerprint, InterfaceType, LeaseMode } from "@boardyard/shared";
+import {
+  type BoardInterface,
+  type Fingerprint,
+  type InterfaceType,
+  type LeaseMode,
+  SIM_FAMILY,
+} from "@boardyard/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { boardViews, TUNNEL_ORDER } from "../api/boards.ts";
 import { type Clock, systemClock, type TimeoutHandle } from "../clock.ts";
@@ -280,9 +286,10 @@ export class BoardRegistry implements BoardPresence {
    * so it becomes `offline` too, and `probing` when its probe starts.
    */
   reconcile(): void {
-    const rows = this.#repo.db.select({ id: board.id, status: board.status }).from(board).all();
+    const rows = this.#repo.db.select({ id: board.id, status: board.status, family: board.family }).from(board).all();
     for (const row of rows) {
-      if (this.isPresent(row.id) || row.status === "offline" || row.status === "tainted") continue;
+      if (row.family === SIM_FAMILY || this.isPresent(row.id) || row.status === "offline" || row.status === "tainted")
+        continue;
       const active = activeLeaseOf(this.#repo.db, row.id);
       if (active !== null && active.mode !== "hold") continue;
       this.#guard(() => this.#engine.setBoardStatus(row.id, "offline"));

@@ -45,6 +45,7 @@ export async function apiSetup() {
   const app = createApp({
     resolve: bearerResolver,
     services: {
+      dataDir: base.dataDir,
       repo: base.repo,
       engine: base.engine,
       events,

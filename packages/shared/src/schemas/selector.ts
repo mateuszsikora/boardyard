@@ -11,6 +11,7 @@ import {
   FamilySchema,
   type InterfaceType,
   InterfaceTypeSchema,
+  SIM_FAMILY,
   TagSchema,
 } from "./common.ts";
 
@@ -174,6 +175,8 @@ export function selectorMismatches(selector: Selector, board: MatchableBoard): S
     if (selector.boardId !== board.id)
       mismatches.push({ field: "boardId", wanted: selector.boardId, actual: board.id });
   } else {
+    if (selector.family === undefined && board.family === SIM_FAMILY)
+      mismatches.push({ field: "family", wanted: "physical", actual: SIM_FAMILY });
     if (selector.family !== undefined && selector.family !== board.family) {
       mismatches.push({ field: "family", wanted: selector.family, actual: board.family });
     }

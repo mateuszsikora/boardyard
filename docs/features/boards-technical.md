@@ -426,3 +426,7 @@ The lease retains the verified CDC descriptor and its expiry after the power res
 
 
 A successful MAC read on USB-Serial/JTAG also starts the final re-enumeration grace period. If the ROM tty disappears after HTTP success and a new CDC tty appears on the same USB path during that period, the server pins the original slot again and reads the MAC through CDC. The firmware’s USB serial and the chip MAC identify different things. The CDC tty joins the existing tunnel only after the MAC matches. A confirmed mismatch ends the lease as `board_replaced`.
+
+## Simulated boards
+
+Physical-device reconciliation skips the sim family. The virtual board fingerprint kind is `sim-mac`, keeping its ID and history independent of a physical board with the same MAC. See [simulated boards](sim-boards-technical.md).

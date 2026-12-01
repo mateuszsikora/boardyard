@@ -3,6 +3,8 @@
 name: CI
 
 on:
+  schedule:
+    - cron: "25 2 * * *"
   pull_request:
   push:
     branches: [main]
@@ -84,3 +86,48 @@ jobs:
           name: idle-firmware
           path: firmware/idle/dist
           if-no-files-found: error
+
+  sim-e2e:
+    needs: firmware
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32s3"]' || '["esp32","esp32s3","esp32c3","esp32c6"]') }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v7
+        with:
+          name: idle-firmware
+          path: firmware/idle/dist
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install esp32sim, ROM ELFs and esptool
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          work=$(mktemp -d)
+          echo "SIM_TOOLS_DIR=$work" >> "$GITHUB_ENV"
+          cd "$work"
+          bundle=esp32sim-0.4.0-linux-x86_64
+          curl -fsSL --retry 3 "https://github.com/mikroverk/esp32sim/releases/download/v0.4.0/$bundle.tar.gz" -o sim.tar.gz
+          echo "9c8a963cc2945c127e96726104ff48129b2122032ddc532726ffdbd400ad6849  sim.tar.gz" | sha256sum -c -
+          tar xzf sim.tar.gz
+          sh "$bundle/tools/fetch-rom-elfs.sh" "$work/roms"
+          python3 -m venv esptool
+          esptool/bin/pip install 'https://files.pythonhosted.org/packages/source/e/esptool/esptool-5.7.0.tar.gz#sha256=cc5e66bfa7e0e01ac814c12618abf56e2d793d92827820f65755c6c128034da5'
+          echo "$work/$bundle" >> "$GITHUB_PATH"
+          echo "$work/esptool/bin" >> "$GITHUB_PATH"
+          echo "ESP32SIM_ROM_DIR=$work/roms" >> "$GITHUB_ENV"
+      - run: pnpm test:e2e
+        env:
+          SIM_CHIP: ${{ matrix.chip }}
+      - if: always() && env.SIM_TOOLS_DIR != ''
+        run: rm -rf -- "$SIM_TOOLS_DIR"

@@ -17,3 +17,7 @@ When the lease ends, a JSON text message of type `lease.ended` carries the lease
 ## See also
 
 [Leases, tickets and the queue](leases-user.md) · [Session logs](serial-logs-user.md)
+
+## Simulated boards
+
+The lease tunnel also serves the virtual UART of a simulated board. See [simulated boards](sim-boards-user.md).

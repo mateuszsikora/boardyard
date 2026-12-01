@@ -62,8 +62,9 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `expired_idle` | Nothing named it for `idleTimeout` seconds. |
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
 | `revoked_by_user` | The farm owner ended it. |
+| `board_error` | A board failed, including when a leased simulator could not start or its process exited. |
 
-The contract has more reasons (`board_removed`, `board_replaced`, `board_error`, `server_restart`, `expired_until`) that this server does not give yet: it does not detect boards so far, and has no long leases.
+The contract also defines `board_removed`, `board_replaced`, `server_restart` and `expired_until`.
 
 An ended lease never comes back: every call on it answers `410` `lease_ended` with the reason, for example `The lease has ended: expired_idle.` A second release of the same lease answers `lease_ended` with `reason` `released`, which means your release had already worked. Another token's lease answers `403` `lease_not_owned`, even with its ID.
 
@@ -72,3 +73,7 @@ An ended lease never comes back: every call on it answers `410` `lease_ended` wi
 - [API](api-user.md): every route, events, and the error format
 - [Admin CLI](admin-cli-user.md): the owner's view of every lease, force release, and the lease settings
 - [Leases, tickets and the queue: technical](leases-technical.md)
+
+## Simulated boards
+
+Request `family: "sim"` or a specific simulated board ID to lease a simulator. A chip-only request matches physical boards. If the farm has no matching physical board, the request returns `no_matching_board`. A busy matching physical board can cause the request to queue. See [simulated boards](sim-boards-user.md).

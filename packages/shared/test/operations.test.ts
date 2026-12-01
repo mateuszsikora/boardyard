@@ -52,9 +52,9 @@ describe("operation registry", () => {
 
   it("lets a client resend every route but reset, power and flash, and createLease only with a key", () => {
     const by = (rule: OperationSpec["resend"]) => OPERATIONS.filter((o) => o.resend === rule).map((o) => o.id);
-    expect(by("never")).toEqual(["resetBoard", "powerBoard", "flashBoard"]);
+    expect(by("never")).toEqual(["resetBoard", "powerBoard", "flashBoard", "defineSimBoard"]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
-    expect(by("safe")).toHaveLength(OPERATIONS.length - 4);
+    expect(by("safe")).toHaveLength(OPERATIONS.length - 5);
   });
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
@@ -90,6 +90,9 @@ describe("operation registry", () => {
       "forceReleaseLease",
       "getSettings",
       "updateSettings",
+      "defineSimBoard",
+      "listSimBoards",
+      "removeSimBoard",
       "getLogUsage",
       "updateLogLimits",
     ]);

@@ -74,3 +74,9 @@ An owner can read `GET /api/v1/settings/logs` to see the bytes used by session l
 - [API contract: technical](api-technical.md)
 - [Admin CLI](admin-cli-user.md)
 - [Server](server-user.md)
+
+## Simulated boards
+
+Owners can define, list and remove simulated boards at `/api/v1/sim-boards`. See [simulated boards](sim-boards-user.md).
+
+When a simulator is excluded from a chip-only request, its family mismatch reports `wanted: "physical"`. This diagnostic describes the default selection policy. Use `family: "sim"` to request simulation.

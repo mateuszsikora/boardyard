@@ -10,6 +10,7 @@
 import {
   BoardStatusSchema,
   type ErrorCode,
+  ESP_CHIPS,
   EventLevelSchema,
   FingerprintSchema,
   InterfaceTypeSchema,
@@ -123,6 +124,15 @@ export const board = sqliteTable(
   },
   (t) => [uniqueIndex("board_fingerprint").on(t.fingerprintKind, t.fingerprintValue)],
 );
+
+export const simBoard = sqliteTable("sim_board", {
+  id: text("id")
+    .primaryKey()
+    .references(() => board.id),
+  chip: text("chip", { enum: ESP_CHIPS }).notNull(),
+  mac: text("mac").notNull().unique(),
+  image: text("image").notNull(),
+});
 
 /** One USB serial interface of a board, in a slot (plan KTD4). Presence and the tty are runtime state. */
 export const boardInterface = sqliteTable(

@@ -614,14 +614,17 @@ export class LeaseEngine {
    */
   setBoardStatus(boardId: string, status: BoardStatus, detail: string | null = null): void {
     this.#assertRunning();
-    this.#scheduler.run("setBoardStatus", (ctx) => {
-      const row = ctx.tx.select({ needsCleanup: board.needsCleanup }).from(board).where(eq(board.id, boardId)).get();
-      if (row === undefined) throw new BoardyardError("not_found", { message: `No board ${boardId}.` });
-      const cleanFirst = row.needsCleanup && RETURNS_TO_POOL.has(status);
-      this.#setBoardStatus(ctx, boardId, cleanFirst ? "cleaning" : status, cleanFirst ? null : detail);
-      if (cleanFirst) ctx.effect(() => this.#startCleanup(boardId, null));
-      this.#afterBoardsChanged(ctx);
-    });
+    this.#scheduler.run("setBoardStatus", (ctx) => this.transitionBoard(ctx, boardId, status, detail));
+  }
+
+  /** Change availability atomically with a registry or owner operation. */
+  transitionBoard(ctx: CommandContext, boardId: string, status: BoardStatus, detail: string | null = null): void {
+    const row = ctx.tx.select({ needsCleanup: board.needsCleanup }).from(board).where(eq(board.id, boardId)).get();
+    if (row === undefined) throw new BoardyardError("not_found", { message: `No board ${boardId}.` });
+    const cleanFirst = row.needsCleanup && RETURNS_TO_POOL.has(status);
+    this.#setBoardStatus(ctx, boardId, cleanFirst ? "cleaning" : status, cleanFirst ? null : detail);
+    if (cleanFirst) ctx.effect(() => this.#startCleanup(boardId, null));
+    this.#afterBoardsChanged(ctx);
   }
 
   /** Re-evaluates the queue after a change to boards made outside setBoardStatus (settings, a new board). */

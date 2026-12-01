@@ -14,6 +14,8 @@ export type TransportOpenOptions = {
 };
 
 export type TransportHandlers = {
+  /** A virtual UART applied a reset pulse. */
+  reset?(kind: "run" | "bootloader"): void;
   /** Bytes from the board, in order. The transport does not reuse the array after the call. */
   data(chunk: Uint8Array): void;
   /**

@@ -123,7 +123,8 @@ Principals are the shared `Owner` (`{ kind: "token" | "owner", name }`); the pri
 | `heartbeatTicket(owner, id)` | See The queue and the claim above. |
 | `cancelTicket(owner, id)` | Leaves the queue; a granted ticket is returned unchanged with its `leaseId`, so a client that gives up can release it (plan KTD11). |
 | `removeTicket(id, by = "owner")` | The same for the owner or token revocation (`token_revoked`, `token_expired`), without an owner check. |
-| `setBoardStatus(id, status, detail?)` | See Boards from outside. |
+| `setBoardStatus(id, status, detail?)` | Opens a scheduler command. See Boards from outside. |
+| `transitionBoard(ctx, id, status, detail?)` | Uses the caller’s active `scheduler.run` transaction for the status change, event and queue evaluation. If cleanup is required, the command schedules it to start after commit. |
 | `boardsChanged()` | Re-evaluates the queue. |
 | `onLeaseEnded(listener)` | Adds a lease-end listener; returns the function that removes it. |
 | `setCleanupHandler(handler)` | Replaces the cleanup handler. |
@@ -186,3 +187,9 @@ Not covered: the `starving` and `allocating` ticket states and the `busy` and `r
 - [Invariants](../invariants.md) 1 to 6.
 
 The tunnel reports connections and traffic to `TunnelActivity`. Its decoder consults `LeaseEngine.acceptsTunnelInput` before applying data or settings while the lease is busy or power cycling.
+
+## Simulated boards
+
+The shared selector excludes the sim family from implicit family matches. The allocator includes a UART interface for each sim candidate. See [simulated boards](sim-boards-technical.md).
+
+The cleanup handler must await simulator release before it returns a simulated board to the pool. A replacement cleanup pipeline (U15) must retain that step so each new lease starts with the owner image.

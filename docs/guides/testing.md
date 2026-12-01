@@ -2,7 +2,7 @@
 
 For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
-Today there are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, and the tests of the repository tooling in `scripts/`. The other test layers for the product (unit tests on fakes, end-to-end tests against esp32sim, the hardware checklist) are described in plan KTD15 and arrive with the implementation units of [the plan](../plan.md).
+There are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, the esp32sim acceptance tests, and the tests of the repository tooling in `scripts/`. The hardware checklist is tracked in [the plan](../plan.md).
 
 ## Packages
 
@@ -11,6 +11,10 @@ Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one pro
 ## Idle firmware
 
 `firmware/idle/build.sh` runs `firmware/idle/test/qemu_smoke.py` after it builds the images, inside the ESP-IDF container, so it needs Docker and nothing else; `IDLE_SKIP_QEMU=1` skips it. It boots the esp32, esp32c3 and esp32s3 images in Espressif's QEMU and checks the heartbeat, `ping` and `identify` on UART0. What it covers and what it cannot is in [the cleanup technical document](../features/cleanup-technical.md#tests). CI runs it in the `firmware` job of `.github/workflows/ci.yml`, only when the images are not in the cache.
+
+## Simulated boards
+
+Run `pnpm test:e2e` with the native simulator, ROM ELFs, esptool and idle images installed. Use `SIM_CHIP=esp32s3 pnpm test:e2e` for the PR configuration. See the [simulator test setup](../features/sim-boards-technical.md).
 
 ## Repository tooling
 

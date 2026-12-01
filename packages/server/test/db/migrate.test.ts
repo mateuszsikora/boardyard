@@ -20,6 +20,7 @@ const TABLES = [
   "operation",
   "resource",
   "setting",
+  "sim_board",
   "slot",
   "ticket",
   "ticket_item",

@@ -88,3 +88,7 @@ As a user other than the server's: `boardyard admin: Permission denied on /data/
 
 - [Admin CLI: technical](admin-cli-technical.md)
 - [Server: configuration](server-user.md)
+
+## Simulated boards
+
+Use `boardyard admin sim list`, `sim add <chip> <mac> <image>` or `sim remove <board id>`. The image is a filename under the server’s `sim-images/` directory. See [simulated boards](sim-boards-user.md).

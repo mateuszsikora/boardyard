@@ -2,7 +2,7 @@
 // transaction or database to query, so the engine's commands read and write in one transaction. Documented in
 // docs/features/leases-technical.md.
 
-import type { BoardStatus, Owner, Selector, TicketState } from "@boardyard/shared";
+import { type BoardStatus, type Owner, type Selector, SIM_FAMILY, type TicketState } from "@boardyard/shared";
 import { and, asc, desc, eq, gt, inArray, isNull, max, sql } from "drizzle-orm";
 import { IDEMPOTENCY_KEY_TTL_MS, type Queryable } from "../db/repository.ts";
 import {
@@ -78,7 +78,7 @@ export function loadBoards(q: Queryable): CandidateBoard[] {
     recoverable: row.recoverable,
     needsCleanup: row.needsCleanup,
     tags: row.tags ?? [],
-    interfaces: interfaces.get(row.id) ?? [],
+    interfaces: row.family === SIM_FAMILY ? [{ type: "uart" as const }] : (interfaces.get(row.id) ?? []),
     capabilities: { efuse_writable: row.efuseProtection === false },
     excluded: row.excluded ?? false,
     lease: leases.get(row.id) ?? null,

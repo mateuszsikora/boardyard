@@ -18,19 +18,21 @@ import { SERVER_VERSION } from "./api/version.ts";
 import { createApp, type Services } from "./app.ts";
 import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
 import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
-import { BoardRegistry } from "./boards/registry.ts";
+import { activeLeaseOf, BoardRegistry } from "./boards/registry.ts";
 import { type Clock, systemClock } from "./clock.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/client.ts";
 import { MigrationError } from "./db/migrate.ts";
 import { Repository } from "./db/repository.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
+import { LeasedSimBoards } from "./devices/sim/leased-boards.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
 import type { Driver } from "./drivers/contract.ts";
 import { EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
+import { resetOnlyCleanup } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import { PowerService } from "./power/service.ts";
@@ -68,6 +70,7 @@ export type RunningServer = {
   readonly devices: DeviceSource | null;
   /** Turns device events into boards (plan U6). */
   readonly boards: BoardRegistry;
+  readonly sims: LeasedSimBoards;
   readonly recordings: LeaseRecordings;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
@@ -145,6 +148,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let engine: LeaseEngine | undefined;
   let devices: DeviceSource | undefined;
   let boards: BoardRegistry | undefined;
+  let sims: LeasedSimBoards | undefined;
   let recordings: LeaseRecordings | undefined;
   let power: PowerService | undefined;
   let events: EventBus | undefined;
@@ -177,13 +181,23 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     await boards?.settled();
     engine?.stop();
     await recordings?.close();
+    await sims?.close();
     database?.close();
   };
 
   try {
     database = await openDatabase({ dataDir: config.dataDir });
     const repo = new Repository(database.db);
+    const simulated = new LeasedSimBoards(repo.db, config.dataDir, (id, detail) => {
+      if (closing || !engine) return;
+      const lease = activeLeaseOf(repo.db, id);
+      if (!lease) return;
+      engine.setBoardStatus(id, "error", detail);
+      engine.endLease(lease.id, "board_error", { boardId: id, detail });
+    });
+    sims = simulated;
     engine = new LeaseEngine({
+      cleanup: resetOnlyCleanup((id) => simulated.release(id)),
       repo,
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       onError: (error) => logger.error("lease engine:", error),
@@ -209,8 +223,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       engine,
       logger,
       clock: options.clock ?? systemClock,
-      open: options.openTransport ?? openSerialportTransport,
-      preferredInterface: (boardId) => registry.preferredInterface(boardId),
+      open: (settings, handlers) =>
+        settings.path.startsWith("sim:")
+          ? simulated.open(settings, handlers)
+          : (options.openTransport ?? openSerialportTransport)(settings, handlers),
+      preferredInterface: (boardId) => registry.preferredInterface(boardId) ?? simulated.device(boardId),
     });
     recordings = serial;
     const reset = async (id: string, boardId: string, kind: ResetKind, abort?: AbortSignal, slotId?: string) => {
@@ -279,7 +296,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     registry.reconcile();
     power.recover(logger);
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
+
     const services: Services = {
+      dataDir: config.dataDir,
       power,
       tunnel,
       repo,
@@ -309,6 +328,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       repo,
       devices: devices ?? null,
       boards: registry,
+      sims: simulated,
       recordings: serial,
       events,
       close,

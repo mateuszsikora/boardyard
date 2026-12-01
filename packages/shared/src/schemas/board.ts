@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   BoardIdSchema,
   ChipSchema,
+  ESP_CHIPS,
   FamilySchema,
   InterfaceTypeSchema,
   LeaseEndReasonSchema,
@@ -86,9 +87,9 @@ export type CapabilityName = z.infer<typeof CapabilityNameSchema>;
 export const BoardInterfaceSchema = z
   .object({
     type: InterfaceTypeSchema,
-    slot: SlotIdSchema,
-    vid: UsbIdSchema,
-    pid: UsbIdSchema,
+    slot: SlotIdSchema.nullable(),
+    vid: UsbIdSchema.nullable(),
+    pid: UsbIdSchema.nullable(),
     serial: z.string().nullable().describe("USB serial number, when the device reports one."),
     tty: z.string().nullable().describe("Device node on the server, e.g. /dev/ttyACM0; null while absent."),
     present: z.boolean(),
@@ -99,7 +100,7 @@ export type BoardInterface = z.infer<typeof BoardInterfaceSchema>;
 /** A strong fingerprint (MAC, unique USB serial) roams across slots; a `slot` fingerprint is bound to its slot. */
 export const FingerprintSchema = z
   .object({
-    kind: z.enum(["mac", "usb-serial", "slot"]),
+    kind: z.enum(["mac", "usb-serial", "slot", "sim-mac"]),
     value: z.string(),
   })
   .meta({ id: "Fingerprint" });
@@ -223,3 +224,14 @@ export const SlotSchema = z
   })
   .meta({ id: "Slot" });
 export type Slot = z.infer<typeof SlotSchema>;
+
+export const SimBoardRequestSchema = z.strictObject({
+  chip: z.enum(ESP_CHIPS),
+  mac: z.string().regex(/^(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}$/),
+  image: z
+    .string()
+    .max(255)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.bin$/)
+    .describe("Filename under the server's sim-images directory"),
+});
+export const SimBoardDefinitionSchema = z.object({ ...SimBoardRequestSchema.shape, id: BoardIdSchema });

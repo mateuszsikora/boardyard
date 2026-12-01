@@ -99,3 +99,7 @@ The server remembers each hub by where it is plugged in and its vendor and produ
 - [Server](server-user.md)
 
 The board's `capabilities.power_cycle` distinguishes a serial reset (`emulated`) from a switched slot (`real`). See [power control](power-user.md) for the lease request and return timeout.
+
+## Simulated boards
+
+Simulated boards appear with family `sim`, a recoverable virtual UART and the ESP capabilities. Their USB IDs and physical slot are null. See [simulated boards](sim-boards-user.md).

@@ -611,7 +611,7 @@ void app_main(void) {
 #endif
 
   uint8_t mac[6] = {0};
-  esp_efuse_mac_get_default(mac);
+  ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_EFUSE_FACTORY));
   char sector[12];
   if (s_self_test.sector < 0)
     snprintf(sector, sizeof(sector), "none");

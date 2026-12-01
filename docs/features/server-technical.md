@@ -15,7 +15,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 | `src/db/migrate.ts` | `migrateDatabase`, `pendingMigrations`, `MigrationError`, `MIGRATIONS_FOLDER`, `MIGRATIONS_TABLE`. |
 | `src/db/backup.ts` | `backupDatabase`, `listBackups`, `pruneBackups`, `backupFileName`, `BACKUP_DIR`, `KEPT_BACKUPS`. |
 | `src/db/repository.ts` | The `Repository` class (transactions, settings, retention), `EVENT_RETENTION_MS`, `IDEMPOTENCY_KEY_TTL_MS`, and the `Transaction` and `Queryable` types. |
-| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), `0002_session_log_gaps.sql` (records failed segment tails), `0003_sim_boards.sql` (simulated board definitions), and `meta/_journal.json` with one snapshot per migration. |
+| `drizzle/` | The migrations drizzle-kit generated from `schema.ts`: `0000_initial.sql`, `0001_ticket_end_reason.sql` (adds `ticket.end_reason`), `0002_session_log_gaps.sql` (records failed segment tails), `0003_lease_power_slot.sql` (stores the target slot and pending power recovery on each lease item), `0004_sim_boards.sql` (simulated board definitions), and `meta/_journal.json` with one snapshot per migration. |
 | `src/clock.ts` | `Clock`, `systemClock`, `FakeClock`, `TimeoutHandle` and `MAX_TIMEOUT_MS` (see [Clock](#clock)). |
 | `drizzle.config.ts` | drizzle-kit's configuration: dialect `sqlite`, schema `./src/db/schema.ts`, output `./drizzle`. |
 
@@ -60,6 +60,8 @@ The security headers are Hono's `secureHeaders` with `Content-Security-Policy: d
 6. Logs `openModeWarning(url)` at `warn` and `boardyard <version> listening on <url>; admin socket <path>` at `info`, where `url` is `http://<address>:<port>` as bound (an IPv6 address in brackets).
 
 It resolves to a `RunningServer`: `url`, `port` (the bound one, useful with port 0), `adminSocket`, `engine`, `repo`, `devices` (the device source, or null), `boards` (the board registry), `events`, and `close()`. `close()` first closes the event bus (each `WS /events` subscriber gets `1001`) and every other WebSocket with `1001` and `The server is shutting down.`, because the HTTP server's close waits for upgraded sockets. It waits up to `WEBSOCKET_CLOSE_GRACE_MS` (1000 ms) for the clients to answer, then terminates the sockets left (a dead network, a client that stopped reading), and terminates any upgrade that completes during the shutdown, so no client can hold it up. Then it closes the admin socket and the HTTP server (ending open connections), stops the device source and the board registry (`stop`: its re-enumeration windows are cleared and its probes and eFuse reads aborted; `close` waits for them to return with `settled`), then the engine, closes serial ports and flushes session logs before closing the database. It runs once: a second call returns the same promise. A failure in steps 3 to 6 runs `close()` (closing what was opened so far) before rethrowing.
+
+The recording service starts log retention with the disk guard and waits for an in-flight sweep before closing the database. Retention uses the data directory and the same SQLite segment index as the recording service.
 
 ### The database
 
@@ -227,6 +229,8 @@ Not covered: the signal handling of `boardyard serve` (the tests call `startServ
 - [Server and database decisions](../decisions/server.md).
 - [The development guide](../guides/development.md): commands and workspace.
 
+The server constructs a shared `PowerService` for both HTTP apps. It uses the lease recording's logical port and the board registry's driver for reset and fingerprint verification. Shutdown drains power operations before closing the database. See [slot power backends](power-technical.md).
+
 ## Simulated boards
 
-Migration `0003_sim_boards.sql` stores the board ID, chip, MAC and initial image filename in `sim_board`. Closing the server also closes the RFC2217 listeners and simulator processes. See [simulated boards](sim-boards-technical.md).
+Migration `0004_sim_boards.sql` stores the board ID, chip, MAC and initial image filename in `sim_board`. Closing the server also closes the RFC2217 listeners and simulator processes. See [simulated boards](sim-boards-technical.md).

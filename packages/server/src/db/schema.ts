@@ -256,6 +256,9 @@ export const leaseItem = sqliteTable(
     resourceId: text("resource_id").references(() => resource.id),
     /** The selector the item was granted for, as the request sent it. */
     selector: text("selector", { mode: "json" }).$type<Selector>().notNull(),
+    /** The slot this lease must restore after a power action. */
+    powerSlotId: text("power_slot_id").references(() => slot.id),
+    powerRestorePending: flag("power_restore_pending").notNull().default(false),
     /** Set once the agent flashed through the tunnel; cleanup then erases the whole flash (plan U12, U15). */
     tunnelFlashed: flag("tunnel_flashed").notNull().default(false),
     baud: integer("baud"),

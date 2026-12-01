@@ -120,8 +120,8 @@ describe("responses", () => {
 /** WebSocket routes, which OpenAPI cannot describe: none of them is in the document. */
 const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents"];
 
-/** HTTP routes of the registry that later units serve: power (plan U16), reset, flash and log reads (plan U13). */
-const NOT_SERVED_YET = ["resetBoard", "powerBoard", "flashBoard", "readLog"];
+/** HTTP routes of the registry that later units serve: reset, flash and log reads (plan U13). */
+const NOT_SERVED_YET = ["resetBoard", "flashBoard", "readLog"];
 
 describe("the OpenAPI document", () => {
   it("is served at /api/v1/openapi.json with every HTTP route of the registry, WebSocket routes excepted", async () => {

@@ -112,7 +112,10 @@ export type LeaseEngineOptions = {
   newId?: (kind: "lease" | "ticket") => string;
 };
 
+const explicitLeaseState = Symbol("explicit lease state");
+
 type LeaseRuntime = {
+  activities: Map<symbol, RuntimeLeaseState>;
   state: RuntimeLeaseState;
   idleTimeoutMs: number | null;
   /** Monotonic idle deadline; null while frozen (busy, power cycling) or for leases without one (hold). */
@@ -236,6 +239,7 @@ export class LeaseEngine {
       const remaining = (at: Date | null) => (at === null ? null : ctx.mono + (at.getTime() - ctx.now.getTime()));
       for (const row of activeLeases(ctx.tx)) {
         const runtime: LeaseRuntime = {
+          activities: new Map(),
           state: "active",
           idleTimeoutMs: row.mode === "normal" && row.idleTimeout !== null ? row.idleTimeout * 1000 : null,
           // A null idle_expires_at on a normal lease was frozen by an operation the restart interrupted: the
@@ -480,6 +484,19 @@ export class LeaseEngine {
    * board), and the caller then only stops. Throws `not_found` for an unknown ID.
    */
   setLeaseState(leaseId: string, state: RuntimeLeaseState): boolean {
+    return this.#setActivity(leaseId, explicitLeaseState, state);
+  }
+
+  /** Completing one board operation releases only its contribution to the shared lease state. */
+  beginBoardActivity(leaseId: string, state: "power_cycling" | "reenumerating"): () => void {
+    const key = Symbol(state);
+    this.#setActivity(leaseId, key, state);
+    return () => {
+      if (!this.#stopped && this.#leases.get(leaseId)?.activities.has(key)) this.#setActivity(leaseId, key, "active");
+    };
+  }
+
+  #setActivity(leaseId: string, key: symbol, requested: RuntimeLeaseState): boolean {
     this.#assertRunning();
     const runtime = this.#leases.get(leaseId);
     if (runtime === undefined) {
@@ -488,6 +505,12 @@ export class LeaseEngine {
       }
       return false;
     }
+    const activities = new Map(runtime.activities);
+    if (requested === "active") activities.delete(key);
+    else activities.set(key, requested);
+    const states = new Set(activities.values());
+    const state =
+      (["power_cycling", "busy", "reenumerating"] as const).find((candidate) => states.has(candidate)) ?? "active";
     const wasFrozen = FROZEN.has(runtime.state);
     const frozen = FROZEN.has(state);
     this.#scheduler.run("setLeaseState", (ctx) => {
@@ -504,6 +527,7 @@ export class LeaseEngine {
           .run();
       }
       ctx.commit(() => {
+        runtime.activities = activities;
         runtime.state = state;
         runtime.idleDeadline = idleDeadline;
         if (!frozen && wasFrozen) {
@@ -681,6 +705,7 @@ export class LeaseEngine {
       .run();
     for (const item of spec.items) this.#setBoardStatus(ctx, item.boardId, "leased", null);
     const runtime: LeaseRuntime = {
+      activities: new Map(),
       state: "active",
       idleTimeoutMs: idleMs,
       idleDeadline: ctx.mono + idleMs,

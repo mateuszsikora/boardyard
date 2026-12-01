@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "397f5f6f-f858-41f7-ae5c-32edbed75a29",
+  "id": "3d1d7875-e267-46e9-a40e-b9a60848768c",
   "prevId": "fbda4c23-1511-442d-8df1-263dc942b5f9",
   "tables": {
     "board": {
@@ -931,6 +931,21 @@
           "notNull": true,
           "autoincrement": false
         },
+        "power_slot_id": {
+          "name": "power_slot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "power_restore_pending": {
+          "name": "power_restore_pending",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "tunnel_flashed": {
           "name": "tunnel_flashed",
           "type": "integer",
@@ -1018,6 +1033,19 @@
           "tableTo": "resource",
           "columnsFrom": [
             "resource_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lease_item_power_slot_id_slot_id_fk": {
+          "name": "lease_item_power_slot_id_slot_id_fk",
+          "tableFrom": "lease_item",
+          "tableTo": "slot",
+          "columnsFrom": [
+            "power_slot_id"
           ],
           "columnsTo": [
             "id"
@@ -1329,66 +1357,6 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "sim_board": {
-      "name": "sim_board",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "chip": {
-          "name": "chip",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "mac": {
-          "name": "mac",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "image": {
-          "name": "image",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "sim_board_mac_unique": {
-          "name": "sim_board_mac_unique",
-          "columns": [
-            "mac"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "sim_board_id_board_id_fk": {
-          "name": "sim_board_id_board_id_fk",
-          "tableFrom": "sim_board",
-          "tableTo": "board",
-          "columnsFrom": [
-            "id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}

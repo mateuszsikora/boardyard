@@ -35,6 +35,7 @@ export type DiskGuardOptions = {
   intervalMs?: number;
   /** Measures free space; `freeBytesOf` by default. */
   freeBytes?: (path: string) => Promise<number>;
+  onChecked?: (underPressure: boolean) => void;
   logger?: Logger;
 };
 
@@ -108,6 +109,7 @@ export class DiskGuard {
       const detail = `free disk space is back: ${mib(free)} free; recording resumed`;
       for (const target of this.#guarded) target.resume(detail);
     }
+    this.#options.onChecked?.(free < this.#resumeAt);
   }
 
   #pauseDetail(): string {

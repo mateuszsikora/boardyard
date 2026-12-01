@@ -11,6 +11,7 @@ import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
 import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
+import { registerPowerRoute } from "./api/power.ts";
 import { registerSimBoards } from "./api/sim-boards.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
@@ -22,6 +23,8 @@ import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
+import type { PowerService } from "./power/service.ts";
+import type { LogRetention } from "./serial/retention.ts";
 import type { SerialEndpoint } from "./tunnel/endpoint.ts";
 import { registerTunnel } from "./tunnel/ws-tunnel.ts";
 
@@ -45,7 +48,9 @@ export type Services = {
   repo: Repository;
   engine: LeaseEngine;
   events: EventBus;
+  retention: LogRetention;
   logCursor: LogCursorSource;
+  power?: PowerService;
   tunnel?: {
     leaseSignal(id: string, boardId: string): AbortSignal | undefined;
     port(id: string, boardId: string): Promise<SerialEndpoint | undefined>;
@@ -101,6 +106,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerVersionRoutes(app, version);
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
+  registerPowerRoute(app, services);
   registerTunnel(app, services);
   registerTicketRoutes(app, services);
   registerEventRoutes(app, services);

@@ -111,6 +111,6 @@ export function removalWaits(options: { interfaceType: InterfaceType; leased: bo
  */
 export function returningStatus(options: { status: BoardStatus; family: string; leased: boolean }): BoardStatus {
   if (options.status === "tainted") return "tainted";
-  if (options.leased) return "leased";
+  if (options.leased) return options.status === "power_cycling" ? "power_cycling" : "leased";
   return options.family === GENERIC_SERIAL ? "unidentified" : "free";
 }

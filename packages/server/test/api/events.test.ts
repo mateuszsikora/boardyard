@@ -2,6 +2,7 @@ import {
   ErrorBodySchema,
   EventListSchema,
   type FarmEvent,
+  IDLE_TIMEOUT,
   LeaseRequestResultSchema,
   parseEvent,
   TicketSchema,
@@ -10,6 +11,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { deliverEvent, EVENTS_CLOSE, type EventSocket, MAX_BUFFERED_BYTES } from "../../src/api/events.ts";
+import type { FakeClock } from "../../src/clock.ts";
 import { EVENT_RETENTION_MS } from "../../src/db/repository.ts";
 import { event as eventTable } from "../../src/db/schema.ts";
 import { WEBSOCKET_CLOSE_GRACE_MS } from "../../src/main.ts";
@@ -18,6 +20,12 @@ import { expectValidEvents } from "../leases/helpers.ts";
 import { agent, apiSetup, bearerResolver } from "./helpers.ts";
 
 const C6 = { selector: { chip: "esp32c6" } };
+
+/** Age the opening events, then let the lease expire and emit fresh events. */
+function expireLeaseAfterEventRetention(clock: FakeClock) {
+  clock.setWall(new Date(clock.now().getTime() + EVENT_RETENTION_MS + 1));
+  clock.advance(IDLE_TIMEOUT.default * 1000);
+}
 
 /** A `WS /api/v1/events` client of the token `name`, with every event it received. */
 async function subscribe(url: string, name: string) {
@@ -148,7 +156,7 @@ describe("GET /events", () => {
     const before = EventListSchema.parse((await call("GET", "/events")).body);
     expect(before.cursor).not.toBeNull();
 
-    clock.advance(EVENT_RETENTION_MS + 1);
+    expireLeaseAfterEventRetention(clock);
     expect(repo.pruneEvents(clock.now())).toBeGreaterThan(0);
     // The cursor's own event was pruned, but it is the highest pruned ID: nothing after it is missing.
     const kept = EventListSchema.parse((await call("GET", `/events?since=${before.cursor}`)).body);
@@ -163,7 +171,7 @@ describe("GET /events", () => {
       });
     }
     const again = EventListSchema.parse((await call("GET", "/events")).body);
-    // The idle expiry 5 minutes in is younger than the retention: it is kept.
+    // The events emitted at idle expiry survive the prune.
     expect(again.events.map((event) => event.type)).toEqual(["lease.ended", "board.status"]);
   });
 });
@@ -217,7 +225,7 @@ describe("cursors after pruning", () => {
       .where(eq(eventTable.id, Number(notification)))
       .run();
 
-    clock.advance(EVENT_RETENTION_MS + 1);
+    expireLeaseAfterEventRetention(clock);
     expect(repo.pruneEvents(clock.now())).toBe(2);
     expect(repo.eventsPrunedThrough()).toBe(Number(third));
     for (const since of [notification, second]) {
@@ -236,7 +244,7 @@ describe("cursors after pruning", () => {
 
   it("answers a read without since on an idle farm with a cursor at the mark, not at a kept notification below it", async () => {
     const { call, clock, repo } = await apiSetup();
-    const old = clock.now();
+    const old = new Date(clock.now().getTime() - EVENT_RETENTION_MS - 1);
     const ids = repo.db
       .insert(eventTable)
       .values(
@@ -251,7 +259,6 @@ describe("cursors after pruning", () => {
       .returning({ id: eventTable.id })
       .all()
       .map((row) => row.id);
-    clock.advance(EVENT_RETENTION_MS + 1);
     expect(repo.pruneEvents(clock.now())).toBe(2);
 
     for (const as of ["alice", "owner"]) {

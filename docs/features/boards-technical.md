@@ -274,7 +274,7 @@ Each board has one `board_interface` row per interface type (`board_interface_bo
 
 A device the registry does not follow is ignored. For an interface of a board, the interface is no longer present, and:
 
-- When `removalWaits` holds (a driver operation runs on the board, or the board has an active lease and the interface is native USB), a window of `graceMs` opens in the slot. A lease in state `active` becomes `reenumerating` (plan, lease lifecycle) and `active` again when the window closes. No event is emitted while the window is open, and the board still counts as present. A device back in the slot within the window is the same board (rule 1): there is no `board.removed`, and `board.interface_changed` only when the interface's type, slot, VID/PID or tty differ from before. When the window ends, the interface counts as gone.
+- When `removalWaits` holds (a driver operation runs on the board, or the board has an active lease and the interface is native USB), a window of `graceMs` opens in the slot. The window records the lease holding that board when its interface disappeared. Each open leased-board window contributes `reenumerating` to the lease state, including windows opened during another board’s power cycle. Closing a window releases its own contribution. No event is emitted while the window is open, and the board still counts as present. A device back in the slot within the window is the same board (rule 1): there is no `board.removed`, and `board.interface_changed` only when the interface's type, slot, VID/PID or tty differ from before. When the window ends, the interface counts as gone.
 - Otherwise the interface is gone at once.
 
 An interface that is gone leaves a board with another interface present with `board.interface_changed`. A board with none left becomes `offline` (a `tainted` one stays `tainted`, [the decision](../decisions/boards.md#a-tainted-board-stays-tainted-while-it-is-unplugged)), its `last_seen_at` is set and `board.removed` is emitted; then its active lease ends `board_removed` (`board_replaced` when rule 1 found another board), unless it is a manual hold, which outlives the board's absence (plan R9). The status changes before the lease ends, so the engine marks the board `needs_cleanup` without starting a cleanup on an absent board; the cleanup runs when it comes back.
@@ -413,6 +413,19 @@ Not covered by the tests: the esp driver with a real esptool on real hardware, a
 - [Board and device decisions](../decisions/boards.md).
 - [The server technical document](server-technical.md#topology): the `hub` and `slot` tables.
 - `docs/spec.md`, "Hardware and environment" (the UH720 port map) and "Board detection and identity".
+
+A board cycling under a lease, or unplugged from a slot the server switched off, follows the [power return rules](power-technical.md). Losing the interface alone leaves the lease in place. The registry checks a returning device through discovery and the power operation verifies the fingerprint in the original slot before resuming the lease.
+
+
+During a power return, the registry keeps a returning CDC interface in the pinned slot separate from identified boards until the ESP driver reads the chip fingerprint. This also applies when the firmware supplies a unique USB serial string, since the stored ESP fingerprint is a MAC. The lease item’s pinned slot determines which board to verify. When the fingerprint matches, the registry reports the changed interface to the existing serial recording. When discovery identifies another board in the pinned slot, the original lease ends even if another interface of the original board is present.
+
+
+A successful CDC MAC read remains valid through the final `flash-id` reset for the re-enumeration grace period (10 s by default). In the same slot and USB path, the CDC interface can return directly or through a USB-Serial/JTAG ROM interface that reports the probed MAC. Returning firmware must match the verified interface type and number, VID/PID and USB serial. The tty name and enumeration number may change. A different CDC descriptor during the power operation requires fresh identification. A conflicting ROM MAC cannot establish continuity.
+
+The lease retains the verified CDC descriptor and its expiry after the power response. When both USB events arrive after HTTP success, the ordinary lease re-enumeration window uses that descriptor to reconnect the existing tunnel. Intermediate ROM appearances do not extend the expiry. Ending the lease clears the association.
+
+
+A successful MAC read on USB-Serial/JTAG also starts the final re-enumeration grace period. If the ROM tty disappears after HTTP success and a new CDC tty appears on the same USB path during that period, the server pins the original slot again and reads the MAC through CDC. The firmware’s USB serial and the chip MAC identify different things. The CDC tty joins the existing tunnel only after the MAC matches. A confirmed mismatch ends the lease as `board_replaced`.
 
 ## Simulated boards
 

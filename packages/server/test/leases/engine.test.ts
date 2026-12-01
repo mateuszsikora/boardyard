@@ -1,11 +1,21 @@
 import { BoardyardError, type FarmEvent, TicketSchema } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { board, boardSettings, event as eventTable, lease, setting, ticket } from "../../src/db/schema.ts";
+import { EVENT_RETENTION_MS } from "../../src/db/repository.ts";
+import {
+  board,
+  boardSettings,
+  event as eventTable,
+  idempotencyKey,
+  lease,
+  setting,
+  ticket,
+} from "../../src/db/schema.ts";
 import {
   ACTIVITY_WRITE_INTERVAL_MS,
   LeaseEngine,
   type LeaseRequestOutcome,
+  MAINTENANCE_INTERVAL_MS,
   UNSATISFIABLE_AFTER_MS,
 } from "../../src/leases/engine.ts";
 import { AGENT, expectValidEvents, flush, OTHER, OWNER, setup, types } from "./helpers.ts";
@@ -681,8 +691,14 @@ describe("transactions", () => {
   it("prunes events and idempotency keys on its maintenance timer", async () => {
     const t = await setup();
     t.addBoard({ id: "c6-000001" });
-    leaseOf(t.engine.requestLease(AGENT, C6));
-    t.clock.advance(31 * 24 * 60 * MINUTE);
+    const granted = leaseOf(t.engine.requestLease(AGENT, C6, { idempotencyKey: "maintenance" }));
+    t.engine.releaseLease(AGENT, granted.id);
+    t.clock.setWall(new Date(t.clock.now().getTime() + EVENT_RETENTION_MS + 1));
+    t.clock.advance(MAINTENANCE_INTERVAL_MS - 1);
+    expect(t.repo.db.select().from(eventTable).all().length).toBeGreaterThan(0);
+    expect(t.repo.db.select().from(idempotencyKey).all()).toHaveLength(1);
+    t.clock.advance(1);
+    expect(t.repo.db.select().from(idempotencyKey).all()).toEqual([]);
     expect(t.repo.db.select().from(eventTable).all()).toEqual([]);
   });
 

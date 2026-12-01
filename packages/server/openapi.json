@@ -1730,6 +1730,76 @@
         },
         "additionalProperties": false
       },
+      "PowerResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on",
+              "cycle"
+            ]
+          },
+          "emulated": {
+            "type": "boolean",
+            "description": "True when the slot cannot cut VBUS and `cycle` was done as an RTS reset."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off",
+              "unknown"
+            ]
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Operation ID, opaque."
+          },
+          "logCursor": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Log position at the start of the action."
+          }
+        },
+        "required": [
+          "boardId",
+          "action",
+          "emulated",
+          "state",
+          "operationId",
+          "logCursor"
+        ]
+      },
+      "PowerRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on",
+              "cycle"
+            ]
+          },
+          "board": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
       "EventList": {
         "type": "object",
         "properties": {
@@ -2748,6 +2818,64 @@
           "message"
         ]
       },
+      "LogUsage": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "totalBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "freeBytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "maxAgeDays",
+          "maxBytes",
+          "totalBytes",
+          "freeBytes"
+        ]
+      },
+      "LogLimits": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "maxAgeDays",
+          "maxBytes"
+        ]
+      },
+      "LogLimitsUpdate": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "FarmStatus": {
         "type": "object",
         "properties": {
@@ -3321,6 +3449,58 @@
         }
       }
     },
+    "/api/v1/leases/{id}/power": {
+      "post": {
+        "operationId": "powerBoard",
+        "summary": "Power a leased board off, on, or cycle it",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PowerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The completed power action and the log cursor at its start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PowerResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tickets/{id}": {
       "get": {
         "operationId": "getTicket",
@@ -3716,6 +3896,72 @@
                     "image",
                     "id"
                   ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/logs": {
+      "get": {
+        "operationId": "getLogUsage",
+        "summary": "Session log usage and retention limits",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Session log bytes, available disk bytes and retention limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateLogLimits",
+        "summary": "Change session log retention limits",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogLimitsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The session log retention limits in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLimits"
                 }
               }
             }

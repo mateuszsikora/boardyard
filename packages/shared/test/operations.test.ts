@@ -93,6 +93,8 @@ describe("operation registry", () => {
       "defineSimBoard",
       "listSimBoards",
       "removeSimBoard",
+      "getLogUsage",
+      "updateLogLimits",
     ]);
   });
 

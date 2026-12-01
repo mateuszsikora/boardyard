@@ -20,7 +20,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. The HTTP routes for resetting, flashing, power and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). The HTTP routes for resetting, flashing and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
@@ -64,6 +64,10 @@ Every error answer has the same body, with an HTTP status that fits the code:
 A route that takes a body needs it as JSON with `content-type: application/json`; without the header, or with another type, the answer is `invalid_request` with `The request needs a JSON body, sent with content-type: application/json.` (`curl` needs `-H 'content-type: application/json'` with `-d`).
 
 The table of every code, with its HTTP status and its `by` exit code, is in [the API technical document](api-technical.md#failure-modes).
+
+## Session log storage
+
+An owner can read `GET /api/v1/settings/logs` to see the bytes used by session logs (`totalBytes`), bytes available on the data volume (`freeBytes`), and the current limits. Send `PATCH /api/v1/settings/logs` with `{"maxAgeDays":14,"maxBytes":1000000000}` to change them. Either field can be omitted. Both take positive whole numbers. Changes apply on the next sweep.
 
 ## See also
 

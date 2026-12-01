@@ -28,6 +28,10 @@ import { setup } from "../leases/helpers.ts";
 
 const MAIN = join(import.meta.dirname, "../../src/main.ts");
 
+// These CLI checks start a fresh Node process and load the server on the shared CI runner.
+const cliProcessTimeoutMs = 30_000;
+const cliTestOptions = { timeout: cliProcessTimeoutMs + 5_000 };
+
 describe("open mode", () => {
   it("resolves every request, with or without credentials, to the one development principal", () => {
     const requests = [
@@ -55,26 +59,34 @@ describe("open mode", () => {
     expect((await fetch(`${server.url}/api/v1/status`)).status).toBe(200);
   });
 
-  it("refuses to start without BOARDYARD_INSECURE_OPEN=1, before touching the data directory", async () => {
-    const dataDir = join(tempDir("boardyard-refuse-"), "data");
-    const config = loadConfig({ BOARDYARD_DATA_DIR: dataDir, BOARDYARD_PORT: "0" });
-    await expect(startServer(config, { logger: new MemoryLogger() })).rejects.toThrow(
-      new StartupError(OPEN_MODE_REFUSAL),
-    );
-    const run = spawnSync(process.execPath, [MAIN], {
-      env: { PATH: process.env.PATH, BOARDYARD_DATA_DIR: dataDir, BOARDYARD_PORT: "0" },
-      encoding: "utf8",
-    });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toBe(`boardyard: ${OPEN_MODE_REFUSAL}\n`);
-    expect(run.stderr).toContain("Set BOARDYARD_INSECURE_OPEN=1");
-  });
+  it(
+    "refuses to start without BOARDYARD_INSECURE_OPEN=1, before touching the data directory",
+    cliTestOptions,
+    async () => {
+      const dataDir = join(tempDir("boardyard-refuse-"), "data");
+      const config = loadConfig({ BOARDYARD_DATA_DIR: dataDir, BOARDYARD_PORT: "0" });
+      await expect(startServer(config, { logger: new MemoryLogger() })).rejects.toThrow(
+        new StartupError(OPEN_MODE_REFUSAL),
+      );
+      const run = spawnSync(process.execPath, [MAIN], {
+        env: { PATH: process.env.PATH, BOARDYARD_DATA_DIR: dataDir, BOARDYARD_PORT: "0" },
+        encoding: "utf8",
+        timeout: cliProcessTimeoutMs,
+      });
+      expect(run.error).toBeUndefined();
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(`boardyard: ${OPEN_MODE_REFUSAL}\n`);
+      expect(run.stderr).toContain("Set BOARDYARD_INSECURE_OPEN=1");
+    },
+  );
 
-  it("refuses a BOARDYARD_INSECURE_OPEN other than 1", () => {
+  it("refuses a BOARDYARD_INSECURE_OPEN other than 1", cliTestOptions, () => {
     const run = spawnSync(process.execPath, [MAIN, "serve"], {
       env: { PATH: process.env.PATH, BOARDYARD_INSECURE_OPEN: "true" },
       encoding: "utf8",
+      timeout: cliProcessTimeoutMs,
     });
+    expect(run.error).toBeUndefined();
     expect(run.status).toBe(1);
     expect(run.stderr).toBe('boardyard: BOARDYARD_INSECURE_OPEN must be 1 or unset; got "true".\n');
   });

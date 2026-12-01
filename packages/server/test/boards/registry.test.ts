@@ -9,7 +9,7 @@ import type { Driver } from "../../src/drivers/contract.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { DriverRegistry } from "../../src/drivers/registry.ts";
 import { eventually, MemoryLogger, startTestServer } from "../helpers.ts";
-import { AGENT, expectValidEvents, setup } from "../leases/helpers.ts";
+import { AGENT, expectValidEvents, flush, setup } from "../leases/helpers.ts";
 
 const C6_MAC = "7c:df:a1:00:00:01";
 const S3_MAC = "f4:12:fa:00:00:02";
@@ -662,6 +662,162 @@ describe("GET /boards", () => {
     const after = (await list()).find((b) => b.id === esp?.id);
     expect(after).toMatchObject({ status: "offline", power: null });
     expect(after?.interfaces[0]).toMatchObject({ present: false, tty: null });
+  });
+});
+
+describe("a restart in the middle of a cleanup", () => {
+  const ESP32_MAC = "24:0a:c4:00:00:03";
+
+  /**
+   * A CH340 DevKit (no USB serial: only its probe links it) in cleaning, as a restart in the middle of its cleanup
+   * leaves it, and a new registry whose first scan finds the device with its probe held.
+   */
+  async function restarted(
+    options: {
+      plugged?: boolean;
+      before?: (source: FakeDeviceSource, fake: FakeDriver) => void;
+      /** The MAC of another CH340 board that was in the slot before this one. */
+      previous?: string;
+      noBaseline?: boolean;
+    } = {},
+  ) {
+    const f = await farm();
+    let previousId: string | undefined;
+    if (options.previous !== undefined) {
+      f.fake.answer("1-2.1.2", { chip: "esp32", mac: options.previous });
+      await f.plug(ch340("1-2.1.2", "ttyUSB1"));
+      previousId = f.only().id;
+      await f.unplug("1-2.1.2");
+      await f.advance(60_000);
+    }
+    f.fake.answer("1-2.1.2", { chip: "esp32", mac: ESP32_MAC });
+    await f.plug(ch340("1-2.1.2", "ttyUSB1"));
+    const id = f.boards().find((row) => row.fingerprintValue === ESP32_MAC)?.id as string;
+    if (options.noBaseline) f.repo.db.update(board).set({ efuseBaseline: null }).where(eq(board.id, id)).run();
+    f.cleanup.auto = null;
+    f.repo.db.update(board).set({ needsCleanup: true }).where(eq(board.id, id)).run();
+    f.engine.setBoardStatus(id, "free");
+    expect(f.boardRow(id).status).toBe("cleaning");
+    expect(f.cleanup.pending).toEqual([id]);
+    f.events.length = 0;
+
+    f.fake.answer("1-2.1.2", { hold: true });
+    const next = new BoardRegistry({
+      repo: f.repo,
+      engine: f.engine,
+      drivers: new DriverRegistry([f.fake]),
+      clock: f.clock,
+      logger: f.logger,
+    });
+    const source = FakeDeviceSource.uh720();
+    options.before?.(source, f.fake);
+    if (options.plugged ?? true) source.plug(ch340("1-2.1.2", "ttyUSB1"));
+    await source.start((e) => next.handle(e));
+    next.reconcile();
+    return { ...f, id, previousId, next, source };
+  }
+
+  it("keeps a CH340 board cleaning until its probe links it, without offline or probing in between", async () => {
+    const f = await restarted();
+    expect(f.only().status).toBe("cleaning");
+    expect(f.next.awaitsProbe(f.id)).toBe(true);
+    expect(f.next.preferredInterface(f.id)).toBeUndefined();
+    await eventually(() => f.fake.held.length === 1);
+    expect(f.only().status).toBe("cleaning");
+
+    f.fake.release("1-2.1.2", { chip: "esp32", mac: ESP32_MAC });
+    await f.next.settled();
+    expect(f.only()).toMatchObject({ status: "cleaning", needsCleanup: true });
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
+    expect(f.next.preferredInterface(f.id)?.tty).toBe("/dev/ttyUSB1");
+    expect(f.statuses(f.id)).toEqual([]);
+    // The cleanup the restart left goes on: no second one starts.
+    expect(f.cleanup.started.filter((r) => r.boardId === f.id)).toHaveLength(1);
+    f.cleanup.finish(f.id);
+    await flush();
+    expect(f.only()).toMatchObject({ status: "free", needsCleanup: false });
+  });
+
+  it("waits for the cleaning board's probe when another board was in the slot before", async () => {
+    const f = await restarted({ previous: "24:0a:c4:00:00:01" });
+    const previousId = f.previousId as string;
+    expect(f.boardRow(previousId).status).toBe("offline");
+    expect(f.boardRow(f.id).status).toBe("cleaning");
+    expect(f.next.awaitsProbe(f.id)).toBe(true);
+    await eventually(() => f.fake.held.length === 1);
+    f.fake.release("1-2.1.2", { chip: "esp32", mac: ESP32_MAC });
+    await f.next.settled();
+    expect(f.boardRow(f.id).status).toBe("cleaning");
+    expect(f.next.preferredInterface(f.id)?.tty).toBe("/dev/ttyUSB1");
+    expect(f.statuses(f.id)).toEqual([]);
+    expect(f.statuses(previousId)).toEqual([]);
+  });
+
+  it("leaves the eFuse baseline of a cleaning board to its cleanup, so it never goes probing", async () => {
+    const f = await restarted({ noBaseline: true });
+    const reads = f.fake.callsOf("readEfuse").length;
+    await eventually(() => f.fake.held.length === 1);
+    f.fake.release("1-2.1.2", { chip: "esp32", mac: ESP32_MAC });
+    await f.next.settled();
+    expect(f.boardRow(f.id)).toMatchObject({ status: "cleaning", efuseBaseline: null });
+    expect(f.fake.callsOf("readEfuse")).toHaveLength(reads);
+    expect(f.statuses(f.id)).toEqual([]);
+    expect(f.cleanup.started.filter((r) => r.boardId === f.id)).toHaveLength(1);
+  });
+
+  it("stops waiting for a probe once the registry stops", async () => {
+    const f = await restarted();
+    await eventually(() => f.fake.held.length === 1);
+    expect(f.next.awaitsProbe(f.id)).toBe(true);
+    f.next.stop();
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
+    await f.next.settled();
+  });
+
+  it("takes the cleaning board offline when its probe finds another board", async () => {
+    const f = await restarted();
+    await eventually(() => f.fake.held.length === 1);
+    f.fake.release("1-2.1.2", { chip: "esp32", mac: "24:0a:c4:00:00:99" });
+    await f.next.settled();
+    expect(f.boardRow(f.id).status).toBe("offline");
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
+    expect(f.statuses(f.id)).toEqual(["offline"]);
+  });
+
+  it("takes the cleaning board offline when its device leaves the queue before its probe", async () => {
+    // Another unknown device is probed first, so the board's device waits in the queue.
+    const f = await restarted({
+      before: (source, fake) => {
+        fake.answer("1-2.1.1", { hold: true });
+        source.plug(ch340("1-2.1.1", "ttyUSB0"));
+      },
+    });
+    await eventually(() => f.fake.held.length === 1);
+    expect(f.fake.held).toEqual(["1-2.1.1"]);
+    expect(f.next.awaitsProbe(f.id)).toBe(true);
+    f.source.unplug("1-2.1.2");
+    expect(f.boardRow(f.id).status).toBe("offline");
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
+    f.fake.release("1-2.1.1", { fail: "not an ESP chip" });
+    await f.next.settled();
+    expect(f.boardRow(f.id).status).toBe("offline");
+  });
+
+  it("takes the cleaning board offline when its device stays away after its probe started", async () => {
+    const f = await restarted();
+    await eventually(() => f.fake.held.length === 1);
+    f.source.unplug("1-2.1.2");
+    expect(f.boardRow(f.id).status).toBe("cleaning");
+    f.clock.advance(REENUMERATION_GRACE_MS);
+    await f.next.settled();
+    expect(f.boardRow(f.id).status).toBe("offline");
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
+  });
+
+  it("takes the cleaning board offline when the first scan does not find it", async () => {
+    const f = await restarted({ plugged: false });
+    expect(f.only().status).toBe("offline");
+    expect(f.next.awaitsProbe(f.id)).toBe(false);
   });
 });
 

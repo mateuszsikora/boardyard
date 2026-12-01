@@ -14,6 +14,8 @@ For an ESP board, in order:
 
 Then the board is `free` again and goes to the oldest waiting ticket it matches. A board whose cleanup setting is "reset only" gets steps 1, 2 and a reset instead, and keeps the agent's firmware. A generic-serial board needs nothing: it comes back `unidentified`.
 
+A cleanup the server's restart cut short starts again from step 1 once the server is back, and the board stays `cleaning` until then. A board the server recognises only by probing it (a DevKit on a CH340 bridge, whose USB has no serial number) is probed first, so its cleanup waits a few seconds longer; it goes `offline` when it is not plugged in, when another board is in its slot, or when that probe fails (the chip does not answer, at the latest after 30 s): the slot then shows a new `unidentified` generic-serial board. Unplug the board and plug it back in: it is probed again and its cleanup runs, and the generic-serial board stays in the list as `offline`.
+
 The idle images are read from `BOARDYARD_IDLE_FIRMWARE_DIR` ([the server user document](server-user.md#configuration)).
 
 ## When a board leaves the pool

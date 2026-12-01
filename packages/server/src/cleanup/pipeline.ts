@@ -299,9 +299,17 @@ export class CleanupPipeline implements CleanupHandler {
     const release = await this.#boards.begin(boardId);
     let outcome: CleanupOutcome;
     try {
-      outcome = esp
-        ? await this.#esp(run, request, mode, requested?.rebaseline ?? false, settings?.efuseProtection ?? true)
-        : await this.#other(run);
+      // A shutdown during `begin` (waiting for the board's interface): no step runs.
+      if (this.#stopping.signal.aborted) outcome = { status: "error", detail: "cleanup_failed" };
+      else if (esp) {
+        outcome = await this.#esp(
+          run,
+          request,
+          mode,
+          requested?.rebaseline ?? false,
+          settings?.efuseProtection ?? true,
+        );
+      } else outcome = await this.#other(run);
     } catch (error) {
       if (error instanceof StepFailure) {
         this.#logger.warn(`cleanup of ${boardId}: ${error.message}`);

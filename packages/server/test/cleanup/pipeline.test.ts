@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { countLeases, PSRAM_TAG, recordServerFlash } from "../../src/cleanup/flash-health.ts";
 import { RATED_ERASE_CYCLES } from "../../src/cleanup/flash-ranges.ts";
 import { HEARTBEAT_TIMEOUT_MS } from "../../src/cleanup/idle-console.ts";
-import { deepTestPattern, efuseChanges } from "../../src/cleanup/pipeline.ts";
+import { deepTestPattern, efuseChanges, sameBoard } from "../../src/cleanup/pipeline.ts";
 import { board, boardHealth, boardSettings, event, leaseItem } from "../../src/db/schema.ts";
 import { FlashObserver } from "../../src/tunnel/ws-tunnel.ts";
 import { AGENT, expectValidEvents, flush, OTHER } from "../leases/helpers.ts";
@@ -306,6 +306,20 @@ describe("the cleanup pipeline", () => {
     // The eFuses of the new board are never diffed against the old board's baseline.
     expect(farm.ops()).toEqual(["probe"]);
     expect(farm.health(id).failures).toMatchObject({ replaced: 1 });
+  });
+
+  it("knows a simulated board, whose sim-mac the esp driver reports as mac, as the same board", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "s3-0000f7", family: "sim", chip: "esp32s3" });
+    farm.repo.db.update(board).set({ fingerprintKind: "sim-mac" }).where(eq(board.id, id)).run();
+    await farm.release(farm.lease(id));
+    expect(farm.replaced).toEqual([]);
+    expect(status(farm, id).status).toBe("free");
+    expect(sameBoard({ fingerprintKind: "sim-mac", fingerprintValue: mac }, { kind: "mac", value: mac })).toBe(true);
+    expect(sameBoard({ fingerprintKind: "mac", fingerprintValue: mac }, { kind: "sim-mac", value: mac })).toBe(false);
+    expect(
+      sameBoard({ fingerprintKind: "sim-mac", fingerprintValue: mac }, { kind: "mac", value: "02:00:00:00:00:09" }),
+    ).toBe(false);
   });
 
   it("still diffs the eFuses in reset-only mode", async () => {

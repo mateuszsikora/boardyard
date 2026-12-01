@@ -5,7 +5,7 @@
 // flash-test) run through the same pipeline, as a cleanup the engine starts. Documented in
 // docs/features/cleanup-technical.md and docs/features/cleanup-user.md.
 
-import { BoardyardError, type CleanMode, SIM_FAMILY } from "@boardyard/shared";
+import { BoardyardError, type CleanMode, type Fingerprint, SIM_FAMILY } from "@boardyard/shared";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { GENERIC_SERIAL } from "../boards/identity.ts";
 import type { Clock } from "../clock.ts";
@@ -142,6 +142,18 @@ export function efuseChanges(baseline: unknown, dump: unknown): string[] {
   const after = dump as Record<string, unknown>;
   const names = new Set([...Object.keys(before), ...Object.keys(after)]);
   return [...names].filter((name) => JSON.stringify(before[name]) !== JSON.stringify(after[name])).sort();
+}
+
+/**
+ * Whether a probe found the board's own fingerprint. A simulated board's fingerprint is its `sim-mac`, while the esp
+ * driver, which drives it, reports the chip's MAC as `mac`: the same MAC is the same board.
+ */
+export function sameBoard(
+  row: { fingerprintKind: Fingerprint["kind"]; fingerprintValue: string },
+  probed: Fingerprint,
+): boolean {
+  if (probed.value.toLowerCase() !== row.fingerprintValue.toLowerCase()) return false;
+  return probed.kind === row.fingerprintKind || (row.fingerprintKind === "sim-mac" && probed.kind === "mac");
 }
 
 /** A pattern no flash holds by chance: xorshift32 seeded by the offset, so every sector's content differs. */
@@ -388,7 +400,7 @@ export class CleanupPipeline implements CleanupHandler {
     );
     const row = this.#repo.db.select().from(board).where(eq(board.id, run.boardId)).get();
     if (row === undefined) throw new StepFailure({ status: "error", detail: "cleanup_fingerprint" }, "board is gone");
-    if (probed.fingerprint.kind !== row.fingerprintKind || probed.fingerprint.value !== row.fingerprintValue) {
+    if (!sameBoard(row, probed.fingerprint)) {
       this.#logger.warn(
         `cleanup of ${run.boardId}: the board in its slot is ${probed.fingerprint.kind} ${probed.fingerprint.value}; ` +
           "it was replaced, and the new one is probed as a new board",

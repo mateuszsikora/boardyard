@@ -1,8 +1,8 @@
 # The `by` CLI
 
-`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and releases the lease however it ends, Ctrl+C included.
+`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
 
-This milestone ships the commands `boards`, `acquire`, `flash`, `reset`, `power`, `release` and `run`. `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@kolektiv/boardyard` package once it is linked).
+This milestone ships the commands `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run` and `exec`; the MCP server (`by mcp`) is not built yet. `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@kolektiv/boardyard` package once it is linked).
 
 ## Point `by` at the farm
 
@@ -37,15 +37,18 @@ Every command first asks the server for its version (`GET /api/version`). When t
 |---|---|---|
 | `by boards` | Lists the boards: ID, chip, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. | the table |
 | `by acquire [selector] [--wait DURATION]` | Leases a board that matches the selector. | the lease ID |
+| `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
+| `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
 | `by flash LEASE IMAGE [--offset OFFSET] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
 | `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. | the capture, if any |
 | `by power LEASE off\|on\|cycle` | Switches the slot's power, or cycles it. | nothing |
 | `by release LEASE` | Ends the lease; releasing it again succeeds too. | nothing |
 | `by run [selector] IMAGE [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
+| `by exec [selector] [--port PORT] -- COMMAND [ARGS…]` | Acquire, open a local serial port, run COMMAND with it in `BY_PORT`, release. | COMMAND's output |
 
-`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `flash`, `reset` and `power`); on `acquire` and `run` it selects one board by ID.
+`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
 
-### Selector and lease options (`acquire`, `run`)
+### Selector and lease options (`acquire`, `run`, `exec`)
 
 | Option | Meaning |
 |---|---|
@@ -82,7 +85,7 @@ IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` u
 
 ## Waiting for a board
 
-When every matching board is busy, `by acquire` and `by run` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes its place to stderr whenever it changes, for example `Waiting in the queue: position 2 (ticket t_…).`; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
+When every matching board is busy, `by acquire`, `by run` and `by exec` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes its place to stderr whenever it changes, for example `Waiting in the queue: position 2 (ticket t_…).`; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
 
 A wait ends in one of these ways:
 
@@ -121,9 +124,68 @@ Without `--out`, the captures go to stdout; with `--repeat` above 1, each comes 
 
 When a round fails, `by run` still releases the lease, says which rounds completed (`Round 2/3 did not complete; round 1 completed.`), prints the error, and exits with the error's code.
 
+## The board's serial port on your machine
+
+`by attach LEASE` opens a local TCP port for the leased board and prints its URL, for example `rfc2217://localhost:52269`; esptool, pySerial, `idf.py monitor` and PlatformIO take that URL as a serial port, with DTR, RTS and baud rate changes:
+
+```sh
+by attach lease_… &              # prints rfc2217://localhost:52269
+esptool --port rfc2217://localhost:52269 chip-id
+idf.py -p rfc2217://localhost:52269 monitor
+```
+
+The port listens on `127.0.0.1` only; any other address is refused, because whoever reaches the port can use the board. `--port PORT` picks the port; without it a free one is used. It takes one connection at a time, since the server allows one tunnel per board: a second tool that connects while the first is connected is disconnected at once, and `by` says `Refused a second local connection: the board takes one tunnel connection at a time.` A tool that disconnects and connects again (esptool, then a monitor) gets a new tunnel each time; while no tool is connected, nothing is open to the server, and the board's output still goes to the lease's [session log](serial-logs-user.md). `by attach` itself does not keep the lease: only a connected tool's traffic and your own calls on the lease do ([leases](leases-user.md)).
+
+`by attach --json` prints one line, `{"url": "rfc2217://localhost:…", "port": …, "leaseId": "…", "boardId": "…"}`, then holds. `by attach` ends when the lease ends, with exit 5 and the reason on stderr (`by: Lease <lease> has ended. (released)`), also while no tool is connected; or on Ctrl+C, with exit 130. It checks the lease before it listens, so an ended lease exits 5 and a `--board` that is not in the lease exits 2 without printing a URL.
+
+### When the server or the network drops
+
+The local connection stays open. `by` reconnects to the server after 250 ms, 1 s, 2 s, and then every 5 s, and says so on stderr:
+
+```text
+The tunnel to c3-8b7f44 closed (1001: Server shutdown.); reconnecting; meanwhile, by answers the client's settings itself and drops its data.
+The tunnel to c3-8b7f44 is open again; the latest baud rate and line levels were sent on; 15 bytes the client sent meanwhile were dropped.
+```
+
+Meanwhile `by` answers the tool's baud rate, control line, purge and other settings itself, at once, so pySerial and esptool do not fail with a timeout; what the tool sends to the board is dropped, and nothing from the board arrives. When the tunnel is back, `by` sends on the last baud rate and DTR and RTS levels the tool asked for during the gap, in the order of their last change, so the board ends up as the tool expects. A tool that was mid-command (esptool talking to the bootloader) usually still fails and has to be run again; a monitor or a script just goes on reading. After a server restart the lease is still active ([leases](leases-user.md)), and the session log marks the gap.
+
+### `by monitor`
+
+`by monitor LEASE` prints the board's output on stdout until the lease ends (exit 5) or Ctrl+C (exit 130). It only reads: nothing you type reaches the board, and DTR and RTS stay as they are. Unlike `by attach`, it keeps the tunnel open the whole time, and the board's output through an open tunnel counts as activity, so a running `by monitor` keeps the lease for as long as the board prints; stop it when you are done. The board keeps the baud rate it was last set to; `--baud N` sets it first, and again after every reconnect. With `--json`, each piece of output is one line `{"data": "<the bytes, base64>"}`.
+
+### `by exec`
+
+`by exec --chip esp32 -- esptool --port '$BY_PORT' chip-id` leases a board as `by acquire` does, opens a local port for it as `by attach` does, runs the command after `--`, and releases the lease when the command ends. The command gets the port's URL in `BY_PORT`, the lease ID in `BY_LEASE` and the board ID in `BY_BOARD`. Your shell would replace `$BY_PORT` before `by` runs, with nothing, so put it in single quotes: `by` replaces `$BY_PORT`, `$BY_LEASE` and `$BY_BOARD` (and `${BY_PORT}` …) in the command's arguments itself. The command runs in the current directory, without a shell; for pipes or several commands, give one: `by exec --chip esp32 -- sh -c 'esptool --port "$BY_PORT" chip-id && pytest'`.
+
+While the command runs, `by` renews the lease (every third of its idle timeout, at most 10 s apart), so a long build or a test that keeps the board silent does not lose it. `by exec` exits with the command's exit code (128 plus the signal's number when a signal ended it), so an agent reads the command's result as if it had run it directly; `--json` prints `by exec`'s result instead, and the command's own stdout goes to stderr. When the command cannot be started, `by exec` releases the lease and exits 2 (`Cannot run <command>: …`).
+
+The lease is released on every way out:
+
+| What happens | `by exec` | Exit |
+|---|---|---|
+| The command ends | releases the lease | the command's code |
+| Ctrl+C or SIGTERM | passes the signal on to the command, releases the lease at once, waits up to 10 s for the command and then kills it; before the command has started, it is not started at all | 130 or 143 |
+| The lease ends under it (released elsewhere, revoked, its board removed) | says `Lease <lease> has ended. (<reason>) Stopping <command>.` and sends the command SIGTERM, then SIGKILL after 10 s | 5 |
+
+Ctrl+C in a terminal reaches the command anyway, so it gets SIGINT twice; a `kill` of `by` alone reaches only the command `by` started, not the processes that command started in turn.
+
+`by exec --json` prints, also when the command could not run or was interrupted:
+
+| Field | Meaning |
+|---|---|
+| `lease` | the lease as granted |
+| `boardId` | the board |
+| `url` | the local port's URL, or null when it could not be opened |
+| `command` | the command as it was to be run, with `$BY_PORT` and the others replaced; `exitCode` and `signal` say whether it ran |
+| `exitCode` | the command's exit code, or null when it did not exit by itself |
+| `signal` | the signal that ended the command, e.g. `SIGTERM`, or null |
+| `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |
+| `error` | why `by` stopped the command or could not run it, or null |
+| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped `by`, else null |
+
 ## Output and exit codes
 
-stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease), `by run`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run`, which prints its result with `interrupted` set; the exit code (130 or 143) says what happened.
+stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease), `by run`'s or `by exec`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. Two commands print lines instead: `by attach --json` its one line before it holds, and `by monitor --json` a line per piece of output; an error after them goes to stderr only. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run` and `by exec`, which print their result with `interrupted` set, and what `attach` and `monitor` printed before; the exit code (130 or 143) says what happened. `by exec` exits with its command's code when the command ends by itself, so there any code is possible.
 
 `by run --json` prints, also when a round failed or the command was interrupted:
 
@@ -134,7 +196,7 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | `flash` | `written` (offset and size of each region) and `verified` of the image's flash |
 | `repeat`, `cold` | the options |
 | `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture` |
-| `released` | false only when the lease had already ended for another reason |
+| `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |
 | `error` | why the run stopped early, or null |
 | `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped it, else null |
 
@@ -142,10 +204,10 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 |---|---|
 | 0 | the command did what it was asked |
 | 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error |
-| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses) |
+| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses, a `--port` in use, a command `by exec` cannot start) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
-| 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000) |
+| 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, and `attach`, `monitor` or `exec` when the lease ends under them) |
 | 6 | the board, or an operation on it, failed or cannot be done |
 | 7 | this `by` is outside the range of clients the server supports |
 | 130, 143 | interrupted by SIGINT (Ctrl+C) or SIGTERM |
@@ -155,6 +217,7 @@ The error codes behind these exits are listed in [the API technical document](ap
 ## See also
 
 - [The CLI technical document](cli-technical.md)
+- [The serial tunnel](tunnel-user.md)
 - [Leases, tickets and the queue](leases-user.md)
 - [The HTTP API](api-user.md)
 - [Flash, reset and the serial log](api-user.md#flash-reset-and-the-serial-log)

@@ -43,23 +43,29 @@ export function synchronizedTimesyncDir(): string {
 }
 
 /**
- * A server in a temporary data directory. Its cleanup is the reset-only stand-in unless `pipeline` is set or a
- * `cleanup` is given, so tests of other features need no idle firmware and no heartbeat. Its clock counts as
- * synchronized unless `timesyncDir` names another directory.
+ * A server in open mode on 127.0.0.1, on a free port unless `port` names one, in a temporary data directory (or
+ * `dataDir`, to start it again on the same state), closed after the test. Its cleanup is the reset-only stand-in
+ * unless `pipeline` is set or a `cleanup` is given, so tests of other features need no idle firmware and no
+ * heartbeat. Its clock counts as synchronized unless `timesyncDir` names another directory.
  */
 export async function startTestServer(
-  options: Omit<StartOptions, "logger"> & { dataDir?: string; pipeline?: boolean; timesyncDir?: string } = {},
+  options: Omit<StartOptions, "logger"> & {
+    dataDir?: string;
+    pipeline?: boolean;
+    timesyncDir?: string;
+    port?: number;
+  } = {},
 ) {
   const dataDir = options.dataDir ?? tempDir("boardyard-srv-");
   const logger = new MemoryLogger();
   const config = loadConfig({
     BOARDYARD_DATA_DIR: dataDir,
     BOARDYARD_HOST: "127.0.0.1",
-    BOARDYARD_PORT: "0",
+    BOARDYARD_PORT: String(options.port ?? 0),
     BOARDYARD_INSECURE_OPEN: "1",
     BOARDYARD_TIMESYNC_DIR: options.timesyncDir ?? synchronizedTimesyncDir(),
   });
-  const { pipeline, timesyncDir: _timesyncDir, ...rest } = options;
+  const { pipeline, timesyncDir: _timesyncDir, port: _port, ...rest } = options;
   const cleanup = rest.cleanup ?? (pipeline === true ? undefined : resetOnlyCleanup());
   const server = await startServer(config, { ...rest, ...(cleanup === undefined ? {} : { cleanup }), logger });
   running.push(server);

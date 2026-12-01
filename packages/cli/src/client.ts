@@ -194,6 +194,21 @@ export class Client {
     });
   }
 
+  /** The `ws:` or `wss:` URL of a WebSocket route such as `openTunnel`, with its query. */
+  webSocketUrl(id: RouteId, options: Pick<CallOptions, "params" | "query"> = {}): URL {
+    const url = this.url(getOperation(id).path, options.params);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    for (const [name, value] of Object.entries(options.query ?? {})) {
+      if (value !== undefined) url.searchParams.set(name, value);
+    }
+    return url;
+  }
+
+  /** Opens the WebSocket route `id` with this client's user agent and bearer token. */
+  webSocket(id: RouteId, options: Pick<CallOptions, "params" | "query"> = {}): WebSocket {
+    return new WebSocket(this.webSocketUrl(id, options), { headers: this.#headers() });
+  }
+
   /**
    * Subscribes to `WS /events`, reconnecting after EVENT_RECONNECT_DELAYS_MS while it stays open. `onEvent` gets
    * every event this version knows; `onDrop` is called once per lost connection with why, and `onOpen` on every
@@ -205,8 +220,6 @@ export class Client {
     onOpen?: () => void;
     onDrop?: (reason: string) => void;
   }): { ready: Promise<void>; close: () => void } {
-    const url = this.url(getOperation("subscribeEvents").path);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     let closed = false;
     let socket: WebSocket | undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -217,7 +230,7 @@ export class Client {
     });
     const connect = () => {
       if (closed) return;
-      const current = new WebSocket(url, { headers: this.#headers() });
+      const current = this.webSocket("subscribeEvents");
       socket = current;
       let opened = false;
       current.on("open", () => {

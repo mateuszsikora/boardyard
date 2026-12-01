@@ -15,6 +15,13 @@ export type Context = {
   heartbeatCapMs: number;
   /** How long each request that gives a lease or ticket back may take, in milliseconds (CLEANUP_TIMEOUT_MS). */
   cleanupTimeoutMs: number;
+  /**
+   * How `by exec` connects its command's stdout and stderr: `inherit` hands them the terminal (the `by` bin);
+   * `pipe` writes them through `out`, for tests that run main() in-process.
+   */
+  childStdio: "inherit" | "pipe";
+  /** Replaces the reconnect pauses and the first-connect wait of tunnels (ws-pipe.ts), for tests. */
+  tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
 };
 
 /** How long a release or ticket cancel may take once the command is ending (after Ctrl+C too). */

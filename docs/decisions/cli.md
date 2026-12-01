@@ -69,3 +69,27 @@ Status: decided (#18)
 `packages/cli` has `@boardyard/server` as a development dependency, and its tests start the server in-process with the fake driver, a fake USB tree and fake serial ports, as the server's own tests do, then run `main()` against it. The queue, the ticket heartbeats, the capture and the release are then the server's real ones, which a hand-written fake server would only imitate; a test that needs a failure the fake driver cannot produce answers that one request through the injected `fetch`.
 
 **Rejected:** a fake HTTP server in the CLI's tests, because it would have to reimplement the lease engine's behaviour and could drift from it.
+
+## The local tunnel opens a WebSocket per local connection and takes one at a time
+
+Status: decided (#19)
+
+`by attach` and `by exec` listen on `127.0.0.1` and open the lease's tunnel WebSocket only while a local tool is connected, one WebSocket per local connection, closed when the tool disconnects. While a WebSocket is open, the board's output counts as activity on the lease (plan KTD10), so a WebSocket held open with no tool behind it would keep a forgotten `by attach` lease alive for as long as the board prints. Without one, `by attach` watches the lease on `WS /events` instead, so it still exits 5 when the lease ends. A second local connection while one is connected is closed at once, with a note on stderr: the server takes one tunnel per board (plan KTD22), and the specification leaves several readers for later. A tool that connects again after the first disconnected gets a fresh tunnel; when the server has not yet seen the previous one close (`tunnel_in_use`), the pipe retries. `by monitor` holds its WebSocket for as long as it runs, and so keeps the lease while the board prints: it is the reader itself, like a connected tool, and plan KTD10 (with Q4) counts a monitor's traffic as activity in v1; its user document says to stop it when done.
+
+**Rejected:** one WebSocket for the whole `by attach`, because of the activity rule above. **Rejected:** a new local connection taking over from the connected one, because a monitor left running would lose its connection to whichever tool connects next without being told; the server refuses a second tunnel for the same reason.
+
+## `by exec` replaces $BY_PORT in its command's arguments
+
+Status: decided (#19)
+
+`by exec` runs its command without a shell, with `BY_PORT`, `BY_LEASE` and `BY_BOARD` in its environment, and also replaces `$BY_PORT`, `$BY_LEASE`, `$BY_BOARD` and their `${…}` forms in the command's arguments. The specification's `by exec --chip esp32 -- esptool --port $BY_PORT chip-id` cannot work through the environment alone: the agent's shell expands `$BY_PORT` before `by` starts, to nothing. With the replacement, the same command works when `$BY_PORT` is single-quoted, and a URL with options (`'$BY_PORT?timeout=30'`) does too. Only these three names are replaced, and only as whole names (`$BY_PORTS` stays), so other dollar signs reach the command untouched.
+
+**Rejected:** running the command through `sh -c`, because the arguments would then be parsed twice and quoting an argument with spaces or quotes in it would differ from running it directly, and Windows has no `sh`. **Rejected:** the environment variable alone, because the specification's own example would pass an empty port.
+
+## `by exec` exits with its command's code and passes signals on
+
+Status: decided (#19)
+
+`by exec` exits with the code of the command it ran, or 128 plus the signal's number when a signal ended the command, so an agent that wraps `pytest` or esptool in `by exec` reads their result as it would without `by`. The codes of `by` itself apply only when `by` ends the command or cannot run it: 130 or 143 after Ctrl+C or SIGTERM, 5 when the lease ends under the command, 2 when the command cannot be started, and the release's error when the command exited 0 but the lease could not be released. `--json` prints `by exec`'s result, with `exitCode`, `signal` and `error`, for an agent that must tell them apart. On SIGINT or SIGTERM, `by` sends the same signal to the command and starts the release at once, then waits up to 10 s for the command before it kills it: the release must not wait for a command that ignores the signal, and a second Ctrl+C exits `by` at once (plan AE7). A Ctrl+C in a terminal reaches the command too, so it gets SIGINT twice; the command is not put in a process group of its own, because it would then lose the terminal and a monitor could not read the keyboard.
+
+**Rejected:** exit codes of `by` only, with the command's code in `--json`, because an agent would have to parse JSON to learn whether its tests passed. **Rejected:** releasing only after the command has exited, because a command that ignores SIGINT would hold the lease until the 10 s kill, and a second Ctrl+C in between would leave it.

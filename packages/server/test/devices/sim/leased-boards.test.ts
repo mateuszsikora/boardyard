@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { board, lease, simBoard } from "../../../src/db/schema.ts";
 import { LeasedSimBoards } from "../../../src/devices/sim/leased-boards.ts";
 import * as source from "../../../src/devices/sim/sim-source.ts";
+import { resetOnlyCleanup } from "../../../src/leases/cleanup.ts";
 import { startServer } from "../../../src/main.ts";
 import { tempDir } from "../../db/helpers.ts";
 import { setup } from "../../leases/helpers.ts";
@@ -28,13 +29,17 @@ it.each(["startup", "crash"])("ends the lease on simulator %s failure", async (f
   const install = (code: string) => writeFile(binary, `#!${process.execPath}\n${code}`, { mode: 0o755 });
   await install(failure === "startup" ? 'console.error("bad ROM");process.exit(1)' : workingSource);
   vi.stubEnv("PATH", `${dataDir}:${process.env.PATH}`);
-  const server = await startServer({
-    dataDir,
-    host: "127.0.0.1",
-    port: 0,
-    insecureOpen: true,
-    adminSocket: join(dataDir, "admin.sock"),
-  });
+  const server = await startServer(
+    {
+      dataDir,
+      host: "127.0.0.1",
+      port: 0,
+      insecureOpen: true,
+      adminSocket: join(dataDir, "admin.sock"),
+      idleFirmwareDir: dataDir,
+    },
+    { cleanup: resetOnlyCleanup() },
+  );
   try {
     await mkdir(join(dataDir, "sim-images"));
     await writeFile(join(dataDir, "sim-images", "idle.bin"), "");

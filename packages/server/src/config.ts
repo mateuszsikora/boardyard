@@ -1,7 +1,8 @@
 // The server's configuration, read from the environment with defaults, so a normal install needs no file
 // (plan U4). Documented in docs/features/server-user.md and docs/features/server-technical.md.
 
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Defaults of the environment variables below. */
 export const CONFIG_DEFAULTS = {
@@ -19,7 +20,22 @@ export const ENV = {
   host: "BOARDYARD_HOST",
   port: "BOARDYARD_PORT",
   insecureOpen: "BOARDYARD_INSECURE_OPEN",
+  idleFirmwareDir: "BOARDYARD_IDLE_FIRMWARE_DIR",
 } as const;
+
+/**
+ * Where the idle firmware images are without BOARDYARD_IDLE_FIRMWARE_DIR: `firmware/idle/dist` of the checkout or
+ * installed tree this server runs from, where `firmware/idle/build.sh` writes them.
+ */
+export const DEFAULT_IDLE_FIRMWARE_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "firmware",
+  "idle",
+  "dist",
+);
 
 export type Config = {
   /** SQLite database, its backups, the admin socket, and (later) session logs. */
@@ -32,6 +48,8 @@ export type Config = {
   insecureOpen: boolean;
   /** `<dataDir>/admin.sock`. */
   adminSocket: string;
+  /** The idle firmware images, `boardyard-idle-<chip>.bin` (plan U15). */
+  idleFirmwareDir: string;
 };
 
 /** A configuration value the server cannot use. The entry point prints the message and exits 1. */
@@ -68,5 +86,12 @@ export function loadConfig(env: Env = process.env): Config {
   if (open !== undefined && open !== "1") {
     throw new ConfigError(`${ENV.insecureOpen} must be 1 or unset; got "${open}".`);
   }
-  return { dataDir, host, port, insecureOpen: open === "1", adminSocket: join(dataDir, ADMIN_SOCKET_FILE) };
+  return {
+    dataDir,
+    host,
+    port,
+    insecureOpen: open === "1",
+    adminSocket: join(dataDir, ADMIN_SOCKET_FILE),
+    idleFirmwareDir: read(env, ENV.idleFirmwareDir) ?? DEFAULT_IDLE_FIRMWARE_DIR,
+  };
 }

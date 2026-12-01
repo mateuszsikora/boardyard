@@ -4,7 +4,7 @@
 // FakeTool) says: a version for `version`, a recorded output with an exit code, the eFuse summary written to the
 // file after `--file`, or a hang (with its PID logged) until it is killed.
 
-import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +25,9 @@ type FakeTool = {
   /** Never exit; log the PID. With `ignoreTerm`, SIGTERM is ignored too. */
   hang?: boolean;
   ignoreTerm?: boolean;
+  /** `read-flash <offset> <size> <file>`: write <size> bytes of this value to <file> (minus `short` bytes). */
+  fill?: number;
+  short?: number;
 };
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +51,10 @@ if (answer.hang === true) {
   if (answer.efuse !== undefined) {
     const file = args[args.indexOf("--file") + 1];
     if (file !== undefined) copyFileSync(join(here, answer.efuse), file);
+  }
+  if (answer.fill !== undefined && args.includes("read-flash")) {
+    const size = Number(args.at(-2)) - (answer.short ?? 0);
+    writeFileSync(args.at(-1) as string, Buffer.alloc(size, answer.fill));
   }
   if (answer.print !== undefined) {
     process.stdout.write(readFileSync(join(here, answer.print)));

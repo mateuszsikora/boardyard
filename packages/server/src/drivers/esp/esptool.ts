@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeMac } from "../../boards/identity.ts";
-import { DriverError } from "../contract.ts";
+import { DriverError, type DriverFailure } from "../contract.ts";
 
 /** The oldest esptool major version the driver runs: 5 names commands and options with hyphens (plan KTD6). */
 export const ESPTOOL_MIN_MAJOR = 5;
@@ -216,6 +216,18 @@ export function failureOf(result: ToolResult): string {
 }
 
 /**
+ * What a failed run says about the board, from esptool 5's messages: `connect` for `Failed to connect to …` (and
+ * `No serial data received`, `Wrong boot mode detected`), the chip not answering in download mode; `verify` for
+ * `MD5 of file does not match data in flash!`, the check of every write (plan KTD24); otherwise null.
+ */
+export function failureKindOf(result: ToolResult): DriverFailure | null {
+  const output = cleanOutput(`${result.stdout}\n${result.stderr}`);
+  if (/MD5 of file does not match data in flash|Verification failed/i.test(output)) return "verify";
+  if (/Failed to connect to|No serial data received|Wrong boot mode detected/.test(output)) return "connect";
+  return null;
+}
+
+/**
  * The eFuse dump of `espefuse summary --format json`: each eFuse's name with its `raw_value` (`0x…`, the bits as
  * stored), or, for an entry without one, its `value` as JSON. Raw values compare exactly, and keep the dump small:
  * the descriptions and positions espefuse adds are the same for every chip of a kind.
@@ -289,7 +301,10 @@ export class Esptool {
     await this.version(operation, signal);
     const result = await this.#spawn(this.#esptool, esptoolArgs(invocation), operation, signal);
     if (result.code !== 0) {
-      throw new DriverError("failed", operation, `esptool ${invocation.command} failed: ${failureOf(result)}`);
+      const failure = failureKindOf(result);
+      throw new DriverError("failed", operation, `esptool ${invocation.command} failed: ${failureOf(result)}`, {
+        ...(failure === null ? {} : { failure }),
+      });
     }
     return `${result.stdout}\n${result.stderr}`;
   }
@@ -311,8 +326,12 @@ export class Esptool {
         operation,
         signal,
       );
-      if (result.code !== 0)
-        throw new DriverError("failed", operation, `espefuse summary failed: ${failureOf(result)}`);
+      if (result.code !== 0) {
+        const failure = failureKindOf(result);
+        throw new DriverError("failed", operation, `espefuse summary failed: ${failureOf(result)}`, {
+          ...(failure === null ? {} : { failure }),
+        });
+      }
       let text: string;
       try {
         text = await readFile(file, "utf8");

@@ -351,6 +351,42 @@ export class BoardRegistry implements BoardPresence {
     }
   }
 
+  /**
+   * Marks a driver operation as running on the board until the returned function is called, so a removed interface
+   * waits 10 s before it counts as removed (plan KTD4). Cleanup (plan U15) holds it across its steps, between which
+   * the board resets and re-enumerates.
+   */
+  busy(boardId: string): () => void {
+    this.#operations.set(boardId, (this.#operations.get(boardId) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const left = (this.#operations.get(boardId) ?? 1) - 1;
+      if (left > 0) this.#operations.set(boardId, left);
+      else this.#operations.delete(boardId);
+    };
+  }
+
+  /**
+   * Cleanup found another board behind this board's interfaces (plan KTD20): the board loses them, so it goes
+   * `offline` with `board.removed`, and each device is handled again as a new appearance, which probes it.
+   */
+  replaceBoard(boardId: string): void {
+    const devices = [...(this.#interfaces.get(boardId)?.values() ?? [])];
+    for (const window of this.#windows.filter((w) => w.owner.kind === "board" && w.owner.boardId === boardId)) {
+      this.#closeWindow(window);
+      window.finishActivity?.();
+    }
+    for (const device of devices) {
+      this.#forget(device);
+      this.#onInterface?.(boardId, device, false);
+    }
+    const last = devices.at(-1);
+    if (last !== undefined) this.#interfaceGone(boardId, last, "board_replaced");
+    for (const device of devices) this.#added(device);
+  }
+
   #powerTarget(slotId: string) {
     return this.#repo.db
       .select({

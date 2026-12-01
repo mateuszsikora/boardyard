@@ -37,6 +37,15 @@ Mode `0600` lets only the user the server runs as (root in the container) connec
 | `lease release <id>` | `POST /api/v1/leases/<id>/force-release` (`forceReleaseLease`) | `Lease <id> ended (revoked_by_user); cleanup starts on <boards>.` When the answer is the registry's `doneAnswer` for the route (`lease_ended` with reason `revoked_by_user`: the owner had already ended it), the command succeeds with `Lease <id> had already been ended by the owner (revoked_by_user).` (with `--json`, `{"id": "<id>", "alreadyEnded": true, "ended": {"reason": "revoked_by_user"}}`), exit 0. |
 | `settings` | `GET /api/v1/settings` (`getSettings`) | `formatSettings`: one `<name>  <value>` line per setting. |
 | `settings set <name> <value>` | `PATCH /api/v1/settings` (`updateSettings`) with `{ "<name>": <value> }` | `formatSettings` of the answer. |
+| `board retry <id>` | `POST /api/v1/boards/<id>/retry` (`retryBoard`) | `Board <id> is <status>: probing and cleanup started.` |
+| `board rebaseline <id>` | `POST /api/v1/boards/<id>/rebaseline` (`rebaselineBoard`) | `Board <id> is <status>: new eFuse baseline and cleanup started.` |
+| `board enable <id>` | `POST /api/v1/boards/<id>/enable` (`enableBoard`) | `Board <id> is in the pool (<status>).` |
+| `board disable <id>` | `POST /api/v1/boards/<id>/disable` (`disableBoard`) | `Board <id> is excluded from the pool (<status>).` |
+| `board clean <id> [--mode M]` | `POST /api/v1/boards/<id>/clean` (`cleanBoard`), with `{ "mode": M }` when given | `Board <id> is <status>: cleanup started.` |
+| `board flash-test <id>` | `POST /api/v1/boards/<id>/flash-test` (`flashTestBoard`) | `Board <id> passed the deep flash test over <bytes> bytes; it is <status>.`, or `Board <id> failed the deep flash test: its flash looks worn out, and it is <status>.` with exit 6 (`board_error`). |
+| `board identify <id> [--off] [--seconds N]` | `POST /api/v1/boards/<id>/identify` (`identifyBoard`) with `{ "on": !off, "seconds": N }` | `Board <id> is blinking (led=<led>) in slot <slot>.` or `Board <id> stopped blinking.` |
+
+`parseArgs` takes `--json`, `--off`, and `--seconds` and `--mode` with a value; `BOARD_ACTIONS` maps the five commands that answer a `Board` to their routes. An option is accepted only by the command it belongs to (`--mode` by `board clean`, `--off` and `--seconds` by `board identify`).
 
 `--json` prints the parsed answer as two-space JSON instead, and an error as its error body (`{"error": {…}}`) on stdout, so a script reads one JSON document either way; the exit code is the same as without `--json`. The routes are described in [the API technical document](api-technical.md#owner-routes).
 
@@ -65,6 +74,11 @@ Every message goes to stderr as `boardyard admin: <message>`, followed by `hint:
 | Unknown option | 2 | `Unknown option <option>.` |
 | Unknown setting | 2 | `Unknown setting <name>; the settings are maxDuration, ticketTtl, leaseLimitPerToken.` |
 | A value that is not a positive whole number | 2 | `<name> must be a positive whole number; got <value>.` |
+| `--seconds` or `--mode` without a value | 2 | `--seconds needs a value.`, `--mode needs a value.` |
+| An option of another command | 2 | `--<name> is not an option of this command.` |
+| `board` without a verb and a board ID | 2 | `Usage: boardyard admin board <retry\|rebaseline\|enable\|disable\|clean\|flash-test\|identify> <board id>` |
+| Bad `--seconds` or `--mode`, or both `--off` and `--seconds` | 2 | `--seconds must be a whole number from 1 to 600; got <value>.`, `--mode must be full, reset or idle; got <value>.`, `--off takes no --seconds.` |
+| A failed deep flash test | 6 | (stdout) `Board <id> failed the deep flash test: its flash looks worn out, and it is <status>.` |
 
 `listenAdminSocket` throws, and `startServer` rethrows as a `StartupError` (the server prints `boardyard: <message>` and exits 1 before it opens the database), when the path is not a socket (`<path> exists and is not a socket; move it away so the admin socket can be created there.`), when another server answers on it or binds it first (`Another boardyard server answers on <path>; stop it first, since one server owns a data directory.`), or when it cannot tell (`Cannot tell whether a server answers on <path> (<code>): <message>`).
 
@@ -72,6 +86,7 @@ Every message goes to stderr as `boardyard admin: <message>`, followed by `hint:
 
 | Test file | What it covers |
 |---|---|
+| `packages/server/test/cleanup/admin.test.ts` | The `board` commands against a running server with the fake driver: identify `--seconds 30` and `--off`, identify refused on a leased board with exit 6 and the slot in the hint, the option errors, retry on an `error` board, and disable, enable, clean and flash-test. |
 | `packages/server/test/admin/socket.test.ts` | The socket is `<dataDir>/admin.sock`, a socket, with mode `0600`; on a running server, a lease shows as `leased` with its holder in `GET /api/v1/boards`, `admin status` lists it, `admin lease release` ends it with `revoked_by_user` and detail `force_release` through the scheduler, and `GET /api/v1/boards` shows the board `free` without a holder once the cleanup settles, all without a restart; releasing it again succeeds with exit 0 (the registry's `doneAnswer`), and with `--json` prints the success shape with `alreadyEnded`; releasing a lease its agent released exits 5 with the server's message and hint, and with `--json` prints the error body on stdout; `admin settings set leaseLimitPerToken 1` makes the engine refuse a second lease with `lease_limit` at once, and `admin settings --json` prints the stored values; agent routes answer 403 on the socket; a socket file left by a process killed with `SIGKILL` is replaced, a second listener is refused while the first answers, and a regular file at the path is refused; the socket answers 503 `internal_error` with `STARTING_MESSAGE` until `serve`, then the app; a server whose socket path is already bound fails with a `StartupError` and creates no database, and a second server is refused while the first runs; the client reports a missing server with exit 1, and unknown commands, options, settings and values with exit 2, no arguments with the usage on stderr, and a usage error as JSON with `--json`; `formatStatus` for normal, long and hold leases and for an empty farm. |
 
 Not covered: `EACCES` from a socket of another user (the tests run as one user); two servers starting at the same moment; the umask being narrowed during the bind is not observable from a test, only the resulting mode.

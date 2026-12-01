@@ -19,6 +19,7 @@ import {
   type ResetResult,
 } from "@boardyard/shared";
 import { and, eq, inArray } from "drizzle-orm";
+import { recordServerFlash } from "../cleanup/flash-health.ts";
 import { operation } from "../db/schema.ts";
 import {
   type Driver,
@@ -97,17 +98,31 @@ export class BoardOperations {
       // Without a line sequence the driver resets the board itself; the window then starts as the port reopens.
       // With one, esptool leaves the chip in its bootloader, which the marker says; a failed write appends
       // `failed: <error>` to it either way, so the log shows where a flash failed.
-      const flashed = await port.yieldTo(
-        () =>
-          this.#hardware.operate(
-            boardId,
-            "flash",
-            flashTimeoutMs(bytes),
-            (driver, target, call) => driver.flash(target, image, call, { reset: lines === null }),
-            signal,
-          ),
-        { kind: "reset", detail: lines === null ? "run" : "bootloader" },
-      );
+      // Whatever the outcome, the ranges go on the lease item, so the cleanup's partial erase covers them even
+      // outside every partition; a write that ran counts in the board's flash health (plan U15, KTD24).
+      const ranges = image.parts.map((part) => ({ offset: part.offset, size: part.data.length }));
+      const record = (verified: boolean | null) =>
+        this.#engine.scheduler.run("recordServerFlash", (ctx) =>
+          recordServerFlash(ctx, leaseId, boardId, ranges, verified),
+        );
+      let flashed: Awaited<ReturnType<LogicalPort["yieldTo"]>>;
+      try {
+        flashed = await port.yieldTo(
+          () =>
+            this.#hardware.operate(
+              boardId,
+              "flash",
+              flashTimeoutMs(bytes),
+              (driver, target, call) => driver.flash(target, image, call, { reset: lines === null }),
+              signal,
+            ),
+          { kind: "reset", detail: lines === null ? "run" : "bootloader" },
+        );
+      } catch (error) {
+        record(error instanceof DriverError && error.failure === "verify" ? false : null);
+        throw error;
+      }
+      record(true);
       const reset = () =>
         lines === null
           ? Promise.resolve(flashed.cursor ?? this.#hardware.cursor(leaseId, boardId))

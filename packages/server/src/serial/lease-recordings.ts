@@ -193,6 +193,11 @@ export class LeaseRecordings {
     });
   }
 
+  /** Resolves once the board's port is closed or handed on: cleanup (plan U15) waits for it before its first step. */
+  async released(boardId: string): Promise<void> {
+    while (this.#pending.has(boardId)) await this.#pending.get(boardId);
+  }
+
   /** Flush the live writer before resolving a cursor, which can include bytes queued in memory. */
   async read(options: Omit<ReadLogOptions, "dataDir" | "index" | "ended">) {
     const { leaseId, boardId } = options;

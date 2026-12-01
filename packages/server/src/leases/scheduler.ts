@@ -20,6 +20,11 @@ export type EventInput<T extends EventType = EventType> = {
   boardId?: string | null;
   leaseId?: string | null;
   ticketId?: string | null;
+  /**
+   * Stores the event as a notification for the owner (the `notification` column, plan U28's list with a read flag):
+   * a board taken out of the pool, flash health warnings. Does not reach the event itself.
+   */
+  notification?: boolean;
 };
 
 /** The columns of a stored event that `GET /events` filters on, as subscribers get them beside the event. */
@@ -161,7 +166,14 @@ function insertEvent(
   };
   const row = tx
     .insert(eventTable)
-    .values({ type: input.type, level, at: now, ...columns, data: input.data as Record<string, unknown> })
+    .values({
+      type: input.type,
+      level,
+      at: now,
+      ...columns,
+      data: input.data as Record<string, unknown>,
+      notification: input.notification ?? false,
+    })
     .returning({ id: eventTable.id })
     .get();
   const event = { id: String(row.id), type: input.type, at: now.toISOString(), level, data: input.data } as FarmEvent;

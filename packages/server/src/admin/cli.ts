@@ -5,17 +5,24 @@ import { request } from "node:http";
 import { join } from "node:path";
 import {
   API_BASE_PATH,
+  type Board,
+  BoardSchema,
   BoardyardError,
+  CleanModeSchema,
   ErrorBodySchema,
   EXIT_CODES,
   type FarmStatus,
   FarmStatusSchema,
+  FlashTestResultSchema,
   getOperation,
+  IDENTIFY_MAX_SECONDS,
+  IdentifyResultSchema,
   isDoneAnswer,
   type LeaseSettings,
   LeaseSettingsSchema,
   type LeaseSummary,
   LeaseSummarySchema,
+  type RouteId,
   SimBoardDefinitionSchema,
 } from "@boardyard/shared";
 import type { z } from "zod";
@@ -35,6 +42,15 @@ Commands, sent to the running server over <data dir>/admin.sock:
   sim add <chip> <mac> <image>   Define a simulated board with a file from sim-images/.
   sim remove <board id>          Remove an unused definition.
   status                         Active leases (normal, long, hold) and waiting tickets.
+  board retry <board id>         Probe a board again and clean it (after error or unreachable).
+  board rebaseline <board id>    Take its eFuses as they are now as the baseline, and clean it (after tainted).
+  board enable <board id>        Return a board to the pool.
+  board disable <board id>       Exclude a board from the pool.
+  board clean <board id> [--mode full|reset|idle]
+                                 Clean a board by hand; the board's cleanup setting without --mode.
+  board flash-test <board id>    Run the deep flash test, then the idle firmware again; waits for the result.
+  board identify <board id> [--off] [--seconds N]
+                                 Blink a free board's LED (N from 1 to 600, the firmware's 60 by default), or stop.
   lease release <lease id>       End a lease as the owner (reason revoked_by_user).
   settings                       Show the lease settings.
   settings set <name> <value>    Change one: maxDuration, ticketTtl (seconds), leaseLimitPerToken.
@@ -191,15 +207,37 @@ export function formatSettings(settings: LeaseSettings): string {
   return `${table(SETTING_NAMES.map((name) => [name, String(settings[name])]))}\n`;
 }
 
-function parseArgs(args: readonly string[]): { words: string[] } {
+type Options = { off: boolean; seconds?: string; mode?: string };
+
+function parseArgs(args: readonly string[]): { words: string[]; options: Options } {
   const words: string[] = [];
-  for (const arg of args) {
+  const options: Options = { off: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
     if (arg === "--json") continue;
-    if (arg.startsWith("-")) throw usage(`Unknown option ${arg}.`);
-    words.push(arg);
+    if (arg === "--off") options.off = true;
+    else if (arg === "--seconds" || arg === "--mode") {
+      const value = args[++i];
+      if (value === undefined || value.startsWith("-")) throw usage(`${arg} needs a value.`);
+      options[arg === "--seconds" ? "seconds" : "mode"] = value;
+    } else if (arg.startsWith("-")) throw usage(`Unknown option ${arg}.`);
+    else words.push(arg);
   }
-  return { words };
+  return { words, options };
 }
+
+const BOARD_ACTIONS: Record<string, { route: RouteId; done: (board: Board) => string }> = {
+  retry: { route: "retryBoard", done: (board) => `Board ${board.id} is ${board.status}: probing and cleanup started.` },
+  rebaseline: {
+    route: "rebaselineBoard",
+    done: (board) => `Board ${board.id} is ${board.status}: new eFuse baseline and cleanup started.`,
+  },
+  enable: { route: "enableBoard", done: (board) => `Board ${board.id} is in the pool (${board.status}).` },
+  disable: { route: "disableBoard", done: (board) => `Board ${board.id} is excluded from the pool (${board.status}).` },
+  clean: { route: "cleanBoard", done: (board) => `Board ${board.id} is ${board.status}: cleanup started.` },
+};
+
+const boardPath = (route: RouteId, id: string) => getOperation(route).path.replace(":id", encodeURIComponent(id));
 
 /** Runs `boardyard admin <args>`; resolves to the exit code. */
 export async function runAdmin(args: readonly string[], io: AdminIo): Promise<number> {
@@ -216,9 +254,69 @@ export async function runAdmin(args: readonly string[], io: AdminIo): Promise<nu
   const json = args.includes("--json");
   const print = (value: unknown, text: string) => io.stdout(json ? `${JSON.stringify(value, null, 2)}\n` : text);
   try {
-    const { words } = parseArgs(args);
+    const { words, options } = parseArgs(args);
     const [command, ...rest] = words;
-    if (command === "sim" && rest[0] === "list" && rest.length === 1) {
+    const action = command === "board" ? BOARD_ACTIONS[rest[0] ?? ""] : undefined;
+    const onlyFor = (allowed: (keyof Options)[]) => {
+      for (const name of ["off", "seconds", "mode"] as const) {
+        if (options[name] !== undefined && options[name] !== false && !allowed.includes(name)) {
+          throw usage(`--${name} is not an option of this command.`);
+        }
+      }
+    };
+    if (command !== "board") onlyFor([]);
+    if (command === "board" && rest.length !== 2) {
+      onlyFor([]);
+      throw usage(
+        `Usage: boardyard admin board <retry|rebaseline|enable|disable|clean|flash-test|identify> <board id>`,
+      );
+    }
+    if (action !== undefined) {
+      const [verb, id] = rest as [string, string];
+      onlyFor(verb === "clean" ? ["mode"] : []);
+      let body: unknown;
+      if (options.mode !== undefined) {
+        const mode = CleanModeSchema.safeParse(options.mode);
+        if (!mode.success) throw usage(`--mode must be full, reset or idle; got ${options.mode}.`);
+        body = { mode: mode.data };
+      }
+      const board = await adminRequest(socket, "POST", boardPath(action.route, id), BoardSchema, body);
+      print(board, `${action.done(board)}\n`);
+    } else if (command === "board" && rest[0] === "flash-test") {
+      onlyFor([]);
+      const id = rest[1] as string;
+      const result = await adminRequest(socket, "POST", boardPath("flashTestBoard", id), FlashTestResultSchema);
+      print(
+        result,
+        result.ok
+          ? `Board ${id} passed the deep flash test over ${result.bytes} bytes; it is ${result.board.status}.\n`
+          : `Board ${id} failed the deep flash test: its flash looks worn out, and it is ${result.board.status}.\n`,
+      );
+      if (!result.ok) return EXIT_CODES.board_error;
+    } else if (command === "board" && rest[0] === "identify") {
+      onlyFor(["off", "seconds"]);
+      const id = rest[1] as string;
+      if (options.off && options.seconds !== undefined) throw usage("--off takes no --seconds.");
+      let seconds: number | undefined;
+      if (options.seconds !== undefined) {
+        seconds = /^[1-9]\d*$/.test(options.seconds) ? Number(options.seconds) : Number.NaN;
+        if (!(seconds <= IDENTIFY_MAX_SECONDS)) {
+          throw usage(`--seconds must be a whole number from 1 to ${IDENTIFY_MAX_SECONDS}; got ${options.seconds}.`);
+        }
+      }
+      const result = await adminRequest(socket, "POST", boardPath("identifyBoard", id), IdentifyResultSchema, {
+        on: !options.off,
+        ...(seconds === undefined ? {} : { seconds }),
+      });
+      print(
+        result,
+        result.identify === "on"
+          ? `Board ${id} is blinking (led=${result.led}) in slot ${result.slot ?? "unknown"}.\n`
+          : `Board ${id} stopped blinking.\n`,
+      );
+    } else if (command === "board") {
+      throw usage(`Unknown command: boardyard admin ${words.join(" ")}`);
+    } else if (command === "sim" && rest[0] === "list" && rest.length === 1) {
       const rows = await adminRequest(
         socket,
         "GET",

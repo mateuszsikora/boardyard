@@ -287,6 +287,7 @@ describe("events", () => {
     expect([...EVENT_TYPES].sort()).toEqual(
       [
         "board.added",
+        "board.flash_health",
         "board.interface_changed",
         "board.removed",
         "board.status",

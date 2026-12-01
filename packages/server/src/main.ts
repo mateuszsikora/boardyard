@@ -21,6 +21,12 @@ import { createApp, type Services } from "./app.ts";
 import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
 import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { activeLeaseOf, BoardRegistry } from "./boards/registry.ts";
+import { BoardActions } from "./cleanup/board-actions.ts";
+import { countLeases } from "./cleanup/flash-health.ts";
+import { FreeBoardHealthcheck } from "./cleanup/healthcheck.ts";
+import { IDLE_BAUD } from "./cleanup/idle-console.ts";
+import { type IdleImages, idleImagesIn } from "./cleanup/idle-firmware.ts";
+import { type CleanupBoards, CleanupPipeline } from "./cleanup/pipeline.ts";
 import { type Clock, systemClock } from "./clock.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/client.ts";
@@ -30,13 +36,14 @@ import { board } from "./db/schema.ts";
 import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { LeasedSimBoards } from "./devices/sim/leased-boards.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
-import { type Driver, withDeadline } from "./drivers/contract.ts";
+import type { SerialDevice } from "./devices/topology.ts";
+import { type Driver, DriverError, withDeadline } from "./drivers/contract.ts";
 import { ESP_FAMILY, EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
 import { BoardOperations } from "./leases/board-operations.ts";
-import { resetOnlyCleanup } from "./leases/cleanup.ts";
+import type { CleanupHandler } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import { PowerService } from "./power/service.ts";
@@ -62,6 +69,15 @@ export type StartOptions = {
    * generic-serial board; `boardyard serve` passes the esp driver, and tests the fake driver.
    */
   drivers?: readonly Driver[];
+  /** The idle firmware images cleanup flashes; by default the files in `config.idleFirmwareDir`. */
+  idleImages?: IdleImages;
+  /** Starts the healthcheck of free boards (default true); tests that drive it by hand turn it off. */
+  healthcheck?: boolean;
+  /**
+   * Replaces the cleanup pipeline as the engine's cleanup handler (a simulated board's simulator is still released
+   * after it); tests of other features pass `resetOnlyCleanup()`. Board actions still go through the pipeline.
+   */
+  cleanup?: CleanupHandler;
 };
 
 export type RunningServer = {
@@ -76,6 +92,9 @@ export type RunningServer = {
   readonly boards: BoardRegistry;
   readonly sims: LeasedSimBoards;
   readonly recordings: LeaseRecordings;
+  /** The post-lease cleanup (plan U15). */
+  readonly cleanup: CleanupPipeline;
+  readonly healthcheck: FreeBoardHealthcheck;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
   /**
@@ -90,6 +109,9 @@ export type RunningServer = {
  * calls of up to seven boards, session log writes and SQLite backups share the pool, whose default is 4 threads.
  */
 export const THREADPOOL_SIZE = 16;
+
+/** How long a cleanup waits for its board's interface, as after a restart, before its first step fails. */
+export const CLEANUP_PRESENCE_WAIT_MS = 30_000;
 
 /** How long a shutdown waits for WebSocket clients to answer the close frame before it cuts them off. */
 export const WEBSOCKET_CLOSE_GRACE_MS = 1000;
@@ -156,6 +178,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let recordings: LeaseRecordings | undefined;
   let power: PowerService | undefined;
   let operations: BoardOperations | undefined;
+  let pipeline: CleanupPipeline | undefined;
+  let healthcheck: FreeBoardHealthcheck | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -181,11 +205,15 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           }),
     ]);
 
+    pipeline?.stop();
+    await healthcheck?.stop();
     await devices?.stop();
     // The registry's aborted probes and eFuse reads return before the engine and the database close.
     boards?.stop();
     await boards?.settled();
     engine?.stop();
+    // Aborted cleanups record what they did and release their simulators before the database closes.
+    await engine?.settled();
     await recordings?.close();
     await sims?.close();
     database?.close();
@@ -204,7 +232,6 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     });
     sims = simulated;
     engine = new LeaseEngine({
-      cleanup: resetOnlyCleanup((id) => simulated.release(id)),
       repo,
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       onError: (error) => logger.error("lease engine:", error),
@@ -337,6 +364,107 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       reset: (id: string, boardId: string, kind: ResetKind) =>
         powerService.withBoard(boardId, () => reset(id, boardId, kind)),
     };
+    // Post-lease cleanup (plan U15). A simulated board is reached through its simulator's driver port and
+    // console; a USB board through the registry's interfaces.
+    const openPort = options.openTransport ?? openSerialportTransport;
+    const isSim = (boardId: string) => simulated.definition(boardId) !== undefined;
+    const cleanupBoards: CleanupBoards = {
+      async operate(boardId, operation, timeoutMs, run, signal) {
+        if (!isSim(boardId)) return registry.operate(boardId, operation, timeoutMs, run, signal);
+        const driver = drivers.byFamily(ESP_FAMILY);
+        const port = await simulated.driverPort(boardId);
+        if (driver === undefined || port === undefined) {
+          throw new DriverError("failed", operation, `simulated board ${boardId} has no driver port`);
+        }
+        const device: SerialDevice = {
+          key: `sim:${boardId}`,
+          slot: "sim",
+          hubPath: "",
+          port: 0,
+          usbPath: boardId,
+          interfaceNumber: 0,
+          interfaceType: "uart",
+          vid: "0000",
+          pid: "0000",
+          serial: null,
+          product: null,
+          manufacturer: null,
+          driver: null,
+          tty: port,
+          busnum: 0,
+          devnum: 0,
+        };
+        return withDeadline(clock, operation, timeoutMs, (call) => run(driver, { port, device }, call), signal);
+      },
+      console: (boardId) => async (handlers) => {
+        if (isSim(boardId)) return simulated.open({ path: `sim:${boardId}`, baud: IDLE_BAUD }, handlers);
+        const device = registry.preferredInterface(boardId);
+        if (device === undefined) throw new Error(`board ${boardId} has no interface present`);
+        return openPort({ path: device.tty, baud: IDLE_BAUD }, handlers);
+      },
+      async begin(boardId) {
+        await serial.released(boardId);
+        // A heartbeat check or an identify may hold the port of a board the owner asked to clean.
+        await healthcheck?.release(boardId);
+        if (isSim(boardId)) {
+          await simulated.ensure(boardId);
+          return () => simulated.release(boardId);
+        }
+        // A cleanup a restart left starts before the first device scan: wait for the board's interface, unless
+        // reconcile() took the board out of `cleaning` (it is not plugged in), which makes the cleanup void.
+        const waitUntil = clock.monotonic() + CLEANUP_PRESENCE_WAIT_MS;
+        while (registry.preferredInterface(boardId) === undefined && clock.monotonic() < waitUntil) {
+          if (
+            repo.db.select({ status: board.status }).from(board).where(eq(board.id, boardId)).get()?.status !==
+            "cleaning"
+          )
+            break;
+          await new Promise<void>((resolve) => clock.setTimeout(resolve, 250));
+        }
+        const done = registry.busy(boardId);
+        return async () => done();
+      },
+      replaced: (boardId) => registry.replaceBoard(boardId),
+    };
+    const images = options.idleImages ?? idleImagesIn(config.idleFirmwareDir);
+    const cleanup = new CleanupPipeline({ repo, engine, boards: cleanupBoards, images, clock, logger });
+    pipeline = cleanup;
+    const replacement = options.cleanup;
+    engine.setCleanupHandler(
+      replacement === undefined
+        ? cleanup
+        : {
+            async clean(request) {
+              try {
+                return await replacement.clean(request);
+              } finally {
+                if (isSim(request.boardId)) await simulated.release(request.boardId);
+              }
+            },
+          },
+    );
+    countLeases(engine);
+    const checks = new FreeBoardHealthcheck({
+      repo,
+      engine,
+      pipeline: cleanup,
+      boards: cleanupBoards,
+      images,
+      present: (boardId) => !isSim(boardId) && registry.preferredInterface(boardId) !== undefined,
+      clock,
+      logger,
+    });
+    healthcheck = checks;
+    const boardActions = new BoardActions({
+      repo,
+      engine,
+      pipeline: cleanup,
+      healthcheck: checks,
+      boards: cleanupBoards,
+      images,
+      clock,
+    });
+
     engine.start();
     if (options.devices !== undefined) {
       devices = options.devices;
@@ -348,6 +476,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     registry.reconcile();
     power.recover(logger);
     operations.recover();
+    if (options.healthcheck !== false) checks.start();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
 
     const services: Services = {
@@ -362,6 +491,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       retention: serial.retention,
       logCursor: serial.cursor.bind(serial),
       presence: registry,
+      boardActions,
     };
     const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
@@ -385,6 +515,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       boards: registry,
       sims: simulated,
       recordings: serial,
+      cleanup,
+      healthcheck: checks,
       events,
       close,
     };

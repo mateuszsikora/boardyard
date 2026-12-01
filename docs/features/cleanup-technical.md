@@ -1,8 +1,6 @@
 # Cleanup and idle firmware: technical
 
-How the idle firmware in `firmware/idle/` works, how it is built and tested, and how the server reads its heartbeat (plan U14, plan R8, plan R34, plan R35). The firmware is what post-lease cleanup flashes onto an ESP board before the board returns to the pool, and its heartbeat is how cleanup and the healthcheck of free boards know the board is alive.
-
-What exists today is the firmware, its build, and the heartbeat parser `parseIdleHeartbeat` in `packages/server/src/cleanup/idle-heartbeat.ts`. Nothing in the server calls the parser yet: the cleanup pipeline, the healthcheck of free boards and the identify route arrive with plan U15, and until then the lease engine cleans with its reset-only stand-in ([the leases technical document](leases-technical.md#data-flow)). No route or command reaches the firmware, so there is no user document yet. The wire format between the two is specified in [the heartbeat specification](../idle-heartbeat-v1.md).
+How the idle firmware in `firmware/idle/` works, how it is built and tested, and how the server uses it: the post-lease cleanup pipeline, the healthcheck of free boards, flash health and the odometer, identify, and the owner's board actions (plan U14, plan U15, plan R8, plan R15, plan R34, plan R35, plan KTD20, plan KTD24). The firmware is what cleanup flashes onto an ESP board before the board returns to the pool, and its heartbeat is how cleanup and the healthcheck of free boards know the board is alive. The wire format between the two is specified in [the heartbeat specification](../idle-heartbeat-v1.md); what the owner sees is in [the cleanup user document](cleanup-user.md).
 
 ## Data flow
 
@@ -13,6 +11,11 @@ What exists today is the firmware, its build, and the heartbeat parser `parseIdl
 | `firmware/idle/partitions.csv` | The partition table, below. |
 | `firmware/idle/sdkconfig.defaults`, `firmware/idle/sdkconfig.defaults.<chip>` | The build settings for every chip and per chip, below. |
 | `firmware/idle/build.sh` | Builds the images in the pinned ESP-IDF container and runs the QEMU smoke test. |
+| `packages/server/test/cleanup/partition-table.test.ts` | `parsePartitionTable` on the idle table with and without its MD5 entry, and its refusals (erased, broken magic, wrong MD5, unknown flash size, short read, a partition past the flash, in the table's sector, overlapping or empty); `erasePlan` partial (with a server write outside the partitions, rounded to sectors) and full; sector rounding, merging, and `addEraseCycles` splitting and joining segments. |
+| `packages/server/test/cleanup/pipeline.test.ts` | `CleanupPipeline` on the lease engine, the fake driver's flash model, consoles that answer like the idle firmware and in-memory images (`test/cleanup/helpers.ts`): the happy path in order (`probe`, `readEfuse`, `readFlash`, `eraseRegion`, `flash`, heartbeat) freeing the board and granting the waiting ticket; a 16 MB flash with a table covering 4 MB erased exactly, its NVS and filesystem gone and the tail kept; a server-side flash outside the partitions erased; a corrupt or missing table falling back to `erase-flash`; a tunnel flash (SYNC and FLASH_BEGIN through `FlashObserver`, as after a 1200 baud touch with `--before no-reset`) giving `erase-flash` and a server flash the partial erase; `chip-id` only keeping the partial erase; one verify failure retried; a failed self-test with a passing deep test leaving a warning, and no second deep test within the week; two verify failures and a failed deep test giving `flash_worn` with its notifications; one wear warning at 80%; the odometer after a lease with a server flash; a changed eFuse dump giving `tainted` (AE6) and never granted; a replaced board; a simulated board's `sim-mac` matched by the probe's `mac`; reset-only mode diffing eFuses; no heartbeat in 15 s; `unreachable`; the `psram` tag; a restart's cleanup using the last lease's flags; the owner actions retry, rebaseline, enable, disable, clean and flash-test; a board back from `flash_worn` tested again despite the weekly window; nothing recorded for a cleanup a shutdown cut short; a write ending inside a sector counted as the whole sector; `rebaseline` kept for the cleanup after an unplug, and a second request meanwhile refused as not present; flash-test refused for a generic-serial board; and `disable` on a board without a settings row. |
+| `packages/server/test/cleanup/healthcheck.test.ts` | A free board listened to without a driver call; a silent board re-flashed once and back, or `error` / `no_heartbeat`; probes every 10 min and `healthcheck_failed` after a reset; a check aborted by a lease; `checkKind`; identify with seconds and the LED setting, `--off`, a leased board refused with its slot, `led=none`, no idle firmware, an `ERR` answer and a silent board; `waitForHeartbeat` opening the port again; one user of a port at a time: an owner request stopping a heartbeat check and starting only once the port is closed, a lease stopping identify (with `identify off` sent) and a probe check (without a reset of the leased board), and an identify that waited for the port refusing a board sent to cleanup meanwhile. |
+| `packages/server/test/cleanup/admin.test.ts` | `boardyard admin board` over the admin socket of a running server with the fake driver and a tty that answers like the idle firmware: identify `--seconds 30` and `--off`, identify refused on a leased board, option errors, retry on an `error` board running probing and cleanup, disable, enable, clean and flash-test, and a cleanup a restart left waiting for the first device scan instead of failing. |
+| `packages/server/test/cleanup/odometer.test.ts` | The odometer kept by a MAC board moved to another slot, and a new one for a slot-bound board. |
 | `firmware/idle/test/qemu_smoke.py` | The QEMU smoke test ([Tests](#tests)). |
 | `packages/server/src/cleanup/idle-heartbeat.ts` | `parseIdleHeartbeat`, `IdleHeartbeat` and `IDLE_HEARTBEAT_MARKER`. |
 
@@ -49,7 +52,77 @@ Each `command_task` reads its port (`uart_read_bytes` with a 20 ms timeout on UA
 
 ### Server
 
-`parseIdleHeartbeat(line)` turns one line of serial output into an `IdleHeartbeat` or `null`, following the reader rules of [the specification](../idle-heartbeat-v1.md#heartbeat). It is pure and has no callers yet.
+| Path | What it holds |
+|---|---|
+| `packages/server/src/cleanup/idle-heartbeat.ts` | `parseIdleHeartbeat`: one line of serial output into an `IdleHeartbeat` or `null`, following the reader rules of [the specification](../idle-heartbeat-v1.md#heartbeat). |
+| `packages/server/src/cleanup/idle-console.ts` | `waitForHeartbeat`: opens a board's console without a reset, optionally sends one command, and resolves with the first heartbeat that matches, or `null` at the timeout. |
+| `packages/server/src/cleanup/idle-firmware.ts` | `idleImagesIn(dir)`: the merged images `boardyard-idle-<chip>.bin`, read once per chip. |
+| `packages/server/src/cleanup/partition-table.ts` | `parsePartitionTable` and `erasePlan`: the partial erase or a full `erase-flash`. |
+| `packages/server/src/cleanup/flash-ranges.ts` | Sector rounding, merging, and the erase counters per flash segment (`addEraseCycles`). |
+| `packages/server/src/cleanup/flash-health.ts` | Every write to `board_health` (flash health and the odometer) and the `board.flash_health` events; `countLeases`, `recordServerFlash`. |
+| `packages/server/src/cleanup/pipeline.ts` | `CleanupPipeline`, the lease engine's cleanup handler, and `request`, which runs a cleanup on the owner's request. |
+| `packages/server/src/cleanup/healthcheck.ts` | `FreeBoardHealthcheck`: heartbeat or probe checks of free boards, and the lock on each board's console. |
+| `packages/server/src/cleanup/board-actions.ts` | `BoardActions`: retry, rebaseline, enable, disable, clean, flash-test and identify, behind the owner routes. |
+
+`startServer` builds the pipeline, registers it with `engine.setCleanupHandler` before `engine.start()` (so a cleanup left by a restart runs through it), registers `countLeases`, and starts the healthcheck after the first device scan ([the server technical document](server-technical.md#startup-and-shutdown)). It reaches boards through `CleanupBoards`: a USB board through `BoardRegistry.operate` and a console opened on `BoardRegistry.preferredInterface(boardId).tty` at 115200 baud (`IDLE_BAUD`); a simulated board through `LeasedSimBoards.driverPort` (the esp driver over the RFC2217 loopback) and a console opened with `LeasedSimBoards.open`. `begin(boardId)` waits for `LeaseRecordings.released(boardId)` (the lease's recording has closed the port), then for `FreeBoardHealthcheck.release(boardId)` (a heartbeat or probe check, or an identify, holding the port of a board the owner asked to clean, is stopped and its port closed), and, for a board with no interface present yet (a cleanup a restart left starts before the first device scan), for its interface, polling every 250 ms for up to 30 s (`CLEANUP_PRESENCE_WAIT_MS`) while the board is still `cleaning` (`reconcile` makes an absent board `offline`, which voids the cleanup); then it holds `BoardRegistry.busy(boardId)` so a re-enumeration between steps waits 10 s instead of making the board `offline`; for a simulated board it starts the simulator (`LeasedSimBoards.ensure`) and releases it after the last step. `replaced(boardId)` calls `BoardRegistry.replaceBoard`.
+
+### The cleanup pipeline
+
+`CleanupPipeline.clean({ boardId, leaseId })` runs by family and mode. A generic-serial board answers `unidentified` at once: the port being there is its healthcheck. A family without idle firmware gets a reset and a probe. An `esp` or `sim` board runs the steps of its mode, each a driver call with its own timeout (`STEP_TIMEOUTS`):
+
+| Step | Timeout | What it does |
+|---|---|---|
+| `fingerprint` | 30 s | Step zero (plan KTD20): `driver.probe`, compared with `sameBoard` (a simulated board's `sim-mac` matches the `mac` the esp driver reports for it). Another fingerprint than the board's: `CleanupBoards.replaced`, failure `replaced` in the odometer, outcome `error` / `board_replaced` (void, since the board is `offline` by then). A new flash size is written to `board.flash_size`. |
+| `efuse` | 30 s | Step one (plan R15, AE6): `driver.readEfuse`, compared eFuse by eFuse with `board.efuse_baseline` (`efuseChanges`). A difference is `tainted` with detail `efuse_changed: <names>` (at most 8 names). No baseline yet: the dump becomes it. eFuse protection off: a changed dump becomes the new baseline, logged at info. |
+| `readTable` | 30 s | `driver.readFlash(0x8000, 0xc00)`, skipped when `tunnel_flashed` is set. A read that fails for another reason than `connect` counts as a missing table. |
+| `erase` | 120 s partial, 180 s full | `erasePlan`: `driver.eraseRegion` over each range, or `driver.erase` (`erase-flash`). The ranges are counted in `board_health.erase_regions` (a full erase as `0` to `flash_size`). |
+| `idle_flash` | 120 s | `driver.flash` of the chip's image at `0x0`, with esptool's MD5 verify (plan KTD24), counted by `recordFlashWrite`. |
+| heartbeat | 15 s | `waitForHeartbeat` on the console; the self-test result goes to `recordSelfTest`. |
+| `reset` | 30 s | `driver.reset`, counted in `resets`. |
+| `deep_test` | 900 s | Only on suspicion (below). |
+
+Modes (`PipelineMode`): `full` (the default, from `board_settings.cleanup`) runs fingerprint, eFuse, erase, idle flash and heartbeat; `reset` (the per-board reset-only setting) runs fingerprint, eFuse and reset; `idle` runs the idle flash and the heartbeat; `flash-test` runs the deep test, then the idle flash and the heartbeat. A chip the idle firmware is not built for (`IDLE_CHIPS`: `esp32`, `esp32s3`, `esp32c3`, `esp32c6`) is reset instead of flashed and returns `free` without a heartbeat.
+
+The erase plan (`erasePlan`): a full `erase-flash` when the lease item's `tunnel_flashed` is set (the tunnel saw an esptool flash write or erase command, [the tunnel technical document](tunnel-technical.md)), or when the table at `0x8000` is missing, unreadable or invalid (`parsePartitionTable`: an erased first entry, an entry without the magic `0xAA 0x50`, an MD5 entry `0xEB 0xEB` that does not match, a partition that is empty, starts before `0x9000`, overlaps another or ends past `flash_size`, no end marker, or an unknown flash size). A table at another offset is not looked for, so it is "missing". Otherwise one range from `0x0` to `0x9000` (the bootloader, at `0x0` or `0x1000` by chip, and the table's sector), every listed partition, and every range in `lease_item.flash_regions` (server-side flashes, `recordServerFlash`), each grown to 4 KB sectors, clipped to the flash and merged. Without a lease ID (a restart, an owner request) the board's most recent ended lease item decides.
+
+Failures: a `DriverError` with `failure` `connect` (esptool's `Failed to connect to`, `No serial data received` or `Wrong boot mode detected`) is `unreachable` with detail `download_mode`; any other failure or timeout is `error` with detail `cleanup_<step>`; no heartbeat is `error` / `no_heartbeat`; a missing image is `error` / `idle_firmware_missing`. Every other outcome than `free` and `unidentified` adds one to the board's `failures`: under its detail for `error` (`no_heartbeat`, `flash_worn`, …), under `tainted` or `unreachable` otherwise; a replaced board is counted once, as `replaced`, by step zero. A cleanup whose steps a shutdown aborted (`CleanupPipeline.stop`) records nothing, neither a cleanup nor a failure: it runs again from the start after the restart. The engine stores the `board.status` of `error`, `tainted` and `unreachable` as a notification ([the leases technical document](leases-technical.md#the-end-of-a-lease)).
+
+### Flash health and the deep test
+
+Every esptool write is verified by esptool's MD5 check. A failed verify adds one to `failures.verify`, sets `last_verify_ok` false, emits `board.flash_health` `verify_failed`, and is retried once; a second failure runs the deep test, and a pass flashes the idle image a third time (`error` / `cleanup_idle_flash` if that fails too). A heartbeat with `flash=fail` adds one to `failures.self_test`; it runs the deep test when a verify failed in the same cleanup, when there was no deep test or the last one failed (a board back from `flash_worn` is tested again), or when the last passing deep test is 7 days old or more (`DEEP_TEST_INTERVAL_MS`, `selfTestDeepTestDue`). A pass then records a warning on the tested sector (`flash_warnings`, at most 20, and a `self_test_warning` notification), flashes the idle image again (the test erased it) and reads its heartbeat. A self-test failure within the week after a passing deep test runs nothing more and the board returns `free`.
+
+The deep test (`#deepTest`) reads the table at `0x8000`; its ranges are those of the partial erase (after an idle flash: `0x0` to `0xf000` and `0x10000` to `0xa0000`, which includes the `selftest` partition), or the first 4 MB (`DEEP_TEST_FALLBACK_BYTES`) without a usable table. It writes `deepTestPattern(offset, size)` (xorshift32 seeded by the offset) over every range in one `driver.flash`, reads each back with `driver.readFlash`, compares, and erases each with `driver.eraseRegion`. A verify failure of the write or a byte that differs fails it: `last_deep_test_ok` false, `failures.deep_test`, a `flash_worn` notification (level `error`), and the board `error` with detail `flash_worn`, whose `unavailableReason` code is `flash_worn`. Each tested sector counts two erase cycles.
+
+Wear (`recordErase`): `board_health.erase_regions` holds non-overlapping segments with a cycle count each; every erase and write adds one to the sectors it touches, rounded out to whole 4 KB sectors since esptool erases whole sectors (`toSectors`, `addEraseCycles`). When the highest count crosses 80% of `RATED_ERASE_CYCLES` (100,000, in `flash-ranges.ts`), one `wear_warning` notification is stored; the board stays in the pool. The estimate counts only what the farm wrote (plan KTD24).
+
+The odometer: `countLeases` adds one lease and its seconds from claim (or grant) to end to every board of an ended lease; each pipeline run adds one cleanup and its resets; each write adds one flash write. The counters are keyed by board ID, which follows the fingerprint, so a board with a MAC keeps them in another slot, and a board with a slot-bound fingerprint is a new board there with a new row.
+
+`recordSelfTest` writes `last_self_test_*` and adds `psram` (`PSRAM_TAG`) to `board_settings.tags` when the heartbeat reports PSRAM. It never removes the tag.
+
+### The healthcheck of free boards
+
+`FreeBoardHealthcheck.start()` checks every `free` board without `needs_cleanup` that is present, one at a time, every 60 s (`HEARTBEAT_CHECK_INTERVAL_MS`). `checkKind`: an `esp` board with cleanup `full` and a chip with an idle image is listened to (`heartbeat`); generic-serial and simulated boards are not checked (a free simulated board has no simulator running); any other board is probed (`probe`), at most every 10 min (`PROBE_CHECK_INTERVAL_MS`).
+
+- `heartbeat`: `waitForHeartbeat` for up to 15 s, without a reset. None: `failures.healthcheck_heartbeat`, then `pipeline.request(boardId, "idle")`, one re-flash as a cleanup (the board is `cleaning`, out of the pool, meanwhile), which the round starts without waiting for; no heartbeat after it is `error` / `no_heartbeat`. A board new to the farm, which never ran the idle firmware, gets it this way from its first check.
+- `probe`: `driver.probe` (30 s, `PROBE_CHECK_TIMEOUT_MS`); on failure a `driver.reset` and a second probe; on failure again `failures.healthcheck_probe` and `error` / `healthcheck_failed`. Before the reset and before the `error` it checks that the board is still `free`, present and not aborted; the `error` command reads the status again inside its transaction.
+
+Each board's port has one user at a time from the healthcheck's side: a heartbeat check, a probe check or an identify, kept in `#consoles`. A lease that starts aborts whichever runs on its boards (`onLeaseStarted`); an identify cut short this way sends `identify off` before it closes the port. `withConsole(boardId, use)` stops a running check and keeps new ones off while `use` runs (identify uses it); `release(boardId)` stops every user and resolves once the port is closed (the cleanup's `begin` uses it). `waitForHeartbeat` settles only after the port is closed, so the next user never meets it open.
+
+### Owner actions
+
+`CleanupPipeline.request(boardId, mode, { rebaseline })` is one scheduler command: it refuses with `board_unavailable` a board that is `leased`, `power_cycling`, `cleaning` or `probing` (or already has a request), one that is `offline` or `powered_off`, and a `tainted` board unless `rebaseline` is set; otherwise it sets `needs_cleanup` and moves the board through `engine.transitionBoard` to `free` (`unidentified` for generic-serial), which the engine turns into `cleaning` and a cleanup. The returned promise resolves with the outcome (and the deep test's result) after the engine has applied it. When the board left `cleaning` meanwhile (unplugged), the engine ignores the outcome: the result says `interrupted`, and the request's mode and `rebaseline` stay for the cleanup that runs when the board comes back, so a `rebaseline` is not lost (a replaced board's request ends there). While it waits, another request for the `offline` board is refused as not present, with the hint `Plug the board in (or power its slot on) first. The cleanup asked for before it went runs when it comes back.`; a board that never comes back keeps the waiting request in memory until the server restarts. `BoardActions`:
+
+| Method | What it does |
+|---|---|
+| `retry(id)` | `request(id, "full")`: probing (step zero) and the whole cleanup. |
+| `rebaseline(id)` | `request(id, "full", { rebaseline: true })`: the eFuse dump becomes the baseline without a diff, then the rest of the cleanup. |
+| `clean(id, mode?)` | `request(id, mode ?? board_settings.cleanup)`; `mode` is `full`, `reset` or `idle`. |
+| `flashTest(id)` | `request(id, "flash-test")`, awaited; a board of another family than `esp` or `sim` is refused first with `board_unavailable`. |
+| `disable(id)` | `board_settings.excluded` 1 (the row is created for a board without one, such as a simulated board); a `free` or `unidentified` board becomes `disabled`. |
+| `enable(id)` | `excluded` 0; a `disabled` board becomes `free` (`unidentified` for generic-serial). |
+| `identify(id, { on, seconds? })` | Below. |
+
+Identify (plan R35): refused with `board_unavailable` unless the board is `free` without `needs_cleanup`, its `checkKind` is `heartbeat`, and `board_settings.led` is not `none`. Then, holding the console (`withConsole`), it reads the board's status again (waiting for the port, it may have been leased or sent to cleanup, and is then refused the same way), sends `identify on [<seconds>] led=<led>` or `identify off` and waits up to 5 s (`IDENTIFY_TIMEOUT_MS`) for a heartbeat whose `identify` is the asked state. The refusal's hint names the board's last slot and its hub and port, and the unplug check.
 
 ## Schema
 
@@ -100,6 +173,17 @@ To flash an image by hand: `esptool.py --chip esp32c6 write_flash 0x0 firmware/i
 - `type IdleHeartbeat`, above;
 - `IDLE_HEARTBEAT_MARKER` (`"BOARDYARD-IDLE"`), the first word of a heartbeat of any version.
 
+The server side:
+
+- `new CleanupPipeline({ repo, engine, boards, images, clock, logger, timeouts? })`, a `CleanupHandler`; `request(boardId, mode, { rebaseline? })`; `stop()` aborts the running steps.
+- `new FreeBoardHealthcheck({ repo, engine, pipeline, boards, images, present, clock, logger, intervalMs?, probeIntervalMs? })`; `start()`, `stop()`, `checkAll()`, `check(boardId)`, `withConsole(boardId, use)`.
+- `new BoardActions({ repo, engine, pipeline, healthcheck, boards, images, clock })`.
+- `waitForHeartbeat({ open, clock, timeoutMs?, signal?, command?, match?, onAbort? })`: rejects with `IdleCommandError` when the firmware answers `ERR <reason>` to `command`; `onAbort` is a line sent before the port closes when `signal` aborts after `command` was sent. It settles only once the port is closed. A port that cannot be opened or closes with an error is opened again every 500 ms (`REOPEN_DELAY_MS`) until the timeout.
+- `parsePartitionTable(bytes, flashSize)`, `erasePlan({ tunnelFlashed, table, flashSize, serverWrites })`.
+- `recordServerFlash(ctx, leaseId, boardId, ranges, verified)`: `BoardOperations.flash` (plan U13) calls it after each write, with `verified` true, false for a failed MD5 check, or null for another failure (the ranges are kept, no write is counted).
+
+The owner routes and `boardyard admin board …` commands are in [the API technical document](api-technical.md#owner-routes) and [the admin CLI technical document](admin-cli-technical.md).
+
 ## Configuration
 
 | Variable | Default | Read by |
@@ -108,7 +192,9 @@ To flash an image by hand: `esptool.py --chip esp32c6 write_flash 0x0 firmware/i
 | `IDF_LOCAL` | unset | `build.sh`: `1` builds with the ESP-IDF already exported in the shell (`. $IDF_PATH/export.sh`) instead of Docker. |
 | `IDLE_SKIP_QEMU` | unset | `build.sh`: `1` skips the QEMU smoke test. |
 
-The firmware itself has no settings: the LED to blink comes with each `identify on` command, from the board's LED setting on the server (plan U26).
+| `BOARDYARD_IDLE_FIRMWARE_DIR` | `firmware/idle/dist` of the tree the server runs from (`DEFAULT_IDLE_FIRMWARE_DIR`) | `startServer`: where cleanup reads `boardyard-idle-<chip>.bin` ([the server user document](server-user.md#configuration)). |
+
+The firmware itself has no settings: the LED to blink comes with each `identify on` command, from the board's `board_settings.led` (`auto` by default; plan U26 adds the form that edits it). A board's cleanup mode is `board_settings.cleanup` (`full` or `reset`).
 
 ## Failure modes
 
@@ -133,6 +219,29 @@ Known limits:
 
 `parseIdleHeartbeat` has no errors: anything it cannot read as v1 is `null`.
 
+On the server, a cleanup's outcome is the board's status and `status_detail`:
+
+| Status / detail | Cause |
+|---|---|
+| `tainted` / `efuse_changed: <names>` | The eFuse dump differs from the baseline (protection on). Only `rebaseline` clears it. |
+| `unreachable` / `download_mode` | esptool could not connect: the chip does not enter download mode. |
+| `error` / `no_heartbeat` | No heartbeat within 15 s of the idle flash, or of the healthcheck's re-flash. |
+| `error` / `flash_worn` | The deep test failed. |
+| `error` / `idle_firmware_missing` | No image for the chip in `BOARDYARD_IDLE_FIRMWARE_DIR`. The log says `no idle firmware image <file>; build it with firmware/idle/build.sh or set BOARDYARD_IDLE_FIRMWARE_DIR`. |
+| `error` / `cleanup_<step>` | A step failed or timed out (`cleanup_fingerprint`, `cleanup_efuse`, `cleanup_readTable`, `cleanup_erase`, `cleanup_idle_flash`, `cleanup_reset`, `cleanup_deep_test`, `cleanup_heartbeat`); the log line `cleanup of <board>: <step> failed: <message>` gives esptool's error. |
+| `error` / `healthcheck_failed` | A free board without idle firmware failed its probe twice, around a reset. |
+| `error` / `board_replaced` | Step zero found another board; the board is `offline` by then, so this outcome is void. |
+
+The owner actions refuse with `board_unavailable` (409): `Board <id> is <status>: it is busy.`, `… it is not present.`, `… its eFuses changed after a lease.` (hint `Check the board, then boardyard admin board rebaseline takes the eFuses as they are now.`), and for identify `Board <id> cannot blink: it is <status>, and only a free board blinks.`, `… it does not run the idle firmware.`, `… its LED setting is none.`, each with the hint `It is in slot <slot> (hub <path>, port <n>); unplug the board you suspect there and check that this board goes offline.` Identify answers `operation_failed` with `The idle firmware refused: <reason>` or `Board <id> sent no heartbeat with identify=<state> within 5 s.`; flash-test answers `board_unavailable` with `Board <id> is a <family> board: the flash test needs an ESP board.`, and `operation_failed` with `The deep test did not run: the board ended <status> (<detail>) first.` or `Board <id> left cleaning before the flash test ended (unplugged); the test runs when it comes back.`
+
+Known limits of the pipeline:
+
+- Flash changed without an esptool write or erase command through the tunnel (a RAM program loaded with `load-ram`, `write-mem` or `write-reg` driving the SPI controller) is not seen and gets the partial erase (plan U15); the eFuse diff still runs.
+- The healthcheck opens a free board's tty for up to 15 s each minute. A grant aborts it at once, but the abort and the close are asynchronous, so the lease's recording may find the port busy once and retry it after 1 s ([the serial logs technical document](serial-logs-technical.md)).
+- A lease that starts during a probe check kills esptool before its `--after` reset, so a reset-only board can reach the agent in its ROM bootloader instead of running the previous firmware. The agent's own reset brings it out.
+- The deep test writes the whole region in use in one `write-flash`; on a 16 MB table it holds the board for minutes.
+- The esptool runs of a simulated board's cleanup use esptool's default timeouts, which the end-to-end test raises for its own runs under host load ([the simulated boards technical document](sim-boards-technical.md)).
+
 ## Tests
 
 | Test | What it covers |
@@ -140,13 +249,16 @@ Known limits:
 | `packages/server/test/cleanup/idle-heartbeat.test.ts` | `parseIdleHeartbeat`: the spec's example line (`psram=8MB`, no `sector`, no `identify`), the line the firmware prints, `psram=none`, `identify=on`, `flash=fail` with `sector=none`, a trailing `\r`, text before the marker and unknown fields, MAC case, unknown versions ignored, lines that are not heartbeats, and invalid lines: a missing required field, a duplicate field, a token without `=`, and invalid MAC, uptime, flash, PSRAM, sector, identify and chip values. |
 | `firmware/idle/test/qemu_smoke.py` | Run by `build.sh` in the ESP-IDF container. Boots each image in Espressif's QEMU (esp32, esp32c3 and esp32s3; esp32c6 is skipped because QEMU does not emulate it) from a 4 MB flash, with 4 MB of PSRAM on esp32 and 8 MB octal on esp32s3, and on UART0 checks: a heartbeat within 15 s with the right `chip`, `flash=ok`, a sector, the expected `psram` and `identify=off`; `uptime` counting up; `ping`; the error answers for unknown commands, bad seconds, `led=none`, a bad `led=` value, UART0, USB, flash and input-only pins, a bad `identify` form and a long line; `identify on 3 led=gpio:4` reporting `identify=on` and then `off` after 3 s; `identify on` with `led=auto`, then a second `identify on` that replaces the running blink, and `identify off` with a tab as the separator; and, except on esp32, `ws2812:<n>` twice in a row. |
 
-Not covered: esp32c6 and USB-Serial/JTAG (no emulation), whether the pins actually blink (QEMU does not show pin levels), RMT on esp32, a failing flash sector, the sector rotating across reboots, and the plan's esp32sim scenario (`identify on 5` toggling the configured GPIO), which needs the esp32sim transport of plan U36. Flashing the images on the four chips on the Raspberry Pi (the plan's verification of plan U14) has not been done yet; the checks to run are listed in issue #47, section "U14: idle firmware". TODO(owner): record their results here.
+Not covered on the server: the healthcheck's timer, the pipeline against a real esptool and a real board (the plan's verification of plan U15 on the Raspberry Pi, a lease after which the board shows `cleaning`, then `free` with the idle heartbeat on its serial port, has not been run yet), and the simulated-board cleanup, which only the end-to-end test of [the simulated boards technical document](sim-boards-technical.md) runs.
+
+Not covered by the firmware tests: esp32c6 and USB-Serial/JTAG (no emulation), whether the pins actually blink (QEMU does not show pin levels), RMT on esp32, a failing flash sector, the sector rotating across reboots, and the plan's esp32sim scenario (`identify on 5` toggling the configured GPIO), which needs the esp32sim transport of plan U36. Flashing the images on the four chips on the Raspberry Pi (the plan's verification of plan U14) has not been done yet; the checks to run are listed in issue #47, section "U14: idle firmware". TODO(owner): record their results here.
 
 ## See also
 
 - [The heartbeat specification](../idle-heartbeat-v1.md)
 - [Firmware decisions](../decisions/firmware.md)
-- [The leases technical document](leases-technical.md), for the cleanup seam the pipeline of plan U15 will fill
+- [The cleanup user document](cleanup-user.md)
+- [The leases technical document](leases-technical.md), for the cleanup seam the pipeline fills
 - `firmware/idle/README.md`
 - The CI job `firmware` in [the development guide](../guides/development.md#ci)
 

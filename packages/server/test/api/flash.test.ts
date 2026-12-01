@@ -13,7 +13,7 @@ import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
 import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from "../../src/api/flash.ts";
 import { FakeClock } from "../../src/clock.ts";
-import { operation } from "../../src/db/schema.ts";
+import { boardHealth, leaseItem, operation } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FLASHER_ARGS } from "../../src/drivers/esp/image.ts";
 import { FakeDriver, type FakeDriverOptions } from "../../src/drivers/fake.ts";
@@ -179,6 +179,11 @@ it("flashes a .bin at 0x10000 and captures the ROM banner from a reset done on t
   expect(finished?.data).toMatchObject({ operationId: result.operationId, ok: true, error: null });
   const row = t.server.repo.db.select().from(operation).where(eq(operation.id, result.operationId)).get();
   expect(row).toMatchObject({ kind: "flash", state: "succeeded" });
+  // The written range waits on the lease item for the cleanup's partial erase, and counts in flash health (U15).
+  const item = t.server.repo.db.select().from(leaseItem).where(eq(leaseItem.leaseId, t.id)).get();
+  expect(item?.flashRegions).toEqual([{ offset: 0x10000, size: 4096 }]);
+  const health = t.server.repo.db.select().from(boardHealth).where(eq(boardHealth.boardId, t.boardId)).get();
+  expect(health).toMatchObject({ flashWrites: 1, lastVerifyOk: true });
 });
 
 it("flashes a build directory by its flasher_args.json, without a capture", async () => {
@@ -293,6 +298,11 @@ it("answers flash_failed with esptool's message and keeps the lease active", asy
   expect(t.server.repo.db.select().from(operation).all()).toMatchObject([
     { state: "failed", errorCode: "flash_failed" },
   ]);
+  // A failed write may have written part of the range: the cleanup erases it, but no write is counted.
+  const item = t.server.repo.db.select().from(leaseItem).where(eq(leaseItem.leaseId, t.id)).get();
+  expect(item?.flashRegions).toEqual([{ offset: 0x10000, size: 4096 }]);
+  const health = t.server.repo.db.select().from(boardHealth).where(eq(boardHealth.boardId, t.boardId)).get();
+  expect(health?.flashWrites ?? 0).toBe(0);
   // The session log shows where the flash failed.
   const log = LogReadSchema.parse(await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log`)).json());
   if (log.format !== "lines") throw new Error("expected lines");

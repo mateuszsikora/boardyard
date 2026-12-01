@@ -36,6 +36,13 @@
       "when": 1796114812503,
       "tag": "0004_sim_boards",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796116638022,
+      "tag": "0005_cleanup",
+      "breakpoints": true
     }
   ]
 }

@@ -28,7 +28,7 @@ import type { Queryable, Repository } from "../db/repository.ts";
 import { board, boardSettings, lease, leaseItem, ticket, ticketItem } from "../db/schema.ts";
 import { TunnelActivity } from "./activity.ts";
 import { assignBoards, assignQueue, isAllocatable, isSatisfiable, noMatchingBoardError } from "./allocator.ts";
-import { type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
+import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
 import { type CommandContext, Scheduler } from "./scheduler.ts";
 import { type LeaseSettings, readLeaseSettings } from "./settings.ts";
 import {
@@ -1018,7 +1018,7 @@ export class LeaseEngine {
     const generation = (this.#cleanupGeneration.get(boardId) ?? 0) + 1;
     this.#cleanupGeneration.set(boardId, generation);
     this.#cleanupCurrent.set(boardId, generation);
-    const clean = (): Promise<CleanupOutcome> => {
+    const clean = (): Promise<CleanupOutcome | CleanupAborted> => {
       try {
         return this.#cleanup.clean({ boardId, leaseId });
       } catch (error) {
@@ -1027,14 +1027,16 @@ export class LeaseEngine {
     };
     const previous = this.#cleanups.get(boardId);
     const done = (previous === undefined ? clean() : previous.then(clean))
-      .catch((error: unknown): CleanupOutcome => {
+      .catch((error: unknown): CleanupOutcome | CleanupAborted => {
         this.#onError(new Error(`cleanup of ${boardId} failed`, { cause: error }));
         return { status: "error", detail: "cleanup_failed" };
       })
       .then((outcome) => {
         if (this.#cleanupCurrent.get(boardId) !== generation) return;
         this.#cleanupCurrent.delete(boardId);
-        if (!this.#stopped) this.#finishCleanup(boardId, outcome);
+        // A cleanup a shutdown aborted changes nothing, whether or not the engine has stopped by then: the board
+        // keeps `cleaning` with `needs_cleanup`, and `start` runs its cleanup again.
+        if (!this.#stopped && outcome.status !== "aborted") this.#finishCleanup(boardId, outcome);
       })
       .catch((error: unknown) => this.#onError(error));
     const tracked: Promise<void> = done.finally(() => {

@@ -525,6 +525,21 @@ describe("owner board actions", () => {
     expect(farm.boardRow(id).needsCleanup).toBe(true);
   });
 
+  it("runs nothing for a cleanup the engine starts after the pipeline stopped, and leaves the board cleaning", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-0000f4" });
+    farm.driver.calls.length = 0;
+    // The engine still runs: only the pipeline has stopped, as at the start of a shutdown.
+    farm.pipeline.stop();
+    const result = await farm.drive(farm.pipeline.request(id, "full"));
+    expect(farm.boardRow(id)).toMatchObject({ status: "cleaning", needsCleanup: true });
+    expect(result.outcome).toEqual({ status: "aborted" });
+    expect(farm.began).not.toContain(id);
+    expect(farm.ops()).toEqual([]);
+    expect(farm.health(id).cleanups).toBe(0);
+    expect(farm.logger.lines.filter((line) => line.message.startsWith(`cleanup of ${id}`))).toEqual([]);
+  });
+
   it("counts a write that ends inside a sector as the whole sector", async () => {
     const farm = await cleanupFarm();
     const { id } = farm.addEsp({ id: "c6-0000f3" });

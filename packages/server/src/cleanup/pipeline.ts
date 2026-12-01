@@ -12,7 +12,7 @@ import type { Clock } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
 import { board, boardSettings, type FlashRange, lease, leaseItem } from "../db/schema.ts";
 import { type Driver, type DriverCall, DriverError, type DriverTarget } from "../drivers/contract.ts";
-import type { CleanupHandler, CleanupOutcome, CleanupRequest } from "../leases/cleanup.ts";
+import type { CleanupAborted, CleanupHandler, CleanupOutcome, CleanupRequest } from "../leases/cleanup.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
 import {
@@ -99,12 +99,12 @@ export type CleanupPipelineOptions = {
 };
 
 /**
- * What an owner's request got: the cleanup's outcome and, for `flash-test`, the deep test's result. `interrupted`:
- * the board left `cleaning` meanwhile (unplugged), so the engine ignored the outcome; the request's mode runs again
- * when the board comes back.
+ * What an owner's request got: the cleanup's outcome (`aborted` when a shutdown stopped it) and, for `flash-test`,
+ * the deep test's result. `interrupted`: the board left `cleaning` meanwhile (unplugged), so the engine ignored the
+ * outcome; the request's mode runs again when the board comes back.
  */
 export type CleanResult = {
-  outcome: CleanupOutcome;
+  outcome: CleanupOutcome | CleanupAborted;
   deepTest: { ok: boolean; bytes: number } | null;
   interrupted: boolean;
 };
@@ -192,7 +192,10 @@ export class CleanupPipeline implements CleanupHandler {
     this.#timeouts = { ...STEP_TIMEOUTS, ...options.timeouts };
   }
 
-  /** Aborts the running steps; their cleanups end as `error` and the engine, stopped by then, applies nothing. */
+  /**
+   * Aborts the running steps. From now on every cleanup, running or started later, ends as `aborted`, which the
+   * engine never applies, whether or not it has stopped by then: the board keeps `cleaning` with `needs_cleanup`.
+   */
   stop(): void {
     this.#stopping.abort();
   }
@@ -247,7 +250,7 @@ export class CleanupPipeline implements CleanupHandler {
 
   // --- The cleanup ------------------------------------------------------------------------------------------
 
-  async clean(request: CleanupRequest): Promise<CleanupOutcome> {
+  async clean(request: CleanupRequest): Promise<CleanupOutcome | CleanupAborted> {
     const { boardId } = request;
     const requested = this.#requested.get(boardId);
     this.#requested.delete(boardId);
@@ -257,13 +260,34 @@ export class CleanupPipeline implements CleanupHandler {
       interrupted: false,
     };
     try {
-      result.outcome = await this.#clean(request, requested, result);
+      if (this.#stopping.signal.aborted) {
+        // A cleanup the engine starts after a shutdown began runs nothing.
+        result.outcome = { status: "aborted" };
+      } else {
+        try {
+          result.outcome = await this.#clean(request, requested, result);
+        } catch (error) {
+          if (!this.#stopping.signal.aborted) throw error;
+          // Once a shutdown began, a failure is not the board's. A step's failure never reaches here (`#clean`
+          // turns it into `aborted`); what does comes from outside the steps (`begin`, the board's row, the record
+          // of the cleanup). A driver call the shutdown aborted there is expected; anything else is logged. The
+          // cleanup runs again from the start after the restart.
+          if (!(error instanceof DriverError && error.kind === "aborted")) {
+            this.#logger.error(
+              `cleanup of ${boardId} failed during the shutdown; it runs again after the restart`,
+              error,
+            );
+          }
+          result.outcome = { status: "aborted" };
+        }
+      }
+      if (result.outcome.status === "aborted") return result.outcome;
       // The engine applies an outcome only to a board still `cleaning`. One that left it (unplugged) is cleaned
       // again from the start when it comes back: that cleanup keeps the owner's mode (and `rebaseline`, the only
       // way out of `tainted`). A replaced board is another board; its request ends here.
       const status = this.#repo.db.select({ status: board.status }).from(board).where(eq(board.id, boardId)).get();
       const replaced = "detail" in result.outcome && result.outcome.detail === "board_replaced";
-      if (requested !== undefined && status?.status !== "cleaning" && !this.#stopping.signal.aborted) {
+      if (requested !== undefined && status?.status !== "cleaning") {
         result.interrupted = true;
         if (!replaced && !this.#requested.has(boardId)) {
           this.#requested.set(boardId, { mode: requested.mode, rebaseline: requested.rebaseline, done: () => {} });
@@ -276,7 +300,11 @@ export class CleanupPipeline implements CleanupHandler {
     }
   }
 
-  async #clean(request: CleanupRequest, requested: Requested | undefined, result: CleanResult) {
+  async #clean(
+    request: CleanupRequest,
+    requested: Requested | undefined,
+    result: CleanResult,
+  ): Promise<CleanupOutcome | CleanupAborted> {
     const { boardId } = request;
     const row = this.#repo.db.select().from(board).where(eq(board.id, boardId)).get();
     if (row === undefined) throw new Error(`no board ${boardId}`);
@@ -297,10 +325,10 @@ export class CleanupPipeline implements CleanupHandler {
       deepTest: null,
     };
     const release = await this.#boards.begin(boardId);
-    let outcome: CleanupOutcome;
+    let outcome: CleanupOutcome | undefined;
     try {
       // A shutdown during `begin` (waiting for the board's interface): no step runs.
-      if (this.#stopping.signal.aborted) outcome = { status: "error", detail: "cleanup_failed" };
+      if (this.#stopping.signal.aborted) outcome = undefined;
       else if (esp) {
         outcome = await this.#esp(
           run,
@@ -312,22 +340,25 @@ export class CleanupPipeline implements CleanupHandler {
       } else outcome = await this.#other(run);
     } catch (error) {
       if (error instanceof StepFailure) {
-        this.#logger.warn(`cleanup of ${boardId}: ${error.message}`);
+        // A step a shutdown aborted did not fail.
+        if (!this.#stopping.signal.aborted) this.#logger.warn(`cleanup of ${boardId}: ${error.message}`);
         outcome = error.outcome;
       } else throw error;
     } finally {
       result.deepTest = run.deepTest;
       await release().catch((error: unknown) => this.#logger.error(`cleanup of ${boardId}: release failed`, error));
     }
-    // A shutdown aborted the steps: the cleanup runs again from the start after the restart, so this one is
-    // neither a cleanup nor a failure of the board.
-    if (this.#stopping.signal.aborted) return outcome;
+    // A shutdown aborted the steps, or `begin`: whatever they returned (an aborted step fails), the board was
+    // neither cleaned nor found broken. Nothing is recorded, and its cleanup runs again from the start after the
+    // restart. Checked here, where the cleanup is recorded otherwise, so `aborted` and "nothing recorded" go together.
+    if (this.#stopping.signal.aborted || outcome === undefined) return { status: "aborted" };
+    const ended = outcome;
     this.#engine.scheduler.run("recordCleanup", (ctx) => {
       recordCleanup(ctx, boardId, run.resets);
-      const detail = "detail" in outcome ? outcome.detail : undefined;
+      const detail = "detail" in ended ? ended.detail : undefined;
       // A replaced board was counted as `replaced` by step zero already.
-      if (outcome.status !== "free" && outcome.status !== "unidentified" && detail !== "board_replaced") {
-        recordFailure(ctx, boardId, outcome.status === "error" ? (detail ?? "error") : outcome.status);
+      if (ended.status !== "free" && ended.status !== "unidentified" && detail !== "board_replaced") {
+        recordFailure(ctx, boardId, ended.status === "error" ? (detail ?? "error") : ended.status);
       }
     });
     if (outcome.status === "free") this.#logger.info(`cleanup of ${boardId} (${mode}): done`);

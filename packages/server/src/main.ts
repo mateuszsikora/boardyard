@@ -214,6 +214,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           }),
     ]);
 
+    // Every cleanup ends `aborted` from here on, which the engine never applies, so the order below does not matter
+    // to the boards being cleaned: they keep `cleaning` with `needs_cleanup` and are cleaned after the next start.
     pipeline?.stop();
     await healthcheck?.stop();
     await devices?.stop();
@@ -222,7 +224,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     await boards?.settled();
     recovery?.stop();
     engine?.stop();
-    // Aborted cleanups record what they did and release their simulators before the database closes.
+    // Aborted cleanups release their boards and simulators before the database closes.
     await engine?.settled();
     await recordings?.close();
     await sims?.close();

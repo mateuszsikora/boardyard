@@ -1,6 +1,7 @@
 // A cleanup a restart left, through startServer: `CleanupBoards.begin` waits for the board's interface while a probe
 // in the queue may still link it (a CH340 without a USB serial number), past CLEANUP_PRESENCE_WAIT_MS, and a
-// shutdown in the middle of that wait ends.
+// shutdown in the middle of that wait ends. A cleanup a shutdown aborted changes nothing, even when its outcome
+// arrives while the engine still runs, and runs again after the next start.
 
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -69,7 +70,7 @@ async function restarted() {
   await eventually(() => fake.held.includes(CH340.usbPath));
   await advance(10_000);
   expect(25_000 + 10_000).toBeGreaterThan(CLEANUP_PRESENCE_WAIT_MS);
-  return { id: row.id, server, logger, fake, clock, status, advance };
+  return { id: row.id, dataDir, server, logger, fake, clock, status, advance };
 }
 
 describe("a cleanup a restart left", () => {
@@ -95,20 +96,120 @@ describe("a cleanup a restart left", () => {
     expect(messages).toContain(`cleanup of ${r.id} (reset): done`);
   });
 
-  it("lets the server close while the cleanup waits for the probe", async () => {
+  it("lets the server close while the cleanup waits for the probe, and cleans the board after the next start", async () => {
     const r = await restarted();
     expect(r.server.boards.awaitsProbe(r.id)).toBe(true);
+    // The shutdown waits in `boards.settled()`, after it stopped the registry (which ends the wait in `begin`) and
+    // before it stops the engine.
+    let openSettled = () => {};
+    const settledHeld = new Promise<void>((resolve) => {
+      openSettled = resolve;
+    });
     let closed = false;
+    const settled = r.server.boards.settled.bind(r.server.boards);
+    let waiting = false;
+    r.server.boards.settled = async () => {
+      waiting = true;
+      await settledHeld;
+      await settled();
+    };
     const closing = r.server.close().then(() => {
       closed = true;
     });
-    // The wait polls on the fake clock: move it on until the shutdown has finished.
-    await eventually(async () => {
-      await r.advance(250);
-      return closed;
-    });
+    await eventually(() => waiting);
+    // The wait polls on the fake clock: once it has seen the registry stopped, the cleanup ends while the engine
+    // still runs, and changes nothing.
+    try {
+      await r.advance(500);
+      const row = r.server.repo.db.select().from(board).where(eq(board.id, r.id)).get();
+      expect(row).toMatchObject({ status: "cleaning", needsCleanup: true });
+    } finally {
+      // Also when the assertion fails: `afterEach` closes the server, and the shutdown must not wait on the hold.
+      openSettled();
+      await eventually(async () => {
+        await r.advance(250);
+        return closed;
+      });
+    }
     await closing;
     const messages = r.logger.lines.map((line) => line.message);
     expect(messages.some((message) => message.includes("fingerprint failed"))).toBe(false);
+    expect(messages.some((message) => message.startsWith(`cleanup of ${r.id}`))).toBe(false);
+
+    const devices = FakeDeviceSource.uh720();
+    devices.plug(CH340);
+    const again = await startTestServer({
+      dataDir: r.dataDir,
+      devices,
+      drivers: [new FakeDriver().answer(CH340.usbPath, { chip: "esp32", mac: MAC })],
+      healthcheck: false,
+      pipeline: true,
+    });
+    await eventually(
+      () => again.server.repo.db.select().from(board).where(eq(board.id, r.id)).get()?.status === "free",
+    );
+    expect(again.logger.lines.map((line) => line.message)).toContain(`cleanup of ${r.id} (reset): done`);
+    await again.server.close();
+  });
+});
+
+describe("a cleanup a shutdown aborted", () => {
+  it("leaves the board cleaning with needs_cleanup while the engine still runs, and runs again after the start", async () => {
+    const dataDir = tempDir("boardyard-abort-");
+    const devices = FakeDeviceSource.uh720();
+    devices.plug(CH340);
+    const fake = new FakeDriver().answer(CH340.usbPath, { chip: "esp32", mac: MAC });
+    const first = await startTestServer({ dataDir, devices, drivers: [fake], healthcheck: false, pipeline: true });
+    await first.server.boards.settled();
+    const row = first.server.repo.db.select().from(board).get();
+    if (row === undefined) throw new Error("no board");
+    const read = (server: typeof first.server) => server.repo.db.select().from(board).where(eq(board.id, row.id)).get();
+    first.server.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, row.id)).run();
+
+    // The cleanup's reset is held, and so is the device source's stop: the shutdown waits there after it stopped
+    // the pipeline and before it stops the engine.
+    fake.holdNext("reset");
+    const result = first.server.cleanup.request(row.id, "reset");
+    await eventually(() => fake.callsOf("reset").length === 1);
+    let openStop = () => {};
+    const stopHeld = new Promise<void>((resolve) => {
+      openStop = resolve;
+    });
+    const stopDevices = devices.stop.bind(devices);
+    devices.stop = async () => {
+      await stopHeld;
+      await stopDevices();
+    };
+
+    const closing = first.server.close();
+    // The aborted reset settles, and the cleanup ends, while the engine still runs.
+    try {
+      const ended = await result;
+      await flush();
+      expect(read(first.server)).toMatchObject({ status: "cleaning", needsCleanup: true });
+      expect(ended.outcome).toEqual({ status: "aborted" });
+    } finally {
+      // Also when an assertion fails: `afterEach` closes the server, and the shutdown must not wait on the hold.
+      openStop();
+    }
+    await closing;
+    const failed = first.logger.lines.some(
+      (line) => line.message.startsWith(`cleanup of ${row.id}`) && line.message.includes("failed"),
+    );
+    expect(failed).toBe(false);
+
+    const again = FakeDeviceSource.uh720();
+    again.plug(CH340);
+    const second = await startTestServer({
+      dataDir,
+      devices: again,
+      drivers: [new FakeDriver().answer(CH340.usbPath, { chip: "esp32", mac: MAC })],
+      healthcheck: false,
+      pipeline: true,
+    });
+    await eventually(() => read(second.server)?.status === "free");
+    expect(read(second.server)?.needsCleanup).toBe(false);
+    expect(second.logger.lines.map((line) => line.message)).toContain(`cleanup of ${row.id} (reset): done`);
+    await second.server.close();
   });
 });

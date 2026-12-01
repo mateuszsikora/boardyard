@@ -60,7 +60,7 @@ Through the running server ([the admin CLI user document](admin-cli-user.md)):
 
 ## Finding a board
 
-`identify` blinks the LED of a free board that runs the idle firmware; the LED comes from the board's LED setting (`auto` by default: the usual DevKit LED of the chip). A board that is leased, runs no idle firmware or has the setting `none` cannot blink, and the answer tells you where it is instead:
+`identify` blinks the LED of a free board that runs the idle firmware; the LED comes from the board's LED setting (`auto` by default: the usual DevKit LED of the chip). Not every board has its LED where `auto` looks: a LOLIN32 (esp32) has it on GPIO22, so `auto` (GPIO2) blinks nothing on it, and it needs the LED setting `gpio:22`, which the owner can set once board settings are served (plan U26). A board that is leased, runs no idle firmware or has the setting `none` cannot blink, and the answer tells you where it is instead:
 
 ```
 boardyard admin: Board c6-a1b2c3 cannot blink: it is leased, and only a free board blinks. (board_unavailable)

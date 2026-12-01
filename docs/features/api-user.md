@@ -20,7 +20,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. The HTTP routes for resetting, flashing, power and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release` and `settings` are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). The HTTP routes for resetting, flashing and serial logs are not served yet; `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 

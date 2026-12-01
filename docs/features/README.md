@@ -14,6 +14,7 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 | Boards and slots (device detection) | [boards-user.md](boards-user.md) | [boards-technical.md](boards-technical.md) | `packages/server/src/devices/` (except `sim/`), `packages/server/src/drivers/`, `packages/server/src/boards/` |
 | Serial ports and session logs | [serial-logs-user.md](serial-logs-user.md) | [serial-logs-technical.md](serial-logs-technical.md) | `packages/server/src/serial/` |
 | RFC2217 tunnel | [tunnel-user.md](tunnel-user.md) | [tunnel-technical.md](tunnel-technical.md) | `packages/server/src/tunnel/` |
+| Slot power control | [power-user.md](power-user.md) | [power-technical.md](power-technical.md) | `packages/server/src/power/` |
 | Cleanup and idle firmware | none yet: no route or command uses the idle firmware | [cleanup-technical.md](cleanup-technical.md) | `packages/server/src/cleanup/`, `firmware/idle/` |
 
 Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.

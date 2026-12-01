@@ -1,0 +1,564 @@
+import { once } from "node:events";
+import { BoardListSchema, type FarmEvent, LeaseRequestResultSchema, PowerResultSchema } from "@boardyard/shared";
+import { eq } from "drizzle-orm";
+import { expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
+import { FakeClock } from "../../src/clock.ts";
+import { board as boardTable, operation, slot } from "../../src/db/schema.ts";
+import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
+import { FakeDriver } from "../../src/drivers/fake.ts";
+import { FakeTransports } from "../../src/serial/fake-transport.ts";
+import { eventually, startTestServer } from "../helpers.ts";
+
+async function setup(real = false, native = false, bundle = false) {
+  const clock = new FakeClock();
+  const devices = FakeDeviceSource.uh720();
+  const usbPath = "1-2.2";
+  const chip = { chip: "esp32c6", mac: "7c:df:a1:00:00:01" };
+  const plug = () =>
+    devices.plug(
+      native
+        ? { usbPath, vid: "303a", pid: "1001", serial: chip.mac.toUpperCase(), tty: "ttyACM0" }
+        : { usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" },
+    );
+  plug();
+  const driver = new FakeDriver().answer(usbPath, chip);
+  if (bundle) {
+    devices.plug({ usbPath: "1-2.3", vid: "10c4", pid: "ea60", tty: "ttyUSB1" });
+    driver.answer("1-2.3", { chip: "esp32s3", mac: "7c:df:a1:00:00:03" });
+  }
+  const transports = new FakeTransports();
+  const { server, dataDir } = await startTestServer({
+    clock,
+    devices,
+    drivers: [driver],
+    openTransport: transports.open,
+  });
+  await server.boards.settled();
+  const post = (path: string, body: unknown) =>
+    fetch(`${server.url}/api/v1${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const grant = LeaseRequestResultSchema.parse(
+    await (
+      await post(
+        "/leases",
+        bundle ? { items: [{ chip: chip.chip }, { chip: "esp32s3" }] } : { selector: { chip: chip.chip } },
+      )
+    ).json(),
+  );
+  if (grant.kind !== "lease") throw new Error("expected a lease");
+  const board = grant.lease.items[0]?.board;
+  if (!board?.slot) throw new Error("missing slot");
+  const where = eq(slot.id, board.slot);
+  if (real) server.repo.db.update(slot).set({ powerBackend: "fake", powerVerdict: "per-port" }).where(where).run();
+  const events: FarmEvent[] = [];
+  server.engine.scheduler.subscribe((event) => events.push(event));
+  const id = grant.lease.id;
+  return {
+    server,
+    dataDir,
+    devices,
+    board,
+    boards: grant.lease.items.map((item) => item.board),
+    slotId: board.slot,
+    id,
+    clock,
+    driver,
+    usbPath,
+    chip,
+    events,
+    plug,
+    unplug: () => devices.unplug(usbPath),
+    power: (action: string, target?: string) => post(`/leases/${id}/power`, { action, board: target }),
+    lease: () => server.engine.getLease(id),
+    connect: () => new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${id}/tunnel?board=${board.id}`),
+    written: (path = "/dev/ttyUSB0") => Buffer.from(transports.written(path)).toString(),
+    state: () => server.repo.db.select().from(slot).where(where).get()?.powerState,
+  };
+}
+
+it("emulates a UH720 cycle through the driver and leaves the lease active", async () => {
+  const t = await setup();
+  expect(await (await t.power("off")).json()).toMatchObject({ error: { code: "capability_missing" } });
+  expect(PowerResultSchema.parse(await (await t.power("cycle")).json())).toMatchObject({
+    emulated: true,
+    state: "unknown",
+  });
+  expect(t.driver.callsOf("reset")).toHaveLength(1);
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("cuts power for two seconds and checks the returning board in the same slot", async () => {
+  const t = await setup(true);
+  const ws = t.connect();
+  await once(ws, "open");
+  const result = t.power("cycle");
+  await eventually(() => t.state() === "off");
+  expect(t.lease()).toMatchObject({ state: "power_cycling", idleExpiresAt: null });
+  expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  ws.send(Buffer.from("during"));
+  // The pong fences the preceding data frame while power is still off.
+  const pong = once(ws, "pong");
+  ws.ping();
+  await pong;
+  t.unplug();
+  t.clock.advance(1999);
+  expect(t.state()).toBe("off");
+  t.clock.advance(1);
+  await eventually(() => t.state() === "on");
+  t.plug();
+  await eventually(() => {
+    t.clock.advance(100);
+    return t.lease()?.state === "active";
+  });
+  expect(PowerResultSchema.parse(await (await result).json())).toMatchObject({ emulated: false, state: "on" });
+  expect(t.lease()?.state).toBe("active");
+  ws.send(Buffer.from("after"));
+  await eventually(() => t.written() === "after");
+  ws.close();
+  expect(t.events.map((event) => event.type)).toContain("lease.power_restored");
+});
+
+it("restores an off slot when the idle deadline expires", async () => {
+  const t = await setup(true);
+  expect((await t.power("off")).ok).toBe(true);
+  t.unplug();
+  expect(t.lease()?.idleExpiresAt).toBeTruthy();
+  t.clock.advance(300_000);
+  expect(t.lease()?.ended?.reason).toBe("expired_idle");
+  expect(t.state()).toBe("on");
+});
+
+it("ends the lease after 30 seconds without the board", async () => {
+  const t = await setup(true);
+  await t.power("off");
+  t.unplug();
+  const result = t.power("on");
+  await eventually(() => t.state() === "on");
+  t.clock.advance(29_999);
+  expect(t.lease()?.state).toBe("power_cycling");
+  t.clock.advance(1);
+  expect((await result).ok).toBe(false);
+  expect(t.lease()?.ended?.reason).toBe("board_error");
+});
+
+it("rejects a chip with a different MAC behind the same USB bridge", async () => {
+  const t = await setup(true);
+  await t.power("off");
+  t.unplug();
+  t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
+  t.plug();
+  expect((await t.power("on")).ok).toBe(false);
+  expect(t.lease()?.ended?.reason).toBe("board_replaced");
+});
+
+it("keeps an absent board offline after release during power-on", async () => {
+  const t = await setup(true);
+  await t.power("off");
+  t.unplug();
+  const on = t.power("on");
+  await eventually(() => t.state() === "on");
+  const released = await fetch(`${t.server.url}/api/v1/leases/${t.id}`, { method: "DELETE" });
+  expect(released.ok).toBe(true);
+  expect((await on).ok).toBe(false);
+  await t.server.engine.settled();
+  expect(t.server.repo.db.select().from(boardTable).where(eq(boardTable.id, t.board.id)).get()?.status).toBe("offline");
+});
+
+it("refuses a cycle while the RFC2217 bootloader reset owns the board", async () => {
+  const t = await setup();
+  const gate = Promise.withResolvers<void>();
+  const reset = vi.spyOn(t.driver, "enterBootloader").mockImplementation(() => gate.promise);
+  const ws = t.connect();
+  await once(ws, "open");
+  try {
+    for (const v of [11, 8, 12, 9]) ws.send(Buffer.from([255, 250, 44, 5, v, 255, 240]));
+    await eventually(() => reset.mock.calls.length > 0);
+    expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+    expect(t.lease()?.state).toBe("active");
+  } finally {
+    gate.resolve();
+    ws.close();
+  }
+});
+
+it("switches the live interface and pins its slot across off/on", async () => {
+  const t = await setup();
+  const nativePath = "1-2.3";
+  const nativeSlot = "1-2:3";
+  const native = () =>
+    t.devices.plug({ usbPath: nativePath, vid: "303a", pid: "1001", serial: t.chip.mac.toUpperCase(), tty: "ttyACM0" });
+  t.driver.answer(nativePath, t.chip);
+  native();
+  await t.server.boards.settled();
+  t.server.repo.db
+    .update(slot)
+    .set({ powerBackend: "fake", powerVerdict: "per-port" })
+    .where(eq(slot.id, nativeSlot))
+    .run();
+  t.unplug();
+  const detail = BoardListSchema.parse(await (await fetch(`${t.server.url}/api/v1/boards`)).json());
+  expect(detail.boards).toContainEqual(
+    expect.objectContaining({
+      id: t.board.id,
+      slot: nativeSlot,
+      capabilities: expect.objectContaining({ power: true }),
+    }),
+  );
+  expect((await t.power("off")).ok).toBe(true);
+  expect(t.state()).toBe("unknown");
+  t.devices.unplug(nativePath);
+  t.plug();
+  await t.server.boards.settled();
+  const whileOff = BoardListSchema.parse(await (await fetch(`${t.server.url}/api/v1/boards`)).json());
+  expect(whileOff.boards.find((b) => b.id === t.board.id)).toMatchObject({
+    slot: t.slotId,
+    power: { backend: "fake", state: "off" },
+    interfaces: expect.arrayContaining([expect.objectContaining({ slot: t.slotId, type: "uart", present: true })]),
+  });
+  const on = t.power("on");
+  await eventually(
+    () => t.server.repo.db.select().from(slot).where(eq(slot.id, nativeSlot)).get()?.powerState === "on",
+  );
+  native();
+  await eventually(() => {
+    t.clock.advance(100);
+    return t.lease()?.state === "active";
+  });
+  expect((await on).ok).toBe(true);
+  expect(t.state()).toBe("unknown");
+});
+
+it("resumes verification of an interrupted cycle on the next server", async () => {
+  const t = await setup(true);
+  const cycle = t.power("cycle").catch(() => undefined);
+  await eventually(() => t.state() === "off");
+  await t.server.close();
+  await cycle;
+  const devices = FakeDeviceSource.uh720();
+  devices.plug({ usbPath: t.usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" });
+  const { server } = await startTestServer({
+    dataDir: t.dataDir,
+    devices,
+    clock: t.clock,
+    drivers: [t.driver],
+    openTransport: new FakeTransports().open,
+  });
+  await eventually(() => {
+    t.clock.advance(100);
+    return server.engine.getLease(t.id)?.state === "active";
+  });
+  expect(
+    server.repo.db
+      .select()
+      .from(operation)
+      .all()
+      .map((row) => row.state),
+  ).toEqual(["interrupted", "succeeded"]);
+  expect(server.repo.db.select().from(slot).where(eq(slot.id, t.slotId)).get()?.powerState).toBe("on");
+});
+
+it("verifies the chip when firmware re-enumerates as USB CDC and resumes the same tunnel", async () => {
+  const t = await setup(false, true);
+  const ws = t.connect();
+  await once(ws, "open");
+  try {
+    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+      t.unplug();
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", ttys: [{ name: "ttyACM1", interfaceNumber: 2 }] });
+    });
+    const cycle = await t.power("cycle");
+    expect(PowerResultSchema.parse(await cycle.json())).toMatchObject({ boardId: t.board.id, emulated: true });
+    expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
+    expect(t.events).toContainEqual(
+      expect.objectContaining({
+        type: "board.interface_changed",
+        data: expect.objectContaining({ interface: "usb-cdc" }),
+      }),
+    );
+    ws.send(Buffer.from("after"));
+    await eventually(() => t.written("/dev/ttyACM1") === "after");
+    expect(t.lease()?.state).toBe("active");
+  } finally {
+    ws.close();
+  }
+});
+
+it("ends a lease as board_replaced when another MAC occupies the pinned slot and the original board is still present", async () => {
+  const t = await setup(true);
+  t.devices.plug({ usbPath: "1-2.3", vid: "303a", pid: "1001", serial: t.chip.mac.toUpperCase(), tty: "ttyACM0" });
+  await t.server.boards.settled();
+  await t.power("off");
+  t.unplug();
+  const on = t.power("on");
+  await eventually(() => t.state() === "on");
+  t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
+  t.plug();
+  expect(await (await on).json()).toMatchObject({ error: { code: "lease_ended", reason: "board_replaced" } });
+  await t.server.engine.settled();
+  expect(t.server.boards.preferredInterface(t.board.id)?.tty).toBe("/dev/ttyACM0");
+  expect(t.server.repo.db.select().from(boardTable).where(eq(boardTable.id, t.board.id)).get()?.status).toBe("free");
+});
+
+it.each(["stable", "before probe returns", "after probe returns"] as const)(
+  "verifies CDC with a firmware serial when USB is %s",
+  async (timing) => {
+    const t = await setup(false, true);
+    const plug = (tty: string) =>
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty });
+    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+      t.unplug();
+      plug("ttyACM1");
+    });
+    const probe = t.driver.probe.bind(t.driver);
+    const reads = vi.spyOn(t.driver, "probe").mockImplementation(async (target, call) => {
+      const result = await probe(target, call);
+      if (timing !== "stable") {
+        t.unplug();
+        if (timing === "before probe returns") plug("ttyACM2");
+        else t.clock.setTimeout(() => plug("ttyACM2"), 50);
+      }
+      return result;
+    });
+    const ws = t.connect();
+    await once(ws, "open");
+    try {
+      const cycle = t.power("cycle");
+      await eventually(() => reads.mock.calls.length > 0);
+      await eventually(() => {
+        t.clock.advance(100);
+        return t.lease()?.state !== "power_cycling";
+      });
+      expect(PowerResultSchema.parse(await (await cycle).json())).toMatchObject({
+        boardId: t.board.id,
+        emulated: true,
+      });
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(t.lease()?.state).toBe("active");
+      ws.send(Buffer.from("ok"));
+      await eventually(() => t.written(timing === "stable" ? "/dev/ttyACM1" : "/dev/ttyACM2") === "ok");
+    } finally {
+      ws.close();
+    }
+  },
+);
+
+it("reads the MAC again when the USB serial changes during the driver's reset", async () => {
+  const t = await setup(false, true);
+  const cdc = (serial: string) =>
+    t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial, tty: "ttyACM1" });
+  vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+    t.unplug();
+    cdc("BOARD-C6-01");
+  });
+  const probe = t.driver.probe.bind(t.driver);
+  const read = vi.spyOn(t.driver, "probe").mockImplementationOnce(async (target, call) => {
+    const result = await probe(target, call);
+    t.unplug();
+    t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
+    cdc("BOARD-C6-02");
+    return result;
+  });
+  const cycle = t.power("cycle");
+  await eventually(() => read.mock.calls.length > 0);
+  await eventually(() => {
+    t.clock.advance(100);
+    return t.lease()?.state === "ended";
+  });
+  expect(await (await cycle).json()).toMatchObject({ error: { code: "lease_ended", reason: "board_replaced" } });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it.each(["direct", "via ROM"] as const)(
+  "keeps the tunnel when final USB events arrive %s after HTTP success",
+  async (transition) => {
+    const t = await setup(false, true);
+    const cdc = (tty: string) =>
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty });
+    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+      t.unplug();
+      cdc("ttyACM1");
+    });
+    const read = vi.spyOn(t.driver, "probe");
+    const ws = t.connect();
+    await once(ws, "open");
+    try {
+      expect((await t.power("cycle")).status).toBe(200);
+      t.clock.advance(50);
+      t.unplug();
+      if (transition === "via ROM") {
+        t.plug();
+        t.unplug();
+      }
+      cdc("ttyACM2");
+      expect(t.lease()?.state).toBe("active");
+      expect(read).toHaveBeenCalledTimes(1);
+      await t.server.recordings.readyPort(t.id, t.board.id);
+      ws.send(Buffer.from("late"));
+      await eventually(() => t.written("/dev/ttyACM2") === "late");
+    } finally {
+      ws.close();
+    }
+  },
+);
+
+it("uses the MAC read across a matching ROM appearance and the return to CDC", async () => {
+  const t = await setup(false, true);
+  const cdc = (tty: string) =>
+    t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty });
+  vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+    t.unplug();
+    cdc("ttyACM1");
+  });
+  const probe = t.driver.probe.bind(t.driver);
+  const reads = vi.spyOn(t.driver, "probe").mockImplementation(async (target, call) => {
+    const result = await probe(target, call);
+    t.unplug();
+    t.plug();
+    t.unplug();
+    cdc("ttyACM2");
+    return result;
+  });
+  const ws = t.connect();
+  await once(ws, "open");
+  try {
+    const cycle = t.power("cycle");
+    await eventually(() => reads.mock.calls.length > 0);
+    await eventually(() => {
+      t.clock.advance(100);
+      return t.lease()?.state !== "power_cycling";
+    });
+    expect((await cycle).status).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(1);
+    ws.send(Buffer.from("ROM"));
+    await eventually(() => t.written("/dev/ttyACM2") === "ROM");
+  } finally {
+    ws.close();
+  }
+});
+
+it.each(["other firmware serial", "other ROM MAC"] as const)(
+  "does not reuse the completed cycle's identity for %s",
+  async (change) => {
+    const t = await setup(false, true);
+    const cdc = (serial: string) =>
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial, tty: "ttyACM1" });
+    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+      t.unplug();
+      cdc("BOARD-C6-01");
+    });
+    expect((await t.power("cycle")).status).toBe(200);
+    t.clock.advance(50);
+    t.unplug();
+    if (change === "other firmware serial") cdc("BOARD-C6-02");
+    else t.devices.plug({ usbPath: t.usbPath, vid: "303a", pid: "1001", serial: "7C:DF:A1:00:00:02", tty: "ttyACM0" });
+    expect(t.lease()?.ended?.reason).toBe("board_replaced");
+  },
+);
+
+it.each(["same", "different"] as const)(
+  "checks a late CDC return after a JTAG MAC read with the %s chip",
+  async (identity) => {
+    const t = await setup(false, true);
+    const ws = t.connect();
+    await once(ws, "open");
+    try {
+      expect((await t.power("cycle")).status).toBe(200);
+      expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM0");
+      const gate = Promise.withResolvers<void>();
+      const probe = t.driver.probe.bind(t.driver);
+      const lateRead = vi.spyOn(t.driver, "probe").mockImplementationOnce(async (target, call) => {
+        await gate.promise;
+        return probe(target, call);
+      });
+      t.clock.advance(50);
+      t.unplug();
+      if (identity === "different") t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
+      t.devices.plug({
+        usbPath: t.usbPath,
+        vid: "cafe",
+        pid: "4001",
+        serial: "BOARD-C6-01",
+        ttys: [{ name: "ttyACM1", interfaceNumber: 2 }],
+      });
+      try {
+        await eventually(() => lateRead.mock.calls.length === 1);
+        expect(lateRead.mock.calls[0]?.[0].port).toBe("/dev/ttyACM1");
+        expect(t.lease()?.state).toBe("power_cycling");
+        ws.send(Buffer.from("before verification"));
+        const pong = once(ws, "pong");
+        ws.ping();
+        await pong;
+      } finally {
+        gate.resolve();
+      }
+      if (identity === "different") {
+        await eventually(() => t.lease()?.ended?.reason === "board_replaced");
+      } else {
+        await eventually(() => t.lease()?.state === "active");
+        ws.send(Buffer.from("firmware"));
+        await eventually(() => t.written("/dev/ttyACM1") === "firmware");
+      }
+    } finally {
+      ws.close();
+    }
+  },
+);
+
+it.each(["CDC first", "switch first", "switch before CDC appears"] as const)(
+  "resumes a two-board lease after overlapping power returns (%s)",
+  async (order) => {
+    const t = await setup(false, true, true);
+    const second = t.boards.find((b) => b.chip === "esp32s3");
+    if (!second?.slot) throw new Error("Missing S3 slot");
+    const switched = eq(slot.id, second.slot);
+    t.server.repo.db.update(slot).set({ powerBackend: "fake", powerVerdict: "per-port" }).where(switched).run();
+    const ws = t.connect();
+    await once(ws, "open");
+    const gate = Promise.withResolvers<void>();
+    try {
+      expect((await t.power("cycle", t.board.id)).status).toBe(200);
+      const cycle = t.power("cycle", second.id);
+      await eventually(() => t.server.repo.db.select().from(slot).where(switched).get()?.powerState === "off");
+      const probe = t.driver.probe.bind(t.driver);
+      const reads = vi.spyOn(t.driver, "probe").mockImplementation(async (target, call) => {
+        if (target.port === "/dev/ttyACM1") await gate.promise;
+        return probe(target, call);
+      });
+      t.clock.advance(50);
+      t.unplug();
+      if (order === "switch before CDC appears") {
+        t.clock.advance(1950);
+        expect((await cycle).status).toBe(200);
+        expect(t.lease()?.state).toBe("reenumerating");
+      }
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty: "ttyACM1" });
+      await eventually(() => reads.mock.calls.some(([target]) => target.port === "/dev/ttyACM1"));
+      if (order === "CDC first") {
+        gate.resolve();
+        await eventually(
+          () =>
+            t.events.filter((event) => event.type === "lease.power_restored" && event.data.boardId === t.board.id)
+              .length === 2,
+        );
+      } else if (order === "switch first") {
+        t.clock.advance(1950);
+        expect((await cycle).status).toBe(200);
+      }
+      expect(t.lease()).toMatchObject({ state: "power_cycling", idleExpiresAt: null });
+      gate.resolve();
+      if (order === "CDC first") t.clock.advance(1950);
+      expect((await cycle).status).toBe(200);
+      await eventually(() => t.lease()?.state === "active");
+      expect(t.lease()?.idleExpiresAt).toBeTruthy();
+      ws.send(Buffer.from("both ready"));
+      await eventually(() => t.written("/dev/ttyACM1") === "both ready");
+    } finally {
+      gate.resolve();
+      ws.close();
+    }
+  },
+);

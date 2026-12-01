@@ -97,3 +97,5 @@ The server remembers each hub by where it is plugged in and its vendor and produ
 
 - [Boards and slots: technical](boards-technical.md)
 - [Server](server-user.md)
+
+The board's `capabilities.power_cycle` distinguishes a serial reset (`emulated`) from a switched slot (`real`). See [power control](power-user.md) for the lease request and return timeout.

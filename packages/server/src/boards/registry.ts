@@ -10,7 +10,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { boardViews, TUNNEL_ORDER } from "../api/boards.ts";
 import { type Clock, systemClock, type TimeoutHandle } from "../clock.ts";
 import type { Queryable, Repository, Transaction } from "../db/repository.ts";
-import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem } from "../db/schema.ts";
+import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, slot } from "../db/schema.ts";
 import { recordHub } from "../devices/hubs.ts";
 import type { SourceEvent } from "../devices/source.ts";
 import type { SerialDevice } from "../devices/topology.ts";
@@ -57,6 +57,7 @@ export interface BoardPresence {
 }
 
 export type BoardRegistryOptions = {
+  verifyLateReturn?: (leaseId: string, boardId: string, slotId: string, expected: Fingerprint) => void;
   onInterface?: (boardId: string, device: SerialDevice, present: boolean, previous?: SerialDevice) => void;
   repo: Repository;
   engine: LeaseEngine;
@@ -93,9 +94,48 @@ type Window = {
   device: SerialDevice;
   owner: { kind: "board"; boardId: string } | { kind: "probe"; entry: ProbeEntry };
   handle: TimeoutHandle;
-  /** The lease this window set `reenumerating`, to set `active` again. */
+  /** The lease holding this board when the interface disappeared. */
   leaseId: string | null;
+  finishActivity?: () => void;
 };
+
+type PowerProbe = { device: SerialDevice; result: ProbeResult; expires: number };
+type PowerReturn = {
+  boardId: string;
+  leaseId: string;
+  previous?: SerialDevice; // The interface the lease recording was using.
+  candidate?: SerialDevice;
+  departed?: SerialDevice;
+  // A ROM interface whose descriptor proved the leased MAC, between firmware appearances.
+  rom?: { key: string; predecessor: string; mac: string };
+};
+
+function sameUsbInterface(a: SerialDevice, b: SerialDevice) {
+  return (
+    a.slot === b.slot &&
+    a.usbPath === b.usbPath &&
+    a.interfaceType === b.interfaceType &&
+    a.vid === b.vid &&
+    a.pid === b.pid &&
+    a.serial === b.serial &&
+    a.interfaceNumber === b.interfaceNumber
+  );
+}
+
+function isProbeSuccessor(read: PowerProbe, pending: PowerReturn, device: SerialDevice, now: number) {
+  if (now > read.expires || device.slot !== read.device.slot || device.usbPath !== read.device.usbPath) return false;
+  const rom = pending.rom;
+  const throughRom =
+    rom &&
+    rom.predecessor === read.device.key &&
+    read.result.fingerprint.kind === "mac" &&
+    rom.mac === read.result.fingerprint.value;
+  if (throughRom && device.key === rom.key) return true;
+  return (
+    sameUsbInterface(read.device, device) &&
+    (pending.departed?.key === read.device.key || (throughRom && pending.departed?.key === rom.key))
+  );
+}
 
 type Tracked = { kind: "board"; boardId: string } | { kind: "probe"; entry: ProbeEntry };
 
@@ -103,7 +143,7 @@ type BoardRow = typeof board.$inferSelect;
 
 const describeDevice = (device: SerialDevice) => `${device.tty} in slot ${device.slot}`;
 
-const sameFingerprint = (row: BoardRow, fingerprint: Fingerprint) =>
+const sameFingerprint = (row: Pick<BoardRow, "fingerprintKind" | "fingerprintValue">, fingerprint: Fingerprint) =>
   row.fingerprintKind === fingerprint.kind && row.fingerprintValue === fingerprint.value;
 
 /** Whether the board would show this interface differently: another kind, slot, ID or tty. */
@@ -135,6 +175,13 @@ export class BoardRegistry implements BoardPresence {
   readonly #devices = new Map<string, Tracked>();
   /** The present interfaces of each board. */
   readonly #interfaces = new Map<string, Map<InterfaceType, SerialDevice>>();
+  // A native interface may change its USB identity when a leased ESP boots CDC firmware.
+  // Leave the new tty unassigned until the power operation reads its chip fingerprint.
+  readonly #powerReturns = new Map<string, PowerReturn>();
+  // An HTTP response can precede both udev events for the final reset. Carry the
+  // verified firmware identity into the normal leased-board re-enumeration window.
+  readonly #verifiedNative = new Map<string, { key: string; leaseId: string; read: PowerProbe }>();
+  readonly #powerProbes = new WeakMap<AbortSignal, PowerProbe>();
   readonly #queue: ProbeEntry[] = [];
   readonly #windows: Window[] = [];
   /** Driver operations running per board. */
@@ -144,13 +191,23 @@ export class BoardRegistry implements BoardPresence {
   /** Aborts the registry's own driver operations (the eFuse baseline) on `stop`. */
   readonly #stopping = new AbortController();
 
+  readonly #verifyLateReturn: BoardRegistryOptions["verifyLateReturn"];
   readonly #onInterface: BoardRegistryOptions["onInterface"];
 
   constructor(options: BoardRegistryOptions) {
+    this.#verifyLateReturn = options.verifyLateReturn;
     this.#onInterface = options.onInterface;
     this.#repo = options.repo;
     this.#engine = options.engine;
     this.#drivers = options.drivers;
+    this.#engine.onLeaseEnded(({ leaseId, boardIds }) => {
+      for (const id of boardIds) this.#verifiedNative.delete(id);
+      for (const [slotId, pending] of this.#powerReturns) {
+        if (pending.leaseId !== leaseId) continue;
+        this.#powerReturns.delete(slotId);
+        if (pending.candidate) this.#added(pending.candidate);
+      }
+    });
     this.#clock = options.clock ?? systemClock;
     this.#logger = options.logger ?? consoleLogger;
     this.#probeTimeoutMs = options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
@@ -176,11 +233,11 @@ export class BoardRegistry implements BoardPresence {
   }
 
   /** The interface driver operations and the tunnel use first: `uart`, then native USB (plan KTD4). */
-  preferredInterface(boardId: string): SerialDevice | undefined {
+  preferredInterface(boardId: string, slotId?: string): SerialDevice | undefined {
     const present = this.#interfaces.get(boardId);
     for (const type of TUNNEL_ORDER) {
       const device = present?.get(type);
-      if (device !== undefined) return device;
+      if (device && (slotId === undefined || device.slot === slotId)) return device;
     }
     return undefined;
   }
@@ -246,6 +303,7 @@ export class BoardRegistry implements BoardPresence {
     this.#stopping.abort();
     for (const window of this.#windows.splice(0)) {
       this.#clock.clearTimeout(window.handle);
+      window.finishActivity?.();
       // A probe whose device is away in its window is reachable only through the window.
       if (window.owner.kind === "probe") window.owner.entry.controller.abort();
     }
@@ -264,10 +322,11 @@ export class BoardRegistry implements BoardPresence {
     timeoutMs: number,
     run: (driver: Driver, target: DriverTarget, call: DriverCall) => Promise<T>,
     signal?: AbortSignal,
+    slotId?: string,
   ): Promise<T> {
     const row = this.#row(boardId);
     const driver = this.#drivers.byFamily(row.family) ?? this.#drivers.fallback;
-    const device = this.preferredInterface(boardId);
+    const device = this.preferredInterface(boardId, slotId);
     if (device === undefined) throw new DriverError("failed", operation, `board ${boardId} has no interface present`);
     this.#operations.set(boardId, (this.#operations.get(boardId) ?? 0) + 1);
     try {
@@ -283,6 +342,78 @@ export class BoardRegistry implements BoardPresence {
       if (left > 0) this.#operations.set(boardId, left);
       else this.#operations.delete(boardId);
     }
+  }
+
+  #powerTarget(slotId: string) {
+    return this.#repo.db
+      .select({
+        boardId: board.id,
+        leaseId: lease.id,
+        family: board.family,
+        fingerprintKind: board.fingerprintKind,
+        fingerprintValue: board.fingerprintValue,
+      })
+      .from(leaseItem)
+      .innerJoin(lease, eq(lease.id, leaseItem.leaseId))
+      .innerJoin(board, eq(board.id, leaseItem.boardId))
+      .where(and(eq(leaseItem.powerSlotId, slotId), isNull(lease.endedAt)))
+      .get();
+  }
+
+  powerInterface(boardId: string, slotId: string) {
+    const pending = this.#powerReturns.get(slotId);
+    if (pending?.boardId === boardId && pending.candidate) return pending.candidate;
+    return this.preferredInterface(boardId, slotId);
+  }
+
+  /** Identify a returning tty while the caller owns the serial port. A CDC appearance with
+   * ambiguous descriptors becomes an interface of the lease only after its MAC matches. */
+  async identifyPowerInterface(boardId: string, device: SerialDevice, signal: AbortSignal) {
+    if (this.powerInterface(boardId, device.slot)?.key !== device.key) return;
+    const pending = this.#powerReturns.get(device.slot);
+    const row = this.#row(boardId);
+    const driver = this.#drivers.byFamily(row.family) ?? this.#drivers.fallback;
+    const descriptor = driver.fingerprintOf?.(device);
+    if (!pending?.candidate && descriptor?.kind === "usb-serial") return { device, fingerprint: descriptor };
+
+    // flash-id resets the chip after reading its MAC. A probe belongs to this power
+    // action and follows matching firmware through the ROM bootloader or a USB gap.
+    let read = this.#powerProbes.get(signal);
+    if (!read || !pending || !isProbeSuccessor(read, pending, device, this.#clock.monotonic())) {
+      const result = await withDeadline(
+        this.#clock,
+        "power fingerprint",
+        this.#probeTimeoutMs,
+        (call) => driver.probe({ device, port: device.tty }, call),
+        signal,
+      );
+      if (signal.aborted) return;
+      read = { device, result, expires: this.#clock.monotonic() + this.#graceMs };
+      this.#powerProbes.set(signal, read);
+    }
+    const current = this.powerInterface(boardId, device.slot);
+    if (!current) return;
+    const gap = this.#powerReturns.get(device.slot);
+    if (current.key !== read.device.key && (!gap || !isProbeSuccessor(read, gap, current, this.#clock.monotonic())))
+      return;
+    const { result } = read;
+    const candidate = gap?.candidate?.key === current.key;
+    this.#powerReturns.delete(current.slot);
+    if (sameFingerprint(row, result.fingerprint)) {
+      if (candidate) this.#attach(boardId, current, gap?.previous);
+      if (read.device.interfaceType !== "uart" && result.fingerprint.kind === "mac") {
+        const target = this.#powerTarget(current.slot);
+        if (target?.boardId === boardId)
+          this.#verifiedNative.set(boardId, { key: current.key, leaseId: target.leaseId, read });
+      }
+    } else {
+      if (!candidate) {
+        this.#forget(current);
+        this.#onInterface?.(boardId, current, false);
+      }
+      await this.#identified(current, result, driver);
+    }
+    return { device: current, fingerprint: result.fingerprint };
   }
 
   // --- Devices that appear ----------------------------------------------------------------------------------
@@ -307,17 +438,50 @@ export class BoardRegistry implements BoardPresence {
       }
       const boardId = window.owner.boardId;
       const hint = this.#hint(device);
-      if (hint === null || !isStrong(hint) || sameFingerprint(this.#row(boardId), hint)) {
+      const verified = this.#verifiedNative.get(boardId);
+      const followsReset =
+        verified &&
+        verified.key === window.device.key &&
+        verified.leaseId === window.leaseId &&
+        this.#clock.monotonic() <= verified.read.expires &&
+        device.usbPath === verified.read.device.usbPath;
+      const verifiedFirmware = followsReset && sameUsbInterface(verified.read.device, device);
+      const sameChip = hint !== null && sameFingerprint(this.#row(boardId), hint);
+      if (
+        followsReset &&
+        verified.read.device.interfaceType === "usb-serial-jtag" &&
+        device.interfaceType === "usb-cdc" &&
+        hint?.kind !== "mac" &&
+        this.#verifyLateReturn
+      ) {
+        // The ROM read established the chip MAC but did not identify this firmware tty.
+        // Keep it out of the tunnel until the power verifier reads the MAC through CDC.
+        this.#closeWindow(window);
+        this.#powerReturns.set(device.slot, {
+          boardId,
+          leaseId: verified.leaseId,
+          previous: window.device,
+          candidate: device,
+        });
+        try {
+          this.#verifyLateReturn(verified.leaseId, boardId, device.slot, verified.read.result.fingerprint);
+        } finally {
+          window.finishActivity?.();
+        }
+        return;
+      }
+      if (verifiedFirmware || hint === null || !isStrong(hint) || sameChip) {
+        if (followsReset && (verifiedFirmware || sameChip)) verified.key = device.key;
         // The same board, even with another VID/PID (docs/spec.md, "Firmware that takes over native USB").
         this.#attach(boardId, device, window.device);
         this.#closeWindow(window);
-        this.#restoreLeaseState(window);
+        window.finishActivity?.();
         return;
       }
       // Its descriptors prove another board: the board of the window is gone from the slot.
       this.#closeWindow(window);
       this.#interfaceGone(boardId, window.device, "board_replaced");
-      this.#restoreLeaseState(window);
+      window.finishActivity?.();
     }
 
     const returning = this.#absentLeasedInSlot(device);
@@ -339,6 +503,28 @@ export class BoardRegistry implements BoardPresence {
 
     const [first = this.#drivers.fallback] = this.#drivers.driversFor(device);
     const hint = first.fingerprintOf?.(device) ?? null;
+    if (device.interfaceType !== "uart") {
+      const target = this.#powerTarget(device.slot);
+      if (target?.family === "esp" && (hint?.kind !== target.fingerprintKind || sameFingerprint(target, hint))) {
+        const previous = this.#powerReturns.get(device.slot);
+        const pending: PowerReturn = {
+          ...previous,
+          boardId: target.boardId,
+          leaseId: target.leaseId,
+          candidate: device,
+        };
+        if (
+          device.interfaceType === "usb-serial-jtag" &&
+          hint?.kind === "mac" &&
+          previous?.departed?.usbPath === device.usbPath
+        ) {
+          pending.rom = { key: device.key, predecessor: previous.departed.key, mac: hint.value };
+        }
+        this.#powerReturns.set(device.slot, pending);
+        return;
+      }
+    }
+    this.#powerReturns.delete(device.slot);
     if (hint !== null) {
       const known = this.#byFingerprint(hint);
       // A board that comes back without an eFuse baseline gets it read in the probe queue instead.
@@ -450,6 +636,15 @@ export class BoardRegistry implements BoardPresence {
 
     const known = this.#byFingerprint(result.fingerprint);
     this.#resetCandidate(entry, known?.id);
+    await this.#identified(device, result, driver, known);
+  }
+
+  async #identified(
+    device: SerialDevice,
+    result: ProbeResult,
+    driver: Driver,
+    known = this.#byFingerprint(result.fingerprint),
+  ) {
     let boardId: string | undefined;
     let wasAbsent: boolean | undefined;
     if (known !== undefined) {
@@ -619,6 +814,12 @@ export class BoardRegistry implements BoardPresence {
   // --- Devices that go away ---------------------------------------------------------------------------------
 
   #removed(device: SerialDevice): void {
+    const pending = this.#powerReturns.get(device.slot);
+    if (pending?.candidate?.key === device.key) {
+      pending.departed = device;
+      delete pending.candidate;
+      return;
+    }
     const tracked = this.#devices.get(device.key);
     if (tracked === undefined) return;
     this.#devices.delete(device.key);
@@ -642,6 +843,27 @@ export class BoardRegistry implements BoardPresence {
     if (present?.get(device.interfaceType)?.key === device.key) present.delete(device.interfaceType);
     this.#onInterface?.(boardId, device, false);
     const active = activeLeaseOf(this.#repo.db, boardId);
+    if (active && this.#powerTarget(device.slot)?.boardId === boardId) {
+      const gap: PowerReturn = { leaseId: active.id, boardId, previous: device, departed: device };
+      // The proof may already have attached the ROM tty while the logical port was
+      // reopening. Preserve its link to firmware if CDC returns before HTTP completion.
+      const verified = this.#verifiedNative.get(boardId);
+      if (
+        device.interfaceType === "usb-serial-jtag" &&
+        verified?.key === device.key &&
+        verified.leaseId === active.id &&
+        this.#clock.monotonic() <= verified.read.expires &&
+        verified.read.result.fingerprint.kind === "mac"
+      ) {
+        gap.rom = {
+          key: device.key,
+          predecessor: verified.read.device.key,
+          mac: verified.read.result.fingerprint.value,
+        };
+      }
+      this.#powerReturns.set(device.slot, gap);
+      return;
+    }
     const waits = removalWaits({
       interfaceType: device.interfaceType,
       leased: active !== null,
@@ -651,15 +873,11 @@ export class BoardRegistry implements BoardPresence {
       this.#interfaceGone(boardId, device, "board_removed");
       return;
     }
-    let leaseId: string | null = null;
-    if (active !== null && this.#engine.getLease(active.id)?.state === "active") {
-      this.#guard(() => this.#engine.setLeaseState(active.id, "reenumerating"));
-      leaseId = active.id;
-    }
-    const window = this.#openWindow({ slot: device.slot, device, owner: { kind: "board", boardId }, leaseId }, () => {
-      this.#interfaceGone(boardId, device, "board_removed");
-      this.#restoreLeaseState(window);
-    });
+    const leaseId = active?.id ?? null;
+    const activity = leaseId ? { finishActivity: this.#engine.beginBoardActivity(leaseId, "reenumerating") } : {};
+    this.#openWindow({ slot: device.slot, device, owner: { kind: "board", boardId }, leaseId, ...activity }, () =>
+      this.#interfaceGone(boardId, device, "board_removed"),
+    );
   }
 
   #openWindow(spec: Omit<Window, "handle" | "leaseId"> & { leaseId?: string | null }, expire: () => void): Window {
@@ -672,6 +890,8 @@ export class BoardRegistry implements BoardPresence {
         expire();
       } catch (error) {
         this.#logger.error("board registry: re-enumeration window failed:", error);
+      } finally {
+        window.finishActivity?.();
       }
     }, this.#graceMs);
     this.#windows.push(window);
@@ -682,12 +902,6 @@ export class BoardRegistry implements BoardPresence {
     const index = this.#windows.indexOf(window);
     if (index >= 0) this.#windows.splice(index, 1);
     this.#clock.clearTimeout(window.handle);
-  }
-
-  #restoreLeaseState(window: Window): void {
-    const leaseId = window.leaseId;
-    if (leaseId === null || this.#engine.getLease(leaseId)?.state !== "reenumerating") return;
-    this.#guard(() => this.#engine.setLeaseState(leaseId, "active"));
   }
 
   /**
@@ -721,6 +935,12 @@ export class BoardRegistry implements BoardPresence {
    * (docs/spec.md, "Flow after plug-in", step 5).
    */
   #replaceInSlot(device: SerialDevice, boardId: string): void {
+    const pinned = this.#powerTarget(device.slot);
+    if (pinned && pinned.boardId !== boardId) {
+      if (!this.preferredInterface(pinned.boardId))
+        this.#guard(() => this.#engine.setBoardStatus(pinned.boardId, "offline"));
+      this.#guard(() => this.#engine.endLease(pinned.leaseId, "board_replaced", { boardId: pinned.boardId }));
+    }
     const others = this.#repo.db
       .select({ boardId: boardInterface.boardId })
       .from(boardInterface)
@@ -729,7 +949,8 @@ export class BoardRegistry implements BoardPresence {
     for (const { boardId: other } of others) {
       if (other === boardId || this.isPresent(other)) continue;
       const active = activeLeaseOf(this.#repo.db, other);
-      if (active === null || active.mode === "hold") continue;
+      if (active === null) continue;
+      if (active.mode === "hold") continue;
       this.#logger.warn(
         `board ${other} in slot ${device.slot} was replaced by board ${boardId}; lease ${active.id} ends`,
       );
@@ -743,6 +964,7 @@ export class BoardRegistry implements BoardPresence {
    * device's descriptors prove another fingerprint.
    */
   #absentLeasedInSlot(device: SerialDevice): string | undefined {
+    if (this.#repo.db.select().from(slot).where(eq(slot.id, device.slot)).get()?.powerState === "off") return undefined;
     const rows = this.#repo.db
       .select({ boardId: boardInterface.boardId, usbSerial: boardInterface.usbSerial })
       .from(boardInterface)
@@ -758,6 +980,7 @@ export class BoardRegistry implements BoardPresence {
     const hint = this.#hint(device);
     return rows.find(
       (row) =>
+        this.#row(row.boardId).status !== "power_cycling" &&
         row.usbSerial === device.serial &&
         !this.isPresent(row.boardId) &&
         activeLeaseOf(this.#repo.db, row.boardId) !== null &&
@@ -846,8 +1069,9 @@ export class BoardRegistry implements BoardPresence {
     try {
       this.#engine.scheduler.run("attachInterface", (ctx) => {
         this.#writeInterface(ctx.tx, boardId, device, ctx.now);
-        if (wasAbsent) ctx.emit({ type: "board.added", boardId, data: { board: this.#view(ctx.tx, boardId) } });
-        else if (changed) this.#emitInterfaceChangedIn(ctx, boardId);
+        if (wasAbsent && !previous)
+          ctx.emit({ type: "board.added", boardId, data: { board: this.#view(ctx.tx, boardId) } });
+        else if (wasAbsent || changed) this.#emitInterfaceChangedIn(ctx, boardId);
       });
     } catch (error) {
       this.#forget(device);

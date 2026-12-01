@@ -13,6 +13,8 @@ export interface CapturePort {
   /** False when the port refuses the change (a driver operation holds it, or it is closed). */
   setBaud(baud: number): boolean;
   subscribe(listener: (chunk: Uint8Array) => void): () => void;
+  /** Reads bytes as they arrive, not coalesced, until the returned function is called. */
+  lowLatency(): () => void;
 }
 
 /** Waits `ms` on `clock`; rejects with the signal's reason when `signal` aborts first. */
@@ -87,6 +89,8 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
   };
   const unsubscribe =
     change !== null && "pattern" in change ? port.subscribe(patternWatcher(change.pattern, switchBaud)) : () => {};
+  // Bytes are timestamped when read, and the pattern switch reacts when they are read: no wait between reads.
+  const coalesce = port.lowLatency();
   const timers = new AbortController();
   try {
     const start = clock.monotonic();
@@ -108,5 +112,6 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
   } finally {
     timers.abort();
     unsubscribe();
+    coalesce();
   }
 }

@@ -5,7 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { write } from "node:fs";
+import { read, write } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { autoDetect } from "@serialport/bindings-cpp";
@@ -19,18 +19,31 @@ import type {
 
 /** Bytes asked for per read; a read returns what has arrived, at least one byte. */
 export const READ_BUFFER_BYTES = 64 * 1024;
+/**
+ * How long the read loop waits after a read that returned bytes, so the next read takes what arrived meanwhile.
+ * USB-UART bridges hand over one USB packet per read (32 bytes on a CH340), which at 921600 baud is ~2900 reads/s
+ * per port; at 5 ms a read takes ~460 bytes. See docs/decisions/server.md.
+ */
+export const READ_COALESCE_MS = 5;
+/** Reads at most this many times when closing, so a board that never stops sending cannot hold the close up. */
+const DRAIN_READS = 16;
 
 const writeOnce = promisify(write);
+const readOnce = promisify(read);
 
 type BindingPort = Awaited<ReturnType<ReturnType<typeof autoDetect>["open"]>>;
 
-/** Opens `options.path` at `options.baud`, 8N1, no flow control, no hang-up on close, and starts reading. */
+/**
+ * Opens `options.path` at `options.baud`, 8N1, no flow control, no hang-up on close, and starts reading.
+ * `tuning.coalesceMs` (default READ_COALESCE_MS) is the wait after a read that returned bytes; tests lengthen it.
+ */
 export async function openSerialportTransport(
   options: TransportOpenOptions,
   handlers: TransportHandlers,
+  tuning: { coalesceMs?: number } = {},
 ): Promise<SerialTransport> {
   const port = await autoDetect().open({ path: options.path, baudRate: options.baud, hupcl: false });
-  return new SerialportTransport(options.path, port, handlers);
+  return new SerialportTransport(options.path, port, handlers, tuning.coalesceMs ?? READ_COALESCE_MS);
 }
 
 class SerialportTransport implements SerialTransport {
@@ -40,11 +53,16 @@ class SerialportTransport implements SerialTransport {
   #closed = false;
   #descriptorReady: Promise<void> = Promise.resolve();
   #closing: Promise<void> | undefined;
+  readonly #coalesceMs: number;
+  #coalescing = true;
+  /** Set while the read loop waits between reads, when no read is pending; aborting it ends the wait. */
+  #wait: AbortController | null = null;
 
-  constructor(path: string, port: BindingPort, handlers: TransportHandlers) {
+  constructor(path: string, port: BindingPort, handlers: TransportHandlers, coalesceMs: number) {
     this.path = path;
     this.#port = port;
     this.#handlers = handlers;
+    this.#coalesceMs = coalesceMs;
     void this.#readLoop();
   }
 
@@ -115,9 +133,35 @@ class SerialportTransport implements SerialTransport {
     return this.#port.set({ dtr: lines.dtr, rts: lines.rts });
   }
 
+  setReadCoalescing(enabled: boolean): void {
+    this.#coalescing = enabled;
+    if (!enabled) this.#wait?.abort();
+  }
+
   close(): Promise<void> {
-    this.#closing ??= this.#port.isOpen ? this.#port.close() : Promise.resolve();
+    if (this.#closing === undefined) {
+      // Bytes that arrived while the loop waited are still in the kernel, which drops them when the descriptor
+      // closes: read them first. Setting #closing first keeps the loop from starting another read meanwhile.
+      const drained = this.#port.isOpen && this.#wait !== null ? this.#drain() : Promise.resolve();
+      this.#closing = drained.then(() => (this.#port.isOpen ? this.#port.close() : undefined));
+    }
     return this.#closing.then(() => this.#finish(null));
+  }
+
+  /** Reads what the tty holds now, without waiting for more; only while no read of the loop is pending. */
+  async #drain(): Promise<void> {
+    const buffer = Buffer.alloc(READ_BUFFER_BYTES);
+    for (let i = 0; i < DRAIN_READS; i++) {
+      let bytesRead: number;
+      try {
+        // The descriptor is non-blocking: an empty tty answers EAGAIN, which ends the drain.
+        ({ bytesRead } = await this.#withDescriptor((fd) => readOnce(fd, buffer, 0, buffer.length, null)));
+      } catch {
+        return;
+      }
+      if (bytesRead <= 0) return;
+      this.#handlers.data(new Uint8Array(buffer.subarray(0, bytesRead)));
+    }
   }
 
   async #readLoop(): Promise<void> {
@@ -125,7 +169,17 @@ class SerialportTransport implements SerialTransport {
     for (;;) {
       try {
         const { bytesRead } = await this.#port.read(buffer, 0, buffer.length);
-        if (bytesRead > 0) this.#handlers.data(new Uint8Array(buffer.subarray(0, bytesRead)));
+        if (bytesRead > 0) {
+          this.#handlers.data(new Uint8Array(buffer.subarray(0, bytesRead)));
+          if (this.#coalescing && this.#coalesceMs > 0) {
+            const wait = new AbortController();
+            this.#wait = wait;
+            await delay(this.#coalesceMs, undefined, { signal: wait.signal }).catch(() => {});
+            this.#wait = null;
+            // close() drains and closes the port itself, and reports the end.
+            if (this.#closing !== undefined) return;
+          }
+        }
       } catch (error) {
         // A read cancelled by close() is the normal end; any other error is a lost device.
         if (this.#closing !== undefined) return;

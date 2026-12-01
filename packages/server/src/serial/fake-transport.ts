@@ -18,6 +18,7 @@ export type FakeTransportCall =
   | { path: string; op: "purge"; direction: PurgeDirection }
   | { path: string; op: "baud"; baud: number }
   | { path: string; op: "lines"; lines: LineState }
+  | { path: string; op: "coalescing"; enabled: boolean }
   | { path: string; op: "close" };
 
 class FakeTransport implements SerialTransport {
@@ -49,6 +50,10 @@ class FakeTransport implements SerialTransport {
   async setLines(lines: LineState): Promise<void> {
     this.#check();
     this.#owner.record({ path: this.path, op: "lines", lines: { ...lines } });
+  }
+
+  setReadCoalescing(enabled: boolean): void {
+    this.#owner.record({ path: this.path, op: "coalescing", enabled });
   }
 
   async close(): Promise<void> {

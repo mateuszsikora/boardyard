@@ -42,12 +42,14 @@ import { ESP_FAMILY, EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
-import { BoardOperations } from "./leases/board-operations.ts";
+import { BoardOperations, resetLinesOf } from "./leases/board-operations.ts";
 import type { CleanupHandler } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import { PowerService } from "./power/service.ts";
+import { sleep } from "./serial/capture.ts";
 import { LeaseRecordings } from "./serial/lease-recordings.ts";
+import type { LogicalPort } from "./serial/logical-port.ts";
 import { openSerialportTransport } from "./serial/serialport-transport.ts";
 import type { TransportOpener } from "./serial/transport.ts";
 
@@ -269,11 +271,22 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       preferredInterface: (boardId) => registry.preferredInterface(boardId) ?? simulated.device(boardId),
     });
     recordings = serial;
-    const reset = async (id: string, boardId: string, kind: ResetKind, abort?: AbortSignal, slotId?: string) => {
+    const leasePort = async (id: string, boardId: string) => {
       const port = await serial.readyPort(id, boardId);
       const leaseSignal = serial.leaseSignal(id, boardId);
       if (!port || !leaseSignal) throw new Error("The lease has no serial port.");
-      return port.yieldTo(
+      return { port, leaseSignal };
+    };
+    /** Resets through the driver (esptool) with the port lent to it. */
+    const driverReset = (
+      port: LogicalPort,
+      leaseSignal: AbortSignal,
+      boardId: string,
+      kind: ResetKind,
+      abort?: AbortSignal,
+      slotId?: string,
+    ) =>
+      port.yieldTo(
         () =>
           registry.operate(
             boardId,
@@ -291,6 +304,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           ),
         { kind: "reset", detail: kind },
       );
+    const reset = async (id: string, boardId: string, kind: ResetKind, abort?: AbortSignal, slotId?: string) => {
+      const { port, leaseSignal } = await leasePort(id, boardId);
+      return driverReset(port, leaseSignal, boardId, kind, abort, slotId);
     };
 
     const powerService = new PowerService(
@@ -361,11 +377,20 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       read: (read) => serial.read(read),
       reserve: (boardId, run) => powerService.withBoard(boardId, run),
     });
+    // A reset the tunnel recognised runs the driver's line sequence on the open port where the driver has one for
+    // the interface (a UART bridge), as `POST /leases/:id/reset` does: the port keeps the agent's writes and the
+    // ROM's answers, where an esptool run would hold the tty for a second or more and drop the agent's first SYNCs.
+    const tunnelReset = async (id: string, boardId: string, kind: ResetKind) => {
+      const { port, leaseSignal } = await leasePort(id, boardId);
+      const lines = resetLinesOf(driverOf(boardId), port, kind);
+      if (lines === null) return driverReset(port, leaseSignal, boardId, kind);
+      return port.pulse(lines, (ms) => sleep(clock, ms, leaseSignal), kind);
+    };
     const tunnel = {
       port: serial.readyPort.bind(serial),
       leaseSignal: serial.leaseSignal.bind(serial),
       reset: (id: string, boardId: string, kind: ResetKind) =>
-        powerService.withBoard(boardId, () => reset(id, boardId, kind)),
+        powerService.withBoard(boardId, () => tunnelReset(id, boardId, kind)),
     };
     // Post-lease cleanup (plan U15). A simulated board is reached through its simulator's driver port and
     // console; a USB board through the registry's interfaces.

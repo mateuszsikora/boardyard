@@ -75,6 +75,7 @@ async function setup(real = false, native = false, bundle = false) {
     power: (action: string, target?: string) => post(`/leases/${id}/power`, { action, board: target }),
     lease: () => server.engine.getLease(id),
     connect: () => new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${id}/tunnel?board=${board.id}`),
+    transports,
     written: (path = "/dev/ttyUSB0") => Buffer.from(transports.written(path)).toString(),
     state: () => server.repo.db.select().from(slot).where(where).get()?.powerState,
   };
@@ -170,6 +171,22 @@ it("keeps an absent board offline after release during power-on", async () => {
 
 it("refuses a cycle while the RFC2217 bootloader reset owns the board", async () => {
   const t = await setup();
+  const ws = t.connect();
+  await once(ws, "open");
+  try {
+    for (const v of [11, 8, 12, 9]) ws.send(Buffer.from([255, 250, 44, 5, v, 255, 240]));
+    // The UART sequence runs on the open port and waits its first step on the fake clock.
+    await eventually(() => t.transports.calls.some((call) => call.op === "lines"));
+    expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+    expect(t.lease()?.state).toBe("active");
+    expect(t.driver.callsOf("enterBootloader")).toHaveLength(0);
+  } finally {
+    ws.close();
+  }
+});
+
+it("refuses a cycle while the RFC2217 reset through esptool owns a USB-Serial/JTAG board", async () => {
+  const t = await setup(false, true);
   const gate = Promise.withResolvers<void>();
   const reset = vi.spyOn(t.driver, "enterBootloader").mockImplementation(() => gate.promise);
   const ws = t.connect();

@@ -67,6 +67,10 @@ export function lineControl(port: SerialEndpoint, initial: LineState, options: L
         resetting = true;
         void options
           .reset(action)
+          .then(() => {
+            // A reset on the open port leaves its last step's levels; the ones the agent set meanwhile win.
+            if (options.active() && !options.signal.aborted) port.setLines(lines);
+          })
           .catch(() => {
             if (!options.signal.aborted) options.failed();
           })

@@ -1,7 +1,6 @@
 // The logical port (plan U8, R12, KTD9): fan-out, recording, baud and line changes, re-enumeration by USB path,
 // and lending the port to a driver operation, against fake transports.
 
-import { setImmediate } from "node:timers/promises";
 import type { LogEntry, LogRead } from "@boardyard/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeClock } from "../../src/clock.ts";
@@ -99,9 +98,10 @@ describe("LogicalPort", () => {
     vi.spyOn(index, "add").mockImplementationOnce(() => {
       throw error;
     });
-    for (const chunk of ["abcd", "efgh", "ok\n"]) {
+    for (const [i, chunk] of ["abcd", "efgh", "ok\n"].entries()) {
       next.resolve(chunk);
-      await setImmediate();
+      // The read loop waits READ_COALESCE_MS after each read before it asks for the next chunk.
+      await vi.waitFor(() => expect(received).toHaveLength(i + 1));
     }
     expect(received).toEqual(["abcd", "efgh", "ok\n"]);
     expect(port.state).toBe("open");
@@ -300,6 +300,37 @@ describe("LogicalPort", () => {
     transports.restore("/dev/ttyUSB0");
     expect(await port.deviceAdded(uart)).toBe(true);
     expect(port.state).toBe("open");
+  });
+
+  it("records what the transport drains while it closes for a driver operation, before the operation's output", async () => {
+    const { transports, port, read } = await setup();
+    transports.listen((call) => {
+      // The production transport reads what arrived during its wait between reads before its descriptor closes.
+      if (call.op === "close") transports.emit("/dev/ttyACM0", "Guru Meditation Error\n");
+    });
+    const result = await port.yieldTo(async () => "flashed", { kind: "reset", detail: "normal" });
+    await port.settled();
+    expect(raw(await read("raw"))).toBe("Guru Meditation Error\n");
+    expect(raw(await read("raw", result.cursor ?? undefined))).toBe("");
+  });
+
+  it("turns the transport's read coalescing off while someone holds low latency, also across a reopen", async () => {
+    const { transports, port } = await setup();
+    const coalescing = () => transports.calls.flatMap((c) => (c.op === "coalescing" ? [c.enabled] : []));
+    const first = port.lowLatency();
+    const second = port.lowLatency();
+    expect(coalescing()).toEqual([false, false]);
+    port.deviceRemoved(JTAG);
+    await port.deviceAdded(JTAG);
+    expect(coalescing()).toEqual([false, false, false]);
+    first();
+    first();
+    expect(coalescing()).toEqual([false, false, false]);
+    second();
+    expect(coalescing()).toEqual([false, false, false, true]);
+    port.deviceRemoved(JTAG);
+    await port.deviceAdded(JTAG);
+    expect(coalescing()).toEqual([false, false, false, true]);
   });
 
   it("lends the tty to a driver operation, drops agent writes and control changes meanwhile, and reopens", async () => {

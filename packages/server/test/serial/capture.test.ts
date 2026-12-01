@@ -3,12 +3,22 @@ import { describe, expect, it } from "vitest";
 import { FakeClock } from "../../src/clock.ts";
 import { type CapturePort, patternWatcher, recordWindow } from "../../src/serial/capture.ts";
 
-/** A port that keeps its baud changes and lets the test send board bytes to its subscribers. */
+/**
+ * A port that keeps its baud changes, counts the callers holding it in low latency, and lets the test send board
+ * bytes to its subscribers.
+ */
 function fakePort(refuse = false) {
   const listeners = new Set<(chunk: Uint8Array) => void>();
   const port = {
     baud: 9600,
     changes: [] as number[],
+    lowLatencyHolds: 0,
+    lowLatency() {
+      port.lowLatencyHolds++;
+      return () => {
+        port.lowLatencyHolds--;
+      };
+    },
     setBaud(baud: number) {
       if (refuse) return false;
       port.baud = baud;
@@ -41,7 +51,7 @@ const settings = (overrides: Partial<CaptureSettings> = {}): CaptureSettings => 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("recordWindow", () => {
-  it("sets the bootloader baud before the reset and ends the window after the capture's seconds", async () => {
+  it("sets the bootloader baud before the reset, reads without coalescing during the window, and ends it after the capture's seconds", async () => {
     const clock = new FakeClock();
     const port = fakePort();
     const order: string[] = [];
@@ -61,12 +71,14 @@ describe("recordWindow", () => {
     });
     await tick();
     expect(order).toEqual(["reset at 115200"]);
+    expect(port.lowLatencyHolds).toBe(1);
     clock.advance(9_999);
     await tick();
     expect(done).toBe(false);
     clock.advance(1);
     expect(await window).toBe("c_at-reset");
     expect(port.changes).toEqual([115200]);
+    expect(port.lowLatencyHolds).toBe(0);
   });
 
   it("switches to the application baud after a time, counted from the reset", async () => {
@@ -113,11 +125,12 @@ describe("recordWindow", () => {
     expect(port.subscribers).toBe(0);
   });
 
-  it("rejects when the lease ends during the window", async () => {
+  it("rejects when the lease ends during the window, and reads coalesce again", async () => {
     const clock = new FakeClock();
     const ended = new AbortController();
+    const port = fakePort();
     const window = recordWindow({
-      port: fakePort(),
+      port,
       clock,
       settings: settings(),
       signal: ended.signal,
@@ -126,6 +139,7 @@ describe("recordWindow", () => {
     await tick();
     ended.abort(new Error("lease ended"));
     await expect(window).rejects.toThrow("lease ended");
+    expect(port.lowLatencyHolds).toBe(0);
   });
 
   it("puts the port back at its rate when the reset fails", async () => {
@@ -141,6 +155,7 @@ describe("recordWindow", () => {
     });
     await expect(window).rejects.toThrow("is not open");
     expect(port.changes).toEqual([115200, 9600]);
+    expect(port.lowLatencyHolds).toBe(0);
   });
 
   it("fails when the port refuses the baud rate", async () => {

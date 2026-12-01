@@ -34,6 +34,11 @@ export interface SerialTransport {
   purge(direction: PurgeDirection): Promise<void>;
   setBaud(baud: number): Promise<void>;
   setLines(lines: LineState): Promise<void>;
+  /**
+   * Turns the wait between reads (READ_COALESCE_MS on a real tty) off or back on; off, bytes are delivered as they
+   * arrive. A transport that does not batch its reads leaves it out.
+   */
+  setReadCoalescing?(enabled: boolean): void;
   /** Closes without touching DTR and RTS (no hang-up on close, plan KTD9); `closed(null)` follows. */
   close(): Promise<void>;
 }

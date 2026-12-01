@@ -74,6 +74,12 @@ export class LogicalPort {
   #transport: SerialTransport | null = null;
   /** The transport being closed on purpose; its `closed` callback is not a loss. */
   #closing: SerialTransport | null = null;
+  /**
+   * The transport the port is closing on purpose while it still holds the device (a driver operation, `close`):
+   * what it drains on the way is the board's output and is recorded. A transport closed because the device went,
+   * or one not wanted after it opened, is not.
+   */
+  #draining: SerialTransport | null = null;
   #baud: number;
   #loggedBaud: number;
   /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
@@ -81,6 +87,8 @@ export class LogicalPort {
   #yielded = false;
   /** A `pulse` runs: its reset marker is written already, so a transport's own reset report is not recorded again. */
   #pulsing = false;
+  /** How many callers asked for bytes as they arrive (lowLatency); the transport coalesces reads while none do. */
+  #lowLatency = 0;
   #closed = false;
   #recorder: PortRecorder | null = null;
   readonly #listeners = new Set<(chunk: Uint8Array) => void>();
@@ -140,6 +148,23 @@ export class LogicalPort {
   /** Writes a marker to the session log, when one is recorded. */
   mark(kind: LogMarkerKind, detail: string | null = null): void {
     this.#recorder?.mark(kind, detail);
+  }
+
+  /**
+   * Delivers the board's bytes as they arrive, without the transport's wait between reads, until the returned
+   * function is called; across reopens too. A capture window uses it, since its timestamps and its baud switch on a
+   * pattern depend on when bytes are read.
+   */
+  lowLatency(): () => void {
+    this.#lowLatency++;
+    this.#transport?.setReadCoalescing?.(false);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#lowLatency--;
+      if (this.#lowLatency === 0) this.#transport?.setReadCoalescing?.(true);
+    };
   }
 
   /** Calls `listener` with every chunk of bytes from the board until the returned function is called. */
@@ -417,6 +442,7 @@ export class LogicalPort {
       return false;
     }
     this.#transport = transport;
+    if (this.#lowLatency > 0) transport.setReadCoalescing?.(false);
     if (this.#loggedBaud !== this.#baud) this.#markBaud(this.#baud);
     const lines = this.#lines;
     if (lines !== null && device.interfaceType !== "usb-serial-jtag")
@@ -429,17 +455,21 @@ export class LogicalPort {
     if (transport === null) return;
     this.#transport = null;
     this.#closing = transport;
+    this.#draining = transport;
     try {
       await transport.close();
     } catch (error) {
       this.#logger?.warn(
         `serial ${this.boardId}: closing ${transport.path} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+    } finally {
+      this.#draining = null;
     }
   }
 
   #received(transport: SerialTransport, chunk: Uint8Array): void {
-    if (transport !== this.#transport) return;
+    // A transport closed for an operation or `close` still delivers what it drains before its descriptor closes.
+    if (transport !== this.#transport && transport !== this.#draining) return;
     try {
       this.#recorder?.write("rx", chunk);
     } catch (error) {

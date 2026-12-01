@@ -81,6 +81,12 @@ export class LogicalPort {
    */
   #draining: SerialTransport | null = null;
   #baud: number;
+  /**
+   * The transport refused `#baud`, so the tty may still run at another rate, and setting `#baud` again applies it
+   * again. It describes the last queued change to `#baud`: every change that is not skipped clears it, and that
+   * change's own outcome sets or clears it once it ran, so a later success at the same rate clears an earlier failure.
+   */
+  #baudFailed = false;
   #loggedBaud: number;
   /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
   #lines: LineState | null = null;
@@ -200,17 +206,29 @@ export class LogicalPort {
   }
 
   /**
-   * Changes the baud rate and keeps it for reopening. The transport gets the rate on every call, since an adapter
-   * may need it again, but the `baud` marker is recorded only when the rate differs from the one the log last
-   * showed (the rate the port opened at, or the last marker). Dropped (false) during a driver operation and after
-   * `close`; while the device is gone, it applies when the device returns.
+   * Changes the baud rate and keeps it for reopening. Dropped (false) during a driver operation and after `close`;
+   * while the device is gone, it applies when the device returns. The rate the port already has is accepted (true)
+   * without touching the transport: a rate change flushes the tty, and pySerial's RFC2217 client sends the rate
+   * again with every timeout change, which esptool makes while it reads the chip's answers. A reopen opens at the
+   * saved rate, so the transport never needs it again. A rate the transport refused is not one the port has, so
+   * it is applied again. The `baud` marker is recorded only when the rate differs from the one the log last showed
+   * (the rate the port opened at, or the last marker).
    */
   setBaud(baud: number): boolean {
     if (this.#yielded || this.#closed) return false;
+    if (baud === this.#baud && !this.#baudFailed) return true;
+    this.#baudFailed = false;
     const transport = this.#transport;
     if (transport !== null) {
       this.#enqueue(`baud ${baud} on ${transport.path}`, async () => {
-        await transport.setBaud(baud);
+        const current = () => this.#baud === baud && transport === this.#transport;
+        try {
+          await transport.setBaud(baud);
+        } catch (error) {
+          if (current()) this.#baudFailed = true;
+          throw error;
+        }
+        if (current()) this.#baudFailed = false;
         this.#markBaud(baud);
       });
     } else this.#markBaud(baud);
@@ -449,6 +467,8 @@ export class LogicalPort {
       return false;
     }
     this.#transport = transport;
+    // Opened at `#baud`, so the tty runs at it now.
+    this.#baudFailed = false;
     if (this.#lowLatency > 0) transport.setReadCoalescing?.(false);
     this.#markBaud(this.#baud);
     const lines = this.#lines;

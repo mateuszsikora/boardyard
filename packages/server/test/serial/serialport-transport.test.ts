@@ -1,5 +1,5 @@
 // openSerialportTransport on a real pseudo-terminal: the wait between reads (READ_COALESCE_MS), reading at once
-// while coalescing is off, and the drain on close of what arrived during the wait.
+// while coalescing is off, and the drain, on close and before a rate change, of what arrived during the wait.
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -82,6 +82,57 @@ describe.skipIf(process.platform === "win32")("openSerialportTransport", () => {
     expect(received).toEqual(["a"]);
     await transport.close();
     expect(received).toEqual(["a", "panic"]);
+    expect(closed).toEqual([null]);
+  });
+
+  it("reads what arrived during the wait before a rate change, which flushes the tty", async () => {
+    const { transport, received, closed, board } = await setup();
+    board("a");
+    await vi.waitFor(() => expect(received).toEqual(["a"]));
+    // esptool's SYNC answers: the first read takes one, the rest arrive during the wait, and pySerial sends the rate
+    // again before esptool reads them.
+    board("answers");
+    await new Promise((resolve) => setTimeout(resolve, COALESCE_MS / 2));
+    expect(received).toEqual(["a"]);
+    await transport.setBaud(9600);
+    expect(received).toEqual(["a", "answers"]);
+    board("after");
+    await vi.waitFor(() => expect(received.join("")).toBe("aanswersafter"), { timeout: 2000 });
+    expect(closed).toEqual([]);
+  });
+
+  it("changes the rate while a read is pending, and reads on after it", async () => {
+    const { transport, received, board } = await setup();
+    // Nothing arrived yet, so the loop's first read is pending: there is nothing to read before the flush.
+    await transport.setBaud(9600);
+    board("a");
+    await vi.waitFor(() => expect(received).toEqual(["a"]), { timeout: 2000 });
+  });
+
+  it("serializes two rate changes during a wait, and reads on after both", async () => {
+    const { transport, received, closed, board } = await setup();
+    board("a");
+    await vi.waitFor(() => expect(received).toEqual(["a"]));
+    board("b");
+    await new Promise((resolve) => setTimeout(resolve, COALESCE_MS / 2));
+    await Promise.all([transport.setBaud(9600), transport.setBaud(115200)]);
+    expect(received).toEqual(["a", "b"]);
+    board("c");
+    await vi.waitFor(() => expect(received.join("")).toBe("abc"), { timeout: 2000 });
+    expect(closed).toEqual([]);
+  });
+
+  it("delivers what arrived when it closes during a rate change, then reports the close", async () => {
+    const { transport, received, closed, board } = await setup();
+    board("a");
+    await vi.waitFor(() => expect(received).toEqual(["a"]));
+    board("b");
+    await new Promise((resolve) => setTimeout(resolve, COALESCE_MS / 2));
+    // The change may land before or after the close; a change after it fails, which is the caller's to log.
+    const change = transport.setBaud(9600).catch(() => {});
+    await transport.close();
+    await change;
+    expect(received).toEqual(["a", "b"]);
     expect(closed).toEqual([null]);
   });
 });

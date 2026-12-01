@@ -65,6 +65,10 @@ A route that takes a body needs it as JSON with `content-type: application/json`
 
 The table of every code, with its HTTP status and its `by` exit code, is in [the API technical document](api-technical.md#failure-modes).
 
+## Session log storage
+
+An owner can read `GET /api/v1/settings/logs` to see the bytes used by session logs (`totalBytes`), bytes available on the data volume (`freeBytes`), and the current limits. Send `PATCH /api/v1/settings/logs` with `{"maxAgeDays":14,"maxBytes":1000000000}` to change them. Either field can be omitted. Both take positive whole numbers. Changes apply on the next sweep.
+
 ## See also
 
 - [API contract: technical](api-technical.md)

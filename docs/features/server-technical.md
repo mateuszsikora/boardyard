@@ -61,6 +61,8 @@ The security headers are Hono's `secureHeaders` with `Content-Security-Policy: d
 
 It resolves to a `RunningServer`: `url`, `port` (the bound one, useful with port 0), `adminSocket`, `engine`, `repo`, `devices` (the device source, or null), `boards` (the board registry), `events`, and `close()`. `close()` first closes the event bus (each `WS /events` subscriber gets `1001`) and every other WebSocket with `1001` and `The server is shutting down.`, because the HTTP server's close waits for upgraded sockets. It waits up to `WEBSOCKET_CLOSE_GRACE_MS` (1000 ms) for the clients to answer, then terminates the sockets left (a dead network, a client that stopped reading), and terminates any upgrade that completes during the shutdown, so no client can hold it up. Then it closes the admin socket and the HTTP server (ending open connections), stops the device source and the board registry (`stop`: its re-enumeration windows are cleared and its probes and eFuse reads aborted; `close` waits for them to return with `settled`), then the engine, closes serial ports and flushes session logs before closing the database. It runs once: a second call returns the same promise. A failure in steps 3 to 6 runs `close()` (closing what was opened so far) before rethrowing.
 
+The recording service starts log retention with the disk guard and waits for an in-flight sweep before closing the database. Retention uses the data directory and the same SQLite segment index as the recording service.
+
 ### The database
 
 Startup, as `openDatabase({ dataDir, now?, migrationsFolder? })` runs it:

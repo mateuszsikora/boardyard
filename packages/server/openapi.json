@@ -2738,6 +2738,64 @@
           "message"
         ]
       },
+      "LogUsage": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "totalBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "freeBytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "maxAgeDays",
+          "maxBytes",
+          "totalBytes",
+          "freeBytes"
+        ]
+      },
+      "LogLimits": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "maxAgeDays",
+          "maxBytes"
+        ]
+      },
+      "LogLimitsUpdate": {
+        "type": "object",
+        "properties": {
+          "maxAgeDays": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "maxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "FarmStatus": {
         "type": "object",
         "properties": {
@@ -3472,6 +3530,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/logs": {
+      "get": {
+        "operationId": "getLogUsage",
+        "summary": "Session log usage and retention limits",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Session log bytes, available disk bytes and retention limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateLogLimits",
+        "summary": "Change session log retention limits",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogLimitsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The session log retention limits in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLimits"
                 }
               }
             }

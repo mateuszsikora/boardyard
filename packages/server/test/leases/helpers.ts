@@ -126,7 +126,7 @@ export async function setup(options: { start?: boolean; dataDir?: string; clock?
   };
 
   if (options.start !== false) engine.start();
-  return { engine, clock, repo, opened, cleanup, events, errors, addBoard, boardRow, close };
+  return { dataDir, engine, clock, repo, opened, cleanup, events, errors, addBoard, boardRow, close };
 }
 
 /** Every event has the shape the shared schema gives it. */

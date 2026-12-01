@@ -21,6 +21,7 @@ import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
+import type { LogRetention } from "./serial/retention.ts";
 import type { SerialEndpoint } from "./tunnel/endpoint.ts";
 import { registerTunnel } from "./tunnel/ws-tunnel.ts";
 
@@ -43,6 +44,7 @@ export type Services = {
   repo: Repository;
   engine: LeaseEngine;
   events: EventBus;
+  retention: LogRetention;
   logCursor: LogCursorSource;
   tunnel?: {
     leaseSignal(id: string, boardId: string): AbortSignal | undefined;

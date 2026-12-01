@@ -23,6 +23,8 @@ On Linux it also watches the USB hubs: every hub and serial device already plugg
 
 `curl http://<host>:<port>/healthz` answers `{"status":"ok"}` while the server is up, for a container healthcheck.
 
+The server periodically reclaims space from ended session logs. The owner can inspect usage and adjust the retention limits through `/api/v1/settings/logs`.
+
 ## Configuration
 
 | Variable | Default | Meaning |

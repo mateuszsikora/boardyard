@@ -74,3 +74,10 @@ export const LeaseSettingsUpdateSchema = z
   })
   .meta({ id: "LeaseSettingsUpdate" });
 export type LeaseSettingsUpdate = z.infer<typeof LeaseSettingsUpdateSchema>;
+
+export const LogLimitsSchema = z.object({ maxAgeDays: positive, maxBytes: positive }).meta({ id: "LogLimits" });
+export const LogLimitsUpdateSchema = z.strictObject(LogLimitsSchema.shape).partial().meta({ id: "LogLimitsUpdate" });
+export const LogUsageSchema = LogLimitsSchema.extend({
+  totalBytes: z.int().nonnegative(),
+  freeBytes: z.int().nonnegative(),
+}).meta({ id: "LogUsage" });

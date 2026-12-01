@@ -1449,7 +1449,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Edge case: active-lease logs are kept even when they alone exceed the limit.
 - Happy path: the usage endpoint reports total log size and free disk space.
 
-**Verification:** The Settings view shows log usage, and the sweep runs without touching active sessions.
+**Verification:** U30 verifies usage through `GET /api/v1/settings/logs` and checks that the sweep preserves active sessions. U25 verifies that its Settings view displays those usage figures.
 
 ### U31. Backup export and import
 

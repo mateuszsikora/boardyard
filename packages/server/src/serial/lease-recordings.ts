@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { LogCursor } from "@boardyard/shared";
 import { and, eq } from "drizzle-orm";
 import type { Clock, TimeoutHandle } from "../clock.ts";
-import type { Queryable } from "../db/repository.ts";
+import type { Repository } from "../db/repository.ts";
 import { leaseItem } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
@@ -11,6 +11,7 @@ import { encodeCursor, segmentEndOffset } from "./log-format.ts";
 import { type ReadLogOptions, readLog } from "./log-reader.ts";
 import { openSessionLog, type SessionLogWriter } from "./log-writer.ts";
 import { LogicalPort, type PortDevice } from "./logical-port.ts";
+import { LogRetention } from "./retention.ts";
 import { SqliteSegmentIndex } from "./segment-index.ts";
 import type { TransportOpener } from "./transport.ts";
 
@@ -28,7 +29,7 @@ type Recording = {
 
 type Options = {
   dataDir: string;
-  db: Queryable;
+  repo: Repository;
   clock: Clock;
   engine: LeaseEngine;
   logger: Logger;
@@ -47,10 +48,29 @@ export class LeaseRecordings {
   readonly #unsubscribe: (() => void)[];
   readonly #options: Options;
 
+  readonly retention: LogRetention;
+  #sweep: Promise<void> | undefined;
+
   constructor(options: Options) {
     this.#options = options;
-    this.#index = new SqliteSegmentIndex(options.db);
-    this.#guard = new DiskGuard({ path: options.dataDir, clock: options.clock, logger: options.logger });
+    this.#index = new SqliteSegmentIndex(options.repo.db);
+    this.retention = new LogRetention(options.repo, options.dataDir, options.logger);
+    let nextSweep = 0;
+    this.#guard = new DiskGuard({
+      path: options.dataDir,
+      clock: options.clock,
+      logger: options.logger,
+      onChecked: (underPressure) => {
+        if (this.#sweep || (!underPressure && options.clock.monotonic() < nextSweep)) return;
+        nextSweep = options.clock.monotonic() + 60_000;
+        this.#sweep = this.retention
+          .sweep(options.clock.now(), underPressure, (board) => this.#pending.has(board))
+          .catch((error: unknown) => options.logger.error("log retention:", error))
+          .finally(() => {
+            this.#sweep = undefined;
+          });
+      },
+    });
     this.#guard.start();
     this.#unsubscribe = [
       options.engine.onLeaseStarted(({ leaseId, boardIds }) => {
@@ -124,7 +144,7 @@ export class LeaseRecordings {
   }
 
   #openPort(writer: SessionLogWriter, device: PortDevice) {
-    const db = this.#options.db;
+    const db = this.#options.repo.db;
     const item = and(eq(leaseItem.leaseId, writer.leaseId), eq(leaseItem.boardId, writer.boardId));
     const saved = db
       .select({ baud: leaseItem.baud, dtr: leaseItem.dtr, rts: leaseItem.rts })
@@ -218,6 +238,6 @@ export class LeaseRecordings {
     for (const unsubscribe of this.#unsubscribe) unsubscribe();
     this.#guard.stop();
     for (const boardId of this.#active.keys()) this.#end(boardId);
-    await Promise.all(this.#pending.values());
+    await Promise.all([this.#sweep, ...this.#pending.values()]);
   }
 }

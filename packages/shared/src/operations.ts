@@ -292,6 +292,26 @@ export const OPERATIONS = [
     perBoard: false,
     summary: "Change lease settings",
   },
+  {
+    id: "getLogUsage",
+    transport: "http",
+    method: "GET",
+    path: api("/settings/logs"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "Session log usage and retention limits",
+  },
+  {
+    id: "updateLogLimits",
+    transport: "http",
+    method: "PATCH",
+    path: api("/settings/logs"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "Change session log retention limits",
+  },
 ] as const satisfies readonly OperationSpec[];
 
 /**

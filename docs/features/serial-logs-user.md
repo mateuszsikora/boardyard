@@ -9,3 +9,5 @@ If the server cannot start the log when it grants or restores a lease, it retrie
 If the server cannot add the next log segment to the index, live subscribers still receive the board’s bytes. When the index becomes writable again, a gap marker reports the number of encoded bytes lost, including record headers. Recording continues on the same port.
 
 When firmware replaces its native USB console with a CDC port in the same slot, recording resumes on the replacement identified by the board registry, even if its tty and USB interface number both change.
+
+Session logs are kept for 30 days after the lease ends, up to 2 GB (2,000,000,000 bytes) across all sessions by default. When either limit is exceeded or free space falls below 320 MiB, the server removes whole ended sessions, oldest end time first. Active sessions count toward the size limit and keep their logs. If ended sessions cannot free enough space, recording pauses until space recovers. Owners can inspect usage and change limits at `/api/v1/settings/logs`.

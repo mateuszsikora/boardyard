@@ -6,6 +6,7 @@ import { emptyLogCursors } from "../../src/api/leases.ts";
 import { createApp } from "../../src/app.ts";
 import type { Principal, PrincipalResolver, Scope } from "../../src/auth/principal.ts";
 import { EventBus } from "../../src/events/bus.ts";
+import { LogRetention } from "../../src/serial/retention.ts";
 import { MemoryLogger } from "../helpers.ts";
 import { setup } from "../leases/helpers.ts";
 
@@ -43,7 +44,13 @@ export async function apiSetup() {
   const events = new EventBus(base.engine.scheduler, base.repo.db, (error) => errors.push(error));
   const app = createApp({
     resolve: bearerResolver,
-    services: { repo: base.repo, engine: base.engine, events, logCursor: emptyLogCursors },
+    services: {
+      repo: base.repo,
+      engine: base.engine,
+      events,
+      retention: new LogRetention(base.repo, base.dataDir, logger),
+      logCursor: emptyLogCursors,
+    },
     logger,
   });
 

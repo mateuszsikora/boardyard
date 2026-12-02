@@ -265,6 +265,42 @@ describe("LogicalPort", () => {
     expect(entries(await read("lines"))).toEqual(["tx:old", "[baud 1200]", "tx:new"]);
   });
 
+  it("resets with the lines on the open port, holds writes made meanwhile and leaves the tty to purges", async () => {
+    const { transports, port, read } = await setup({ ...JTAG, interfaceType: "uart" });
+    const step = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    const pulse = port.pulse(
+      [
+        { dtr: false, rts: true, ms: 100 },
+        { dtr: false, rts: false, ms: 0 },
+      ],
+      async () => {
+        waiting.resolve();
+        await step.promise;
+      },
+      "run",
+    );
+    await waiting.promise;
+    expect(port.write(text("SYNC\r\n"))).toBe(true);
+    // The ROM prints its banner during the sequence: a receive purge must not flush it from the tty.
+    await expect(port.purge(1)).resolves.toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(transports.written("/dev/ttyACM0")).toHaveLength(0);
+    step.resolve();
+    await pulse;
+    await port.settled();
+    expect(transports.calls.some((call) => call.op === "purge")).toBe(false);
+    await expect(port.purge(1)).resolves.toBe(true);
+    expect(transports.calls.at(-1)).toEqual({ path: "/dev/ttyACM0", op: "purge", direction: 1 });
+    expect(transports.calls.slice(1, 4).map((call) => (call.op === "lines" ? call.lines : call.op))).toEqual([
+      { dtr: false, rts: true },
+      { dtr: false, rts: false },
+      "write",
+    ]);
+    expect(port.state).toBe("open");
+    expect(entries(await read("lines"))).toEqual(["[reset run]", "tx:SYNC"]);
+  });
+
   it("applies baud changes with a marker, and DTR and RTS always together", async () => {
     const { transports, port, read } = await setup({ ...JTAG, interfaceType: "uart" });
     expect(port.setBaud(921600)).toBe(true);

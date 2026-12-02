@@ -105,7 +105,7 @@ export function registerTunnel(app: OpenAPIHono<AppEnv>, services: () => Service
           };
           sessions.set(port, session);
         }
-        session.failed = () => ws.close(1011, "Driver reset failed.");
+        session.failed = () => ws.close(1011, "Board reset failed.");
         const { observer } = session;
         let flashed = item.tunnelFlashed;
         const send = (bytes: Uint8Array) => {

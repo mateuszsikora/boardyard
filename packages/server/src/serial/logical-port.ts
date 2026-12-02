@@ -93,6 +93,8 @@ export class LogicalPort {
   #yielded = false;
   /** A `pulse` runs: its reset marker is written already, so a transport's own reset report is not recorded again. */
   #pulsing = false;
+  /** How many `pulse` sequences are queued or running; a purge leaves the tty alone meanwhile. */
+  #pulses = 0;
   /** How many callers asked for bytes as they arrive (lowLatency); the transport coalesces reads while none do. */
   #lowLatency = 0;
   #closed = false;
@@ -260,16 +262,17 @@ export class LogicalPort {
 
   /**
    * Clears the receive buffer (1), the transmit buffer (2) or both (3). A transmit purge cancels the writes not yet
-   * dispatched. With `tty: false` (the tunnel during a board operation, whose log must keep every byte), or while a
+   * dispatched. With `tty: false` (the tunnel during a board operation, whose log must keep every byte), while a
+   * `pulse` is queued or runs (the ROM prints its banner during the sequence, and the log keeps it), or while a
    * driver operation holds the port or the device is gone, it only does that and succeeds without touching a tty:
    * there the port has no tty to flush, and the board's bytes reach subscribers again only from the reopen on
-   * (esptool purges right after the reset sequence that the tunnel turns into a driver reset). False after `close`
-   * and when the flush fails.
+   * (esptool purges right after the reset sequence that the tunnel turns into a reset). False after `close` and
+   * when the flush fails.
    */
   purge(direction: PurgeDirection, tty = true): Promise<boolean> {
     if (this.#closed) return Promise.resolve(false);
     const transport = this.#transport;
-    if (!tty || !transport || this.#yielded) {
+    if (!tty || !transport || this.#yielded || this.#pulses > 0) {
       if (direction & 2) this.#cancelWrites();
       return Promise.resolve(true);
     }
@@ -347,10 +350,11 @@ export class LogicalPort {
   /**
    * Resets the board with the modem lines while the port stays open and recording (plan U13), so the log holds the
    * board's first bytes after the reset: waits for pending writes, records a `reset` marker with `detail`, then
-   * sets each step's lines on the transport and waits its `ms`. The lines reach the device on every interface
-   * type, USB-Serial/JTAG included, because the sequence is the driver's, not an agent's line change; the port
-   * keeps the last step's lines, as it would after `setLines`. Rejects when the port is not open, and when the
-   * transport fails or goes away during the sequence.
+   * sets each step's lines on the transport and waits its `ms`. Writes and control changes queued after the call
+   * wait until the sequence ends, and a purge meanwhile leaves the tty alone (see `purge`). The lines reach the
+   * device on every interface type, USB-Serial/JTAG included, because the sequence is the driver's, not an agent's
+   * line change; the port keeps the last step's lines, as it would after `setLines`. Rejects when the port is not
+   * open, and when the transport fails or goes away during the sequence.
    */
   async pulse(
     steps: readonly (LineState & { ms: number })[],
@@ -359,20 +363,29 @@ export class LogicalPort {
   ): Promise<void> {
     const transport = this.#transport;
     if (transport === null || this.#yielded || this.#closed) throw new Error(`the port of ${this.boardId} is not open`);
-    await this.settled();
-    this.#recorder?.mark("reset", detail);
-    this.#pulsing = true;
-    try {
-      for (const step of steps) {
-        if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
-        await transport.setLines({ dtr: step.dtr, rts: step.rts });
-        if (step.ms > 0) await wait(step.ms);
+    this.#pulses++;
+    const run = this.settled().then(async () => {
+      try {
+        this.#recorder?.mark("reset", detail);
+        this.#pulsing = true;
+        for (const step of steps) {
+          if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
+          await transport.setLines({ dtr: step.dtr, rts: step.rts });
+          if (step.ms > 0) await wait(step.ms);
+        }
+      } finally {
+        this.#pulsing = false;
+        this.#pulses--;
+        const last = steps.at(-1);
+        if (last !== undefined) this.rememberLines({ dtr: last.dtr, rts: last.rts });
       }
-    } finally {
-      this.#pulsing = false;
-      const last = steps.at(-1);
-      if (last !== undefined) this.rememberLines({ dtr: last.dtr, rts: last.rts });
-    }
+    });
+    // Writes and control changes made during the sequence wait for it, so none reaches a chip held in reset.
+    this.#chain = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
   }
 
   /** Closes the transport for good. The recorder is the caller's to close. */

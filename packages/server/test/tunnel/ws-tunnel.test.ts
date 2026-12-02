@@ -1,7 +1,10 @@
 import { once } from "node:events";
+import { SIM_FAMILY } from "@boardyard/shared";
+import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { leaseItem } from "../../src/db/schema.ts";
+import { FakeClock } from "../../src/clock.ts";
+import { board, leaseItem } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
@@ -32,14 +35,20 @@ it("recognizes complete SLIP writes and erases, and ignores reads, bad lengths a
     expect(observer.receive(bytes)).toBe(false);
 });
 
-async function setup(onTransport?: (transport: SerialTransport) => void) {
+async function setup(onTransport?: (transport: SerialTransport) => void, clock?: FakeClock) {
+  const uart = clock !== undefined;
   const devices = FakeDeviceSource.uh720();
   const usbPath = "1-2.2";
   const mac = "7c:df:a1:00:00:01";
-  devices.plug({ usbPath, vid: "303a", pid: "1001", tty: "ttyACM0", serial: mac.toUpperCase() });
+  devices.plug(
+    uart
+      ? { usbPath, vid: "1a86", pid: "7523", tty: "ttyUSB0" }
+      : { usbPath, vid: "303a", pid: "1001", tty: "ttyACM0", serial: mac.toUpperCase() },
+  );
   const driver = new FakeDriver().answer(usbPath, { chip: "esp32c6", mac });
   const transports = new FakeTransports();
   const { server } = await startTestServer({
+    ...(clock === undefined ? {} : { clock }),
     devices,
     drivers: [driver],
     openTransport: async (options, handlers) => {
@@ -214,4 +223,75 @@ it("completes one USB-JTAG reset when RTS is released on a resumed connection", 
   await eventually(() => driver.calls.filter((call) => call.op === "reset").length === 1 && port.state === "open");
   expect(driver.calls.filter((call) => call.op === "enterBootloader")).toHaveLength(0);
   resumed.close();
+});
+
+it("resets a UART board with the driver's lines on the open port and holds the agent's writes until it ends", async () => {
+  const clock = new FakeClock();
+  const { connect, driver, port, transports } = await setup(undefined, clock);
+  const tty = port.device.tty;
+  const ws = connect("alice");
+  await once(ws, "open");
+  const control = (v: number) => Buffer.from([255, 250, 44, 5, v, 255, 240]);
+  let dtrOff = 0;
+  ws.on("message", (raw) => {
+    if (Buffer.from(raw as Buffer).equals(Buffer.from([255, 250, 44, 105, 9, 255, 240]))) dtrOff++;
+  });
+  const lines = () => transports.calls.filter((call) => call.op === "lines");
+  // esptool's classic reset: DTR off, RTS on (EN low), DTR on (IO0 low), RTS off (EN released), DTR off.
+  ws.send(control(9));
+  await eventually(() => lines().length === 1);
+  const from = transports.calls.length;
+  for (const v of [11, 8, 12]) ws.send(control(v));
+  await eventually(() => lines().length === 2);
+  const sync = frame(8, 36);
+  ws.send(sync);
+  ws.send(control(9));
+  // The answer to the last DTR change shows that the server took the SYNC before it.
+  await eventually(() => dtrOff === 2);
+  expect(transports.written(tty)).toHaveLength(0);
+  clock.advance(100);
+  await eventually(() => lines().length === 3);
+  clock.advance(50);
+  await eventually(() => Buffer.from(transports.written(tty)).equals(sync) && lines().length === 5);
+  expect(
+    transports.calls
+      .slice(from)
+      .filter((call) => call.op !== "coalescing")
+      .map((call) => (call.op === "lines" ? call.lines : call.op)),
+  ).toEqual([
+    { dtr: false, rts: true },
+    { dtr: true, rts: false },
+    { dtr: false, rts: false },
+    "write",
+    { dtr: false, rts: false },
+  ]);
+  expect(driver.calls.filter((call) => call.op === "enterBootloader" || call.op === "reset")).toHaveLength(0);
+  expect(port.state).toBe("open");
+  ws.close();
+});
+
+it("passes a simulated board's DTR and RTS straight to its transport, without a reset of its own", async () => {
+  const { server, boardId, connect, driver, port, transports } = await setup(undefined, new FakeClock());
+  // A simulated board's row has the `sim` family; its transport's DevKit detector turns the lines into a reset.
+  server.repo.db.update(board).set({ family: SIM_FAMILY }).where(eq(board.id, boardId)).run();
+  const ws = connect("alice");
+  await once(ws, "open");
+  const from = transports.calls.length;
+  for (const v of [9, 11, 8, 12, 9]) ws.send(Buffer.from([255, 250, 44, 5, v, 255, 240]));
+  await eventually(() => transports.calls.slice(from).filter((call) => call.op === "lines").length === 5);
+  expect(
+    transports.calls
+      .slice(from)
+      .filter((call) => call.op === "lines")
+      .map((call) => call.lines),
+  ).toEqual([
+    { dtr: false, rts: false },
+    { dtr: false, rts: true },
+    { dtr: true, rts: true },
+    { dtr: true, rts: false },
+    { dtr: false, rts: false },
+  ]);
+  expect(driver.calls.filter((call) => call.op === "enterBootloader" || call.op === "reset")).toHaveLength(0);
+  expect(port.state).toBe("open");
+  ws.close();
 });

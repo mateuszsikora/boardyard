@@ -47,6 +47,15 @@ export function flashTimeoutMs(bytes: number): number {
 /** How long a reset through the driver (esptool `chip-id`) may take. */
 export const RESET_TIMEOUT_MS = 30_000;
 
+/**
+ * The driver's DTR/RTS sequence that resets a board behind `port`'s interface into `kind`, run on the open port
+ * (`LogicalPort.pulse`); null when the driver has none for the interface, which then resets through the driver
+ * with the port lent to it. Flash, `POST /leases/:id/reset` and the tunnel's recognised resets choose with it.
+ */
+export function resetLinesOf(driver: Driver, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
+  return driver.resetLines?.(port.device.interfaceType, kind) ?? null;
+}
+
 /** The lease operation kinds this module runs. */
 type BoardOperationKind = Extract<OperationKind, "flash" | "reset">;
 
@@ -318,7 +327,7 @@ export class BoardOperations {
 
   /** The driver's line sequence for this reset on the port's interface, or null when the driver has none. */
   #lines(boardId: string, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
-    return this.#hardware.driver(boardId).resetLines?.(port.device.interfaceType, kind) ?? null;
+    return resetLinesOf(this.#hardware.driver(boardId), port, kind);
   }
 
   /** Resets with the lines on the open port; resolves with the log position at the reset. */

@@ -21,9 +21,15 @@ export type CleanupOutcome =
   | { status: "free" | "unidentified" }
   | { status: Extract<BoardStatus, "error" | "tainted" | "unreachable">; detail?: string };
 
+/**
+ * A cleanup a shutdown aborted: not an outcome of the board. The engine applies nothing, even while it still runs,
+ * so the board keeps `cleaning` with `needs_cleanup` and its cleanup runs again from the start after the restart.
+ */
+export type CleanupAborted = { status: "aborted" };
+
 export interface CleanupHandler {
   /** Cleans one board. A rejection counts as `error` with detail `cleanup_failed`. */
-  clean(request: CleanupRequest): Promise<CleanupOutcome>;
+  clean(request: CleanupRequest): Promise<CleanupOutcome | CleanupAborted>;
 }
 
 /**

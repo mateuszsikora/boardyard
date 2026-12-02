@@ -1,0 +1,100 @@
+# Host setup
+
+For the owner who wants more from the Raspberry Pi under the farm than [the install guide](install.md) asks for: the author's own setup of the host, none of it required. The farm runs without any of it; each part makes the host survive a hang, a power loss or years of log writes better. The farm's own Raspberry Pi has only its SD card: it uses the timesync directory and the watchdog, which Raspberry Pi OS enables by itself, and neither an SSD nor a read-only root. The commands are for Raspberry Pi OS Lite 64-bit (Debian 13) and need `sudo`.
+
+## The timesync directory
+
+The server learns that the host's clock is right from the file `synchronized` that systemd-timesyncd creates in `/run/systemd/timesync/` after its first synchronization with NTP ([the server](../features/server-user.md#configuration), `BOARDYARD_TIMESYNC_DIR`). The reference `docker-compose.yml` already mounts that directory, read-only:
+
+```yaml
+    volumes:
+      - /run/systemd/timesync:/run/systemd/timesync:ro
+```
+
+With `docker run`, the same is `-v /run/systemd/timesync:/run/systemd/timesync:ro`. Mount the directory, not the file, which does not exist before the first synchronization, and never all of `/run/systemd`, which holds systemd's sockets (plan KTD3). On a host with another NTP client, which has no such directory, remove the line: the server then waits 2 minutes after a restart before it trusts the clock.
+
+systemd-timesyncd removes the directory when it stops and creates a new one when it starts, so after `systemctl restart systemd-timesyncd`, or an upgrade of systemd, the container shows the removed, empty directory until it restarts. Restart the container afterwards: `docker compose restart` ([the hardware checklist](hardware-checklist.md#11-restarting-systemd-timesyncd)).
+
+## The hardware watchdog
+
+The Raspberry Pi's hardware watchdog reboots the Pi when systemd stops answering it, for example after a kernel hang; after the reboot `restart: unless-stopped` starts the farm again. Raspberry Pi OS enables it already: `/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf` sets `RuntimeWatchdogSec=1m` (reboot after a minute without an answer) and `RebootWatchdogSec=2m` (force a reboot that hangs for two minutes). Check it:
+
+```sh
+systemctl show -p RuntimeWatchdogUSec -p WatchdogDevice
+```
+
+On the farm's Raspberry Pi 4 it prints `WatchdogDevice=/dev/watchdog0` and `RuntimeWatchdogUSec=1min`. Where it prints `RuntimeWatchdogUSec=0`, another distribution for example, create `/etc/systemd/system.conf.d/watchdog.conf`:
+
+```ini
+[Manager]
+RuntimeWatchdogSec=1m
+RebootWatchdogSec=2m
+```
+
+and apply it with `sudo systemctl daemon-reexec`.
+
+The watchdog watches the kernel and systemd, not the server. A server that hangs without exiting turns the container `unhealthy` ([the compose file](install.md#the-compose-file)), and Docker does not restart a container for that, only when it exits.
+
+## `/data` on a USB SSD
+
+The data volume holds the database and the session logs ([serial session logs](../features/serial-logs-user.md)). Seven boards printing at 921600 baud write about 650 KB/s of logs, about 56 GB a day while they print, and every lease change waits until the database's write is on the medium (`synchronous=FULL`). An SD card takes far fewer writes than an SSD before it wears out, and is slower at small synchronous ones. A USB SSD in one of the Pi's blue USB 3 sockets takes those writes instead.
+
+1. Format the SSD and mount it, for example at `/mnt/ssd`, with a line in `/etc/fstab` that names it by `UUID=` (from `lsblk -f`) and has the option `nofail`, so the Pi still boots without it.
+2. Stop the farm and copy the volume onto it:
+
+   ```sh
+   docker compose down
+   sudo mkdir -p /mnt/ssd/boardyard
+   docker run --rm --entrypoint cp -v boardyard_data:/from:ro -v /mnt/ssd/boardyard:/to <image> -a /from/. /to/
+   ```
+
+   `<image>` is the farm's image (`docker compose images`); any image with `cp` does.
+3. Next to `docker-compose.yml`, create `docker-compose.override.yml`, which Compose reads with it, so the release's file stays as it is:
+
+   ```yaml
+   services:
+     boardyard:
+       volumes:
+         - /mnt/ssd/boardyard:/data
+   ```
+
+   Its `/data` replaces the named volume: `docker compose config` shows `source: /mnt/ssd/boardyard` for `target: /data`.
+4. `docker compose up -d`, and once the farm runs, remove the old volume: `docker volume rm boardyard_data`.
+
+To keep Docker's images and container logs off the card too, move Docker's whole data directory instead of the volume: `"data-root": "/mnt/ssd/docker"` in `/etc/docker/daemon.json`, then restart Docker. The read-only root below needs that.
+
+## A read-only root
+
+With the root file system read-only, a power loss cannot damage the system: whatever the host writes goes to RAM and is gone at the next boot. Raspberry Pi OS does this with the package `overlayroot` and the kernel option `overlayroot=tmpfs`, which is what `raspi-config`'s overlay file system option sets. With that option overlayroot makes every file system of `/etc/fstab` read-only, not only `/`, so the file system that holds the farm's data would lose its writes too; the option `recurse=0` keeps the other file systems writable.
+
+So a read-only root needs a writable file system apart from `/` for Docker's data directory: a USB SSD as above, or a second partition on the SD card. Raspberry Pi OS grows the root partition over the whole card at its first boot (on the farm's Pi, `mmcblk0p2` takes 59.2 GB of a 59.7 GB card), so a second partition means shrinking the root partition from another computer, which this guide does not cover. So set it by hand rather than with `raspi-config`:
+
+```sh
+sudo apt install overlayroot
+grep -q overlayroot= /boot/firmware/cmdline.txt || sudo sed -i 's/^/overlayroot=tmpfs:recurse=0 /' /boot/firmware/cmdline.txt
+sudo reboot
+```
+
+The `grep` keeps a second run from adding the option twice. If `cmdline.txt` already has another `overlayroot=` option, from `raspi-config` for example, the `sed` does nothing: turn that one off first with `sudo raspi-config nonint do_overlayfs 1` and a reboot.
+
+Only the root file system goes to RAM; the other file system stays writable. So the farm's data survives a reboot only when Docker's data directory is there (`data-root`, see above), with the database, the session logs, the images and the container logs. With only the SD card's root partition, do not turn this on: the volume would live in RAM, fill it, and be gone, leases and logs included, at each boot. The host's own journal (`journalctl`) is lost at each boot either way.
+
+With the overlay on, changes to the host do not last. Turn it off before `apt upgrade` or any change of the host's configuration, and on again after. The boot partition stays writable with `recurse=0`, so turning it off is removing the option and a reboot:
+
+```sh
+sudo sed -i 's/overlayroot=tmpfs:recurse=0 //' /boot/firmware/cmdline.txt
+sudo reboot
+```
+
+Do not use `raspi-config nonint do_overlayfs 1` for that: it removes only `overlayroot=tmpfs` followed by a space, so it leaves `overlayroot=tmpfs:recurse=0` in place, says the overlay is disabled, and after the reboot the overlay is still on. systemd-timesyncd's record of the time, `/var/lib/systemd/timesync/clock`, is lost with the overlay too, so after a power loss the clock starts further behind until NTP synchronizes it, which the server allows for (plan KTD3).
+
+Nobody has tried the read-only root on the farm's Pi, which has only its SD card; the commands follow `raspi-config` and the documentation in overlayroot's `/etc/overlayroot.conf`.
+
+## Avahi and Docker's bridge
+
+Avahi publishes the host name on every interface, Docker's bridge `docker0` included, and answers each query with the addresses of the interface it came in on. On the farm's Pi, `getent hosts <host name>.local` run on the Pi itself answers `172.17.0.1`, the bridge's address, but an mDNS query sent out of its network interface (`wlan0`) got only the Pi's LAN address, `192.168.24.253`, both with `docker0` down and with a container on the bridge bringing it up. A laptop in the Pi's subnet therefore gets the LAN address for `boardyard.local`, and Avahi needs no change.
+
+## See also
+
+- [The install guide](install.md): what the farm needs, the compose file and updates.
+- [The hardware checklist](hardware-checklist.md): the checks run on this host at the end of each milestone.

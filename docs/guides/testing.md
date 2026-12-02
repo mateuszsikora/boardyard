@@ -2,7 +2,7 @@
 
 For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
-There are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, the end-to-end suite against esp32sim, the container smoke test, and the tests of the repository tooling in `scripts/`. The hardware checklist is tracked in [the plan](../plan.md).
+There are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, the end-to-end suite against esp32sim, the container smoke test, and the tests of the repository tooling in `scripts/`. The checks on the real farm that close each milestone are in [the hardware checklist](hardware-checklist.md); the earlier checks on the Raspberry Pi, unit by unit, and what they still leave open are in [#47](https://github.com/mateuszsikora/boardyard/issues/47).
 
 ## Packages
 

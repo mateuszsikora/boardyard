@@ -2,7 +2,7 @@
 // transport, the logical port and the log writer on the real clock and file system, must lose no bytes and keep the
 // event loop's lag under 50 ms at p99. Each port is a pseudo-terminal that a writer process feeds in 32-byte writes,
 // the USB packet size of a CH340, so the reads are as small as on a real USB-UART bridge. Every run reports the
-// maximum lag and the count above 50 ms; a run with BOARDYARD_SPIKE_SECONDS set (the hardware checklist) also
+// maximum lag and the count above 50 ms; a run with BOARDYARD_SPIKE_SECONDS set (as the Raspberry Pi checks of #47 ran it) also
 // holds the maximum under the single-pause limit.
 
 import { spawn } from "node:child_process";

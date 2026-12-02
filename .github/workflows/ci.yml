@@ -87,6 +87,9 @@ jobs:
           path: firmware/idle/dist
           if-no-files-found: error
 
+  # The end-to-end suite against esp32sim (plan U19, docs/features/sim-boards-technical.md#end-to-end-test): the smoke
+  # subset, esp32s3 alone, on pull requests; all four M1 chips nightly and on every push to main. The nightly run is
+  # this workflow's schedule, so the images come from the firmware job of the same run (docs/decisions/tooling.md).
   sim-e2e:
     needs: firmware
     runs-on: [self-hosted, Linux, X64]
@@ -126,7 +129,8 @@ jobs:
           echo "$work/$bundle" >> "$GITHUB_PATH"
           echo "$work/esptool/bin" >> "$GITHUB_PATH"
           echo "ESP32SIM_ROM_DIR=$work/roms" >> "$GITHUB_ENV"
-      - run: pnpm test:e2e
+      - name: End-to-end suite
+        run: pnpm test:e2e
         env:
           SIM_CHIP: ${{ matrix.chip }}
       - if: always() && env.SIM_TOOLS_DIR != ''

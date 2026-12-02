@@ -1,0 +1,13 @@
+# The build context of docker/Dockerfile (BuildKit reads <Dockerfile>.dockerignore next to it): only what the
+# image copies, so a local node_modules, data directory or .git never reaches the build.
+*
+!package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+!packages/*/package.json
+!packages/shared/src
+!packages/server/src
+!packages/server/drizzle
+!firmware/idle/dist/*.bin
+!docker/esptool-requirements.txt
+!docker/esptool-build-requirements.txt

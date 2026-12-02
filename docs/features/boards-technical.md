@@ -368,9 +368,9 @@ type DriverCall = { deadline: number; signal: AbortSignal };
 
 ## Configuration
 
-No environment variable. The Linux source needs, inside the container: `/sys` (Docker mounts it read-only, which is enough), `udevadm` on `PATH` with `/run/udev` mounted read-only, and the host network namespace, since udev's events reach `udevadm monitor` over netlink (plan KTD5). The ttys need `/dev` and the device cgroup rules of plan U20.
+No environment variable. The Linux source needs, inside the container: `/sys` (Docker mounts it read-only, which is enough), `udevadm` on `PATH` with `/run/udev` mounted read-only, and the host network namespace, since udev's events reach `udevadm monitor` over netlink (plan KTD5). The ttys need `/dev` and the device cgroup rules of the reference compose file ([the install guide](../guides/install.md#the-compose-file)).
 
-The esp driver needs esptool 5 or later, whose `esptool` and `espefuse` commands must be on the server's `PATH` (`pip install esptool`; plan U20's image will bring it in a Python virtual environment, plan KTD6). esptool also reads its own `ESPTOOL_*` environment variables and `esptool.cfg` files; the driver passes `--before` and `--after` on every run, so those two cannot be changed there, and a configured `custom_reset_sequence` or `custom_hard_reset_sequence` replaces esptool's resets.
+The esp driver needs esptool 5 or later, whose `esptool` and `espefuse` commands must be on the server's `PATH` (`pip install esptool`; the container image has esptool 5.7.0 in a Python virtual environment, plan KTD6, see [the install guide](../guides/install.md#the-image)). esptool also reads its own `ESPTOOL_*` environment variables and `esptool.cfg` files; the driver passes `--before` and `--after` on every run, so those two cannot be changed there, and a configured `custom_reset_sequence` or `custom_hard_reset_sequence` replaces esptool's resets.
 
 ## Failure modes
 

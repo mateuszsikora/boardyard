@@ -43,7 +43,7 @@ Read `docs/decisions/README.md` and the Key Decisions and Key Technical Decision
 | `.github/workflows/`, `.github/dependabot.yml` | `docs/guides/development.md` (CI section) | C1 |
 | `docker/`, `docker-compose.yml` | `docs/guides/install.md` | C2 |
 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `vitest.config.ts`, `.nvmrc`, `.npmrc`, `.editorconfig`, lint and format configuration (`biome.json`, `eslint.config.*`, `.prettierrc*`), `packages/*/package.json`, `packages/*/tsconfig*.json`, `packages/*/vitest.config.ts` | `docs/guides/development.md` | C3 |
-| `release-please-config.json`, `.release-please-manifest.json` | `docs/guides/development.md` (releases section) | C4 |
+| `scripts/release-version.ts` | `docs/guides/development.md` (releases section) | C4 |
 | `scripts/check-docs.ts`, `scripts/decisions-index.ts`, `scripts/lib/` | `docs/guides/documentation.md` and/or this file | C5 |
 | `scripts/check-commits.ts` | the commit rules in `CONTRIBUTING.md` and/or `docs/guides/development.md` | C6 |
 

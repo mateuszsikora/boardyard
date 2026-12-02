@@ -135,3 +135,35 @@ jobs:
           SIM_CHIP: ${{ matrix.chip }}
       - if: always() && env.SIM_TOOLS_DIR != ''
         run: rm -rf -- "$SIM_TOOLS_DIR"
+
+  # The server image (docker/Dockerfile, docs/guides/install.md) for the runner's architecture, with the idle images
+  # of the firmware job, then the container smoke test (test/smoke/), so a change that breaks the image fails here and
+  # not at the next release. The release workflow builds both architectures (docs/guides/development.md#releases).
+  image:
+    needs: firmware
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    env:
+      BOARDYARD_IMAGE: boardyard-ci:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v7
+        with:
+          name: idle-firmware
+          path: firmware/idle/dist
+      - name: Build image
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f docker/Dockerfile -t "$BOARDYARD_IMAGE" .
+      - name: Container smoke test
+        run: pnpm test:smoke
+      # Also drops build cache unused for a week, so the runner's disk does not fill with old layers.
+      - if: always()
+        run: |
+          docker image rm "$BOARDYARD_IMAGE" || true
+          docker builder prune --force --filter until=168h || true

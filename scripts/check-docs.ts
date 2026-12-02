@@ -170,7 +170,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "C4",
-    src: /^(release-please-config\.json|\.release-please-manifest\.json)$/,
+    src: /^scripts\/release-version\.ts$/,
     doc: /^docs\/guides\/development\.md$/,
     message: "Release configuration changed: update the releases section of docs/guides/development.md",
   },
@@ -211,6 +211,9 @@ export const BUMPS: BumpSpec[] = [
     file: /(^|\/)package\.json$/,
     line: /^\s*"(?!node"|pnpm"|packageManager")[^"]+":\s*"(?<v>(?:workspace:)?[\^~]?\d[^"]*)",?\s*$/,
   },
+  // What a release's version pull request changes besides the package.json versions: the image
+  // tag in the reference compose file (scripts/release-version.ts).
+  { file: /^docker-compose\.yml$/, line: /^\s*image:\s*\S*:(?<v>\d+\.\d+\.\d+)\}\s*$/ },
 ];
 
 export interface Change {
@@ -302,7 +305,8 @@ function isBumpHunk(removed: string[], added: string[], spec: BumpSpec): boolean
   const strip = (l: string): string | null => {
     const m = spec.line.exec(l);
     if (!m || m.groups?.v === undefined) return null;
-    // The version is the last thing on the line in every BUMPS pattern.
+    // No text after the version repeats it (a closing brace or a comment at most), so its last
+    // occurrence on the line is the version.
     const start = l.lastIndexOf(m.groups.v);
     return l.slice(0, start) + l.slice(start + m.groups.v.length);
   };

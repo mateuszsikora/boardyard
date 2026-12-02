@@ -83,3 +83,71 @@ Status: decided (#20)
 Plan U19 runs the end-to-end suite on esp32s3 for every pull request and on all four M1 chips nightly and on every push to `main`, and names a `nightly.yml` for the full matrix. The `sim-e2e` job of `ci.yml` already does both: its matrix is `["esp32s3"]` on a pull request and the four chips otherwise, and `ci.yml` has a nightly `schedule` (02:25 UTC) next to its `pull_request` and `push` triggers. The job takes the idle images from the `firmware` job of the same run, as plan U14 asks (the images are built in the same workflow as the tests, without cross-workflow artifacts). A separate nightly workflow would need the firmware job, the tool installation and the matrix a second time, or an artifact from another workflow.
 
 **Rejected:** `.github/workflows/nightly.yml` with the four-chip matrix, because it would duplicate the job and the firmware build, and the two copies would drift.
+
+## The arm64 image is built on the x64 runner under QEMU, with node_modules installed natively
+
+Status: decided (#21)
+
+Plan KTD21 builds the multi-arch image on native amd64 and arm64 runners. The repository has one runner, the self-hosted x64 machine ([the decision](docs.md#ci-runs-on-the-self-hosted-runner)), and GitHub-hosted arm64 runners are not available on this account. The `image` job of `release.yml` therefore builds both architectures on it with `docker buildx`, and the arm64 half runs under QEMU. What KTD21 wanted to avoid, a Node install under emulation, still does not happen: the first stage of `docker/Dockerfile` runs on the build machine's platform (`--platform=$BUILDPLATFORM`) and installs the workspace with `--cpu`, `--os` and `--libc` of the target. better-sqlite3 and `@serialport/bindings-cpp` ship the prebuilt binaries of every platform inside their packages, so the installed tree is the same for both architectures and is copied into the final stage. Only `apt-get` and `pip install` of ready wheels run emulated, and the smoke test of the arm64 image, which the job runs before it publishes; on a MacBook (M-series) the emulated amd64 build took about 55 s, against 24 s for the native arm64 one.
+
+Revisit when an arm64 runner exists: the build then splits into one job per architecture, merged into one manifest, as KTD21 describes.
+
+**Rejected:** registering the farm's Raspberry Pi as an arm64 runner, because it would build on the machine that serves the farm and run CI jobs next to leased boards. **Rejected:** the whole build under QEMU, because the Node install is the slow part under emulation, which is the reason KTD21 gives for native runners.
+
+## esptool in the image is pinned by hash for both architectures
+
+Status: decided (#21)
+
+`docker/esptool-requirements.txt` lists esptool 5.7.0 and the 15 packages it pulls in, each at the version pip resolved in the base image and with the SHA-256 of its files for `linux/amd64` and `linux/arm64`, and the image installs them with `pip install --require-hashes`. esptool itself is a source archive with the hash CI's `sim-e2e` job pins, and building it needs setuptools: with build isolation pip would fetch the newest setuptools without checking it, so `docker/esptool-build-requirements.txt` pins setuptools 84.2.1 by hash, the venv gets it first, and esptool is installed with `--no-build-isolation`. Two builds of the same tag then get the same tools, and a file changed on PyPI fails the build instead of entering the image. Every dependency has a wheel for both architectures, so nothing is compiled under emulation.
+
+**Rejected:** `pip install esptool==5.7.0` alone, because its dependencies (cryptography, cffi, PyYAML among them) would float between builds. **Rejected:** Debian's `esptool` package, because Debian 13 ships esptool 4, and the esp driver needs esptool 5 ([the decision](boards.md#the-esp-driver-needs-esptool-5)).
+
+## The CLI npm package is one bundled file with no dependencies
+
+Status: decided (#21)
+
+The npm package `@kolektiv/boardyard` holds `dist/by.js`, which `bun build --target=node` bundles from `src/main.ts` with `@boardyard/shared`, `ws`, `smol-toml` and `zod` inside, as [the shared package decision](api.md#the-shared-package-ships-typescript-source-with-no-build-step) requires. Its `package.json` therefore lists those packages as development dependencies, and the packed package has no `dependencies`: `npm install` of the tarball adds one package and nothing else. `publishConfig.bin` points `by` at `dist/by.js` in the packed manifest, while `bin` stays `src/main.ts` in the workspace, where Node runs the TypeScript sources.
+
+**Rejected:** keeping them as dependencies next to the bundle, because npm would install packages the bundle already carries, and `@boardyard/shared`, which is not on npm, would make the install fail.
+
+## A release starts from the version the owner enters
+
+Status: decided (#21)
+
+Plan KTD21 releases with release-please, which keeps a release pull request open and computes the next version from the commit types on `main`. The owner wants to choose the version instead, as esp32-testing-library does: `prepare-release.yml`, run by hand with the version, writes it into the version files with `scripts/release-version.ts` and opens a normal pull request; when that pull request is merged, `release.yml` recognizes a push that only raises the version, tags that commit, builds and publishes the image, and creates a draft GitHub Release. Publishing the draft is the last, manual step. The version reaches `main` through the same review and checks as any change, and the release notes are GitHub's generated list of the merged pull requests, so there is no changelog file to keep. This also departs from docs/spec.md ("Releases and updates": semver, Conventional Commits, CHANGELOG and GitHub Releases generated automatically, e.g. release-please): versions are still semver and commits still Conventional Commits, but the version is chosen, and the GitHub Release notes take the place of a CHANGELOG.
+
+The push is recognized by its content, not by its message, branch or labels: it must change exactly the version files, each only in its version, to a greater one. A version change mixed with other changes releases nothing. The tag is pushed with `GITHUB_TOKEN`, which starts no workflow, so `release.yml` builds the release in the same run rather than on a tag push.
+
+**Rejected:** release-please (KTD21), because the version would follow from commit types rather than from the owner's choice, and it brings a manifest, a configuration and a pull request that stays open between releases. **Rejected:** a workflow that commits the version to `main` itself, because that bypasses the pull request and its checks. **Rejected:** a personal access token or GitHub App so that the tag push starts a workflow of its own, because it adds a stored credential for no gain.
+
+## Releases before 1.0 are prereleases tagged with their exact version
+
+Status: decided (#21)
+
+Plan U20 asks for prereleases only before 1.0 (`0.x.y-…` image tags, no `X`, `X.Y` or `latest`). Versions stay plain `0.x.y` (`scripts/release-version.ts` takes `MAJOR.MINOR.PATCH` only): the draft of a `0.x` version is marked as a prerelease, and its image keeps only its exact tag. From 1.0.0 on, the image gets `X.Y`, `X` and `latest` when the owner publishes the release (`publish-release.yml`), so `latest` never points at a version still in draft. A `0.x` version already says that anything may change, and the CLI's version check compares plain versions ([the decision](api.md#the-client-range-ends-at-the-servers-minor)).
+
+**Rejected:** semver prerelease versions such as `0.1.0-alpha.1`, because the suffix says nothing a `0.x` version does not, and every version comparison, the client range among them, would have to order prerelease parts. **Rejected:** pushing the floating tags with the exact one, because `latest` would then move before the release is published.
+
+## The reference compose file takes BOARDYARD_INSECURE_OPEN from .env and refuses to start without it
+
+Status: decided (#21)
+
+`docker-compose.yml` sets `BOARDYARD_INSECURE_OPEN: ${BOARDYARD_INSECURE_OPEN:?…}`, so the owner writes `BOARDYARD_INSECURE_OPEN=1` into `.env` before the first start, and without it `docker compose` stops with a message that says why, before any container starts. The server's own refusal (plan U4) would only show in the log of a container that `restart: unless-stopped` starts again and again.
+
+**Rejected:** `BOARDYARD_INSECURE_OPEN: "1"` in the compose file, because copying the reference file would then accept an open server without the owner ever deciding to.
+
+## The image is built and smoke-tested in every CI run
+
+Status: decided (#21)
+
+The `image` job of `ci.yml` builds the image for the runner and runs the container smoke test on every pull request and push, so a dependency, a moved file or a Dockerfile change that breaks the image fails before it is merged, not when a release is cut. The runner's build cache keeps the dependency layers, so a run that changes none rebuilds only the source layers.
+
+**Rejected:** building the image only in `release.yml`, because a broken image would then surface only after the version pull request is merged, with the tag already pushed.
+
+## The image has no web UI until the web package is built
+
+Status: postponed (#21)
+
+Plan U20 puts the web build into the image. `packages/web` is still a stub with no sources and no build script (plan U24 creates the UI), so there is nothing to copy, and a build stage for it would run a build that does not exist. The unit that adds the web build adds its stage to `docker/Dockerfile` and its files to `docker/Dockerfile.dockerignore`.
+
+**Rejected:** a placeholder page in the image, because the server does not serve static files yet either, and it would be code without a feature behind it.

@@ -1,0 +1,57 @@
+# The reference compose file of a boardyard farm (plan U20). Put it on the Raspberry Pi, next to a `.env` file with
+# BOARDYARD_INSECURE_OPEN=1, and run `docker compose up -d`; updating is `docker compose pull && docker compose up -d`.
+# Every line is explained in docs/guides/install.md.
+name: boardyard
+
+services:
+  boardyard:
+    # Each release sets its version here (scripts/release-version.ts); BOARDYARD_IMAGE in .env runs another image,
+    # for example one built locally.
+    image: ${BOARDYARD_IMAGE:-ghcr.io/mateuszsikora/boardyard:0.0.0}
+    container_name: boardyard
+    restart: unless-stopped
+    # tini as PID 1: passes SIGTERM on to the server, which shuts down cleanly and keeps its leases.
+    init: true
+    # Time for a clean shutdown before Docker kills the server: running operations are aborted and the database closed.
+    stop_grace_period: 30s
+    # udevadm monitor needs the host's netlink socket, and the server listens on the host's port 80
+    # (BOARDYARD_PORT), so `http://boardyard.local` reaches it without a port.
+    network_mode: host
+    environment:
+      # M1 has no authentication: the server starts only when the owner accepts that (docs/features/auth-user.md).
+      BOARDYARD_INSECURE_OPEN: ${BOARDYARD_INSECURE_OPEN:?M1 has no authentication; set BOARDYARD_INSECURE_OPEN=1 in .env to run it on a trusted network}
+    volumes:
+      # The database, its backups, the session logs and the admin socket.
+      - data:/data
+      # Serial devices come and go, so the whole /dev is visible; the cgroup rules below decide which may be opened.
+      - /dev:/dev:ro
+      # udev's database: the properties of each device (USB serial number, vendor and model).
+      - /run/udev:/run/udev:ro
+      # systemd-timesyncd's directory, whose `synchronized` file says the clock is right after a power loss.
+      # Remove this line on a host without systemd-timesyncd (another NTP client).
+      - /run/systemd/timesync:/run/systemd/timesync:ro
+    device_cgroup_rules:
+      # USB serial bridges (CP210x, CH34x, FTDI): /dev/ttyUSB*.
+      - "c 188:* rmw"
+      # USB CDC ACM, including Espressif's USB-Serial/JTAG: /dev/ttyACM*.
+      - "c 166:* rmw"
+      # USB devices under /dev/bus/usb, for hub power control (uhubctl) once it is supported.
+      - "c 189:* rmw"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - 'fetch("http://127.0.0.1:" + (process.env.BOARDYARD_PORT || 80) + "/healthz").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:

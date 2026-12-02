@@ -1,0 +1,283 @@
+# Releases (plan U20, KTD21), the second step after prepare-release.yml: a push to main whose only change raises the
+# version (scripts/release-version.ts classify) is tagged v<version>; the image is built and smoke-tested for both
+# architectures and pushed to GHCR under that version, the `by` binaries are built, and a draft GitHub Release with
+# the binaries is created. Publishing the draft is the owner's last step (publish-release.yml then runs).
+# Run by hand, it is a rehearsal that publishes nothing. Described in docs/guides/development.md#releases.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - packages/*/package.json
+      - docker-compose.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A run is never cancelled. Each pushed commit has a group of its own, so a later push or a rehearsal never replaces a
+# release run still waiting for the runner (GitHub keeps one waiting run per group); rehearsals queue among themselves.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'release-rehearsal' || format('release-{0}', github.sha) }}
+  cancel-in-progress: false
+
+jobs:
+  # The version this run releases: on a push, the version a pure version bump sets (none for any other change); on a
+  # rehearsal, the version the files hold, with nothing published.
+  version:
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "version=$(node scripts/release-version.ts current)" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "A rehearsal: nothing is tagged or published."
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            node scripts/release-version.ts classify "$BEFORE"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The commit before the push ($BEFORE) is not in the history; no release."
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The tag is pushed with GITHUB_TOKEN, which starts no workflow, so this workflow builds the release itself. Not
+  # forced: a tag of the same name on another commit fails the job instead of moving.
+  tag:
+    needs: version
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.version != ''
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: git push origin "HEAD:refs/tags/v$VERSION"
+
+  # The image for linux/amd64 and linux/arm64 under one tag. The runner is x64, so the arm64 half runs its apt and pip
+  # steps under QEMU, while the Node install runs natively for both (docker/Dockerfile, docs/decisions/tooling.md).
+  image:
+    needs: [version, tag]
+    # On a rehearsal the tag job is skipped, so the condition must not require its success (!cancelled()).
+    if: ${{ !cancelled() && needs.version.outputs.version != '' && (needs.version.outputs.publish != 'true' || needs.tag.result == 'success') }}
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PUBLISH: ${{ needs.version.outputs.publish }}
+      BUILDER: boardyard-release-${{ github.run_id }}
+      LOCAL_IMAGE: boardyard-release:${{ github.run_id }}
+    steps:
+      # First, so a runner without QEMU fails at once rather than after the builds.
+      - name: Check arm64 emulation
+        run: |
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            echo "::error::The runner cannot run arm64 binaries: install qemu-user-static (it registers binfmt_misc) on the runner host (docs/guides/development.md#releases)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.publish == 'true' && format('refs/tags/v{0}', needs.version.outputs.version) || github.sha }}
+
+      # The idle images of the tagged tree, from the cache ci.yml's firmware job fills (same key), or built here.
+      - name: Restore idle firmware
+        id: firmware
+        uses: actions/cache@v6
+        with:
+          path: firmware/idle/dist
+          key: idle-firmware-${{ hashFiles('firmware/**') }}
+      - name: Build idle firmware
+        if: steps.firmware.outputs.cache-hit != 'true'
+        run: firmware/idle/build.sh
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile
+
+      # Each architecture is built in the builder that publishes below, loaded into Docker and smoke-tested, the arm64
+      # one under QEMU; the push then reuses the builder's cache, so what is published is what was tested.
+      - name: Build and smoke-test both architectures
+        run: |
+          docker buildx create --name "$BUILDER" --driver docker-container --bootstrap
+          for arch in amd64 arm64; do
+            docker buildx build --builder "$BUILDER" --platform "linux/$arch" -f docker/Dockerfile \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$LOCAL_IMAGE-$arch" --load .
+            BOARDYARD_IMAGE="$LOCAL_IMAGE-$arch" pnpm test:smoke
+          done
+
+      # Only the exact version; X.Y, X and latest follow when the owner publishes the release (publish-release.yml).
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --builder "$BUILDER" --platform linux/amd64,linux/arm64 -f docker/Dockerfile \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION" --push .
+
+      # The login lands in the runner user's Docker configuration; the token expires with the job anyway.
+      - name: Clean up
+        if: always()
+        run: |
+          docker logout ghcr.io || true
+          docker buildx rm "$BUILDER" 2>/dev/null || true
+          docker image rm "$LOCAL_IMAGE-amd64" "$LOCAL_IMAGE-arm64" 2>/dev/null || true
+
+  # The `by` binaries (bun build --compile, plan KTD18) and docker-compose.yml, kept as the artifact release-files for
+  # the draft, and the npm package, built but not published: it stays a workflow artifact until the owner approves publishing to npm.
+  cli:
+    needs: [version, tag]
+    if: ${{ !cancelled() && needs.version.outputs.version != '' && (needs.version.outputs.publish != 'true' || needs.tag.result == 'success') }}
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.publish == 'true' && format('refs/tags/v{0}', needs.version.outputs.version) || github.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile
+
+      - name: Install Bun
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip -o bun.zip
+          echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  bun.zip" | sha256sum -c -
+          rm -rf bun-linux-x64
+          python3 -m zipfile -e bun.zip .
+          chmod +x bun-linux-x64/bun
+          echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Binaries
+        working-directory: packages/cli
+        run: |
+          set -eu
+          OUT="$RUNNER_TEMP/by-release"
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+          rm -rf "$OUT" && mkdir -p "$OUT"
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64; do
+            suffix=""
+            [ "$target" = windows-x64 ] && suffix=".exe"
+            pnpm run compile --target="bun-$target" --outfile "$OUT/by-$target$suffix"
+          done
+          test "$("$OUT/by-linux-x64" --version)" = "$VERSION"
+          # The reference compose file of this version, so the release page has everything a farm needs.
+          cp ../../docker-compose.yml "$OUT/"
+          (cd "$OUT" && sha256sum by-* docker-compose.yml > SHA256SUMS && cat SHA256SUMS)
+
+      - name: npm package
+        working-directory: packages/cli
+        run: |
+          pnpm run bundle
+          test "$(node dist/by.js --version)" = "$VERSION"
+          pnpm pack --pack-destination "$RUNNER_TEMP/npm"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm/*.tgz
+          if-no-files-found: error
+
+      - if: always()
+        run: rm -rf -- "${OUT:-$RUNNER_TEMP/by-release}" "$RUNNER_TEMP/npm" "$RUNNER_TEMP/bun.zip" "$RUNNER_TEMP/bun-linux-x64"
+
+  # The draft GitHub Release of the tag, with the binaries, docker-compose.yml and GitHub's generated notes; a 0.x version is marked as a
+  # prerelease. A draft left by an earlier run of the same tag gets its files replaced; a published release is never
+  # touched.
+  draft:
+    needs: [version, image, cli]
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.version != ''
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/by-release
+
+      - name: Create the draft and attach the files
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/by-release" && sha256sum -c SHA256SUMS
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          auth="Authorization: Bearer $TOKEN"
+          # The release list includes drafts, which GET /releases/tags/<tag> does not find.
+          curl -fsSL -H "$auth" "$api/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          release=$(python3 - "$RUNNER_TEMP/releases.json" <<'PY'
+          import json, os, sys
+          tag = "v" + os.environ["VERSION"]
+          found = [r for r in json.load(open(sys.argv[1])) if r["tag_name"] == tag]
+          if found and not found[0]["draft"]:
+              sys.exit(f"{tag} is already published; it is not changed")
+          print(found[0]["id"] if found else "")
+          PY
+          )
+          if [ -z "$release" ]; then
+            prerelease=$([ "${VERSION%%.*}" = 0 ] && echo true || echo false)
+            release=$(curl -fsSL -X POST -H "$auth" "$api/releases" --data \
+              "{\"tag_name\": \"v$VERSION\", \"name\": \"v$VERSION\", \"draft\": true, \"prerelease\": $prerelease, \"generate_release_notes\": true}" \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+            echo "created the draft v$VERSION ($release)"
+          else
+            echo "reusing the draft v$VERSION ($release)"
+          fi
+          curl -fsSL -H "$auth" "$api/releases/$release/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+          for file in *; do
+            existing=$(python3 -c '
+          import json, sys
+          print(next((a["url"] for a in json.load(open(sys.argv[1])) if a["name"] == sys.argv[2]), ""))
+          ' "$RUNNER_TEMP/assets.json" "$file")
+            [ -n "$existing" ] && curl -fsSL -X DELETE -H "$auth" "$existing"
+            curl -fsSL --retry 3 -X POST -H "$auth" -H "Content-Type: application/octet-stream" --data-binary "@$file" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release/assets?name=$file" > /dev/null
+            echo "attached $file"
+          done
+          rm -f "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/assets.json"

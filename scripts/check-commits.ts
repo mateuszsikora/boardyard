@@ -1,7 +1,8 @@
 /**
  * commits-check: enforce the Conventional Commits rules of CONTRIBUTING.md#commits on a branch.
  *
- * release-please builds the changelog and the version from commit subjects (plan KTD21). A pull request
+ * Commit subjects are the history of main, and each GitHub Release lists the pull requests merged since the
+ * previous one (docs/guides/development.md#releases). A pull request
  * is squash-merged: with one commit, that commit lands on main unchanged and the pull request title is
  * not used; with several, the title becomes the subject. So every commit subject and the title matter.
  *

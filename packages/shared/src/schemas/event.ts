@@ -106,6 +106,16 @@ export const EventSchema = z
       }),
     ),
     event(
+      "server.clock_unsynchronized",
+      z.object({
+        waitedSeconds: z
+          .int()
+          .nonnegative()
+          .describe("How long the server waited for the clock to synchronize before it trusted it as it is."),
+        message: z.string(),
+      }),
+    ),
+    event(
       "board.interface_changed",
       z.object({
         boardId: BoardIdSchema,

@@ -297,6 +297,7 @@ describe("events", () => {
         "lease.power",
         "lease.power_restored",
         "lease.renewed",
+        "server.clock_unsynchronized",
         "ticket.cancelled",
         "ticket.ended",
         "ticket.expired",

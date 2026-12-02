@@ -168,6 +168,9 @@ A log cursor (`LogCursorSchema`) is an opaque position in one board's session lo
 | `board.status` | `boardId`, `status`, `previous`, `unavailableReason` |
 | `board.interface_changed` | `boardId`, `leaseId` (nullable), `interfaces`, `interface` (the one the tunnel uses now, nullable) |
 | `board.flash_health` | `boardId`, `kind` (`verify_failed`, `self_test_warning`, `wear_warning`, `flash_worn`), `message`, `sector` (the self-test sector for `self_test_warning`, else null) |
+| `server.clock_unsynchronized` | `waitedSeconds` (how long the server waited for the clock, 900), `message` |
+
+Restart recovery emits `server.clock_unsynchronized` with level `warning`, as a notification and with no lease, ticket or board, so every token sees it, when the system clock has not synchronized 15 minutes after the start ([the leases technical document](leases-technical.md#restart-recovery)).
 
 The cleanup pipeline emits `board.flash_health` ([the cleanup technical document](cleanup-technical.md#flash-health-and-the-deep-test)): `verify_failed` with level `warning`, `self_test_warning` and `wear_warning` with level `warning` as notifications, `flash_worn` with level `error` as a notification. The board registry emits `board.added`, `board.removed` and `board.interface_changed`, and changes board statuses through the lease engine, which emits `board.status` ([the boards technical document](boards-technical.md#events-of-boards)).
 

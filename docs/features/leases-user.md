@@ -63,8 +63,19 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
 | `revoked_by_user` | The farm owner ended it. |
 | `board_error` | A board failed, including when a leased simulator could not start or its process exited. |
+| `server_restart` | One of its boards was not plugged in when the server started again; `ended.detail` is `board_missing` and `ended.boardId` names the board. |
 
-The contract also defines `board_removed`, `board_replaced`, `server_restart` and `expired_until`.
+The contract also defines `board_removed`, `board_replaced` and `expired_until`.
+
+### When the server restarts
+
+An update, a crash or a reboot of the Raspberry Pi does not end your lease or take your place in the queue: both are stored and come back when the server starts again.
+
+- Your lease and your ticket get at least 2 minutes after the start: `idleExpiresAt` and `heartbeatExpiresAt` are no earlier than that, so the downtime alone ends neither. Call the lease or heartbeat the ticket within those 2 minutes.
+- Your board is not reset: the server finds it again by its USB slot and serial number without probing it, and the serial log of the lease marks the gap.
+- `maxDuration` still counts the downtime. After a power loss the Raspberry Pi's clock is wrong until it synchronizes with NTP, so a lease that ran out while the server was down ends `expired_max` once the clock is synchronized, at most 15 minutes after the start. Without internet, the server then trusts its clock as it is, and the farm owner gets the notification `The system clock did not synchronize within 15 minutes of the server start; lease deadlines from before the restart are enforced on the clock as it is, which may lag behind.`
+- A flash or reset that was running answers nothing more: its `lease.operation.finished` event says `interrupted` (`The operation was interrupted by a server restart.`). The lease stays active; run the operation again.
+- A board missing after the restart ends its lease with `server_restart`.
 
 An ended lease never comes back: every call on it answers `410` `lease_ended` with the reason, for example `The lease has ended: expired_idle.` A second release of the same lease answers `lease_ended` with `reason` `released`, which means your release had already worked. Another token's lease answers `403` `lease_not_owned`, even with its ID.
 

@@ -53,8 +53,12 @@ export const HEARTBEAT = /BOARDYARD-IDLE v1 [^\r\n]+/;
 /** The first line the ROM prints after a reset. */
 export const ROM_BANNER = /rst:0x[0-9a-f]+/;
 
-/** esptool's settings for the simulator (docs/features/sim-boards-technical.md#end-to-end-test). */
-const ESPTOOL_CFG = "[esptool]\ntimeout = 60\nmem_end_rom_timeout = 2\n";
+/**
+ * esptool's settings for the simulator (docs/features/sim-boards-technical.md#end-to-end-test). `connect_attempts`
+ * (esptool's default is 7) because the classic ESP32's ROM in esp32sim v0.4.0 drops about half of esptool's
+ * connection attempts, each with all of its SYNC packets.
+ */
+const ESPTOOL_CFG = "[esptool]\ntimeout = 60\nmem_end_rom_timeout = 2\nconnect_attempts = 20\n";
 
 /** How long a cleanup of a simulated board may take: a full erase, the idle flash and the heartbeat. */
 export const CLEANUP_TIMEOUT_MS = 15 * 60_000;

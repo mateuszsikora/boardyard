@@ -1,0 +1,6 @@
+# The build backend of esptool's source archive (`requires = ["setuptools>=77"]` in its pyproject.toml), pinned by
+# hash and installed into the venv before esptool, which is then built with --no-build-isolation: with build
+# isolation pip would fetch the newest setuptools without checking any hash. A pure-Python wheel, the same file for
+# both architectures.
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2

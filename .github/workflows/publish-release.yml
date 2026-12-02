@@ -1,0 +1,40 @@
+# The last step of a release (docs/guides/development.md#releases): when the owner publishes the draft that
+# release.yml created, a stable version (1.0.0 or later) also gets the image tags <major>.<minor>, <major> and
+# latest, pointing at the image release.yml pushed under its exact version. A 0.x version gets no other tag.
+name: Publish release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  image-tags:
+    if: startsWith(github.event.release.tag_name, 'v')
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Tag the published image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          version="${TAG#v}"
+          case "$version" in
+            0.*|*-*)
+              echo "$version is a prerelease: the image keeps only its exact tag."
+              exit 0
+              ;;
+          esac
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io || true' EXIT
+          docker buildx imagetools create --tag "$image:${version%.*}" --tag "$image:${version%%.*}" \
+            --tag "$image:latest" "$image:$version"

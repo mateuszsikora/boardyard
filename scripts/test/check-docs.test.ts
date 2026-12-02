@@ -155,6 +155,16 @@ describe("version bumps", () => {
     assert.equal(isVersionBump("", spec), false);
   });
 
+  test("the compose image tag of a version pull request is a bump", () => {
+    const compose = BUMPS.find((s) => s.file.test("docker-compose.yml"));
+    assert.ok(compose);
+    const image = (v: string) => `    image: \${BOARDYARD_IMAGE:-ghcr.io/mateuszsikora/boardyard:${v}}`;
+    assert.equal(isVersionBump(`@@ -9 +9 @@\n-${image("0.1.0")}\n+${image("0.2.0")}\n`, compose), true);
+    const renamed = image("0.2.0").replace("boardyard:", "farm:");
+    assert.equal(isVersionBump(`@@ -9 +9 @@\n-${image("0.1.0")}\n+${renamed}\n`, compose), false);
+    assert.equal(isVersionBump("@@ -12 +12 @@\n-    restart: always\n+    restart: unless-stopped\n", compose), false);
+  });
+
   test("a filter that throws fails the check instead of passing the file", () => {
     const result = filterSources([".github/workflows/ci.yml"], () => {
       throw new Error("boom");

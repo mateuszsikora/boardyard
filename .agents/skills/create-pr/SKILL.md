@@ -20,7 +20,7 @@ This skill takes no arguments. Work out everything from the conversation, the br
   - one commit: the squash commit is that commit, subject and body unchanged, and the pull request title is not used;
   - several commits: the pull request title becomes the subject (with ` (#N)` appended), and the body is every commit message in a list.
 
-  release-please builds the changelog and the version from those subjects. So every commit message matters, not only the title.
+  Those subjects are the history of `main`, and each GitHub Release's notes list the merged pull requests. So every commit message matters, not only the title.
 - **Never** push to `main`, force-push without the user's agreement, rebase or merge `main` into the branch without agreement, create labels, or create issues.
 - **Scratch files** (commit messages, title, body, a verification worktree) go outside the working tree, so they cannot end up in a commit or in the documentation check, and into a directory of this run only, because other sessions may run this skill at the same time (parallel Conductor workspaces share one `.git`). Once, at the start: `mkdir -p /tmp/boardyard-pr`, then `mktemp -d /tmp/boardyard-pr/run.XXXXXX`. Note the path it prints: `<scratch>` below means that path. Never use another run's directory.
 

@@ -54,7 +54,7 @@ A rule matches a whole directory, minus the sub-parts other rules own (regex loo
 
 Status: decided
 
-A change where every line differs only in a version (a GitHub Action ref, a dependency pin, a package's own `version`) is removed from the source side. Versions the documentation states, such as the Node and pnpm versions, are not filtered. If the filter fails on a file, the check fails rather than letting the file through.
+A change where every line differs only in a version (a GitHub Action ref, a dependency pin, a package's own `version`, and the compose image line a release's version pull request changes) is removed from the source side. Versions the documentation states, such as the Node and pnpm versions, are not filtered. If the filter fails on a file, the check fails rather than letting the file through.
 
 **Rejected:** no filter, because automated dependency bumps would each need a meaningless documentation edit. **Rejected:** ignoring whole manifest files, because a real change to scripts or dependencies would then slip through.
 

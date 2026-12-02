@@ -46,7 +46,7 @@ A rule fails when a changed path matches its source regex and no changed path ma
 | C1 | `^\.github\/(workflows\/\|dependabot\.ya?ml$)` | `^docs\/guides\/development\.md$` | CI workflow or Dependabot configuration changed: update the CI section of docs/guides/development.md |
 | C2 | `^(docker\/\|docker-compose\.yml$)` | `^docs\/guides\/install\.md$` | Container image or compose file changed: update docs/guides/install.md |
 | C3 | `^(package\.json\|pnpm-workspace\.yaml\|tsconfig[^/]*\.json\|vitest\.config\.ts\|\.nvmrc\|\.npmrc\|\.editorconfig\|biome\.jsonc?\|eslint\.config\.[cm]?[jt]s\|\.prettierrc[^/]*\|packages\/[^/]+\/(package\.json\|tsconfig[^/]*\.json\|vitest\.config\.ts))$` | `^docs\/guides\/development\.md$` | Workspace manifest, toolchain or lint and format configuration changed: update docs/guides/development.md |
-| C4 | `^(release-please-config\.json\|\.release-please-manifest\.json)$` | `^docs\/guides\/development\.md$` | Release configuration changed: update the releases section of docs/guides/development.md |
+| C4 | `^scripts\/release-version\.ts$` | `^docs\/guides\/development\.md$` | Release configuration changed: update the releases section of docs/guides/development.md |
 | C5 | `^scripts\/(check-docs\.ts\|decisions-index\.ts\|lib\/)` | `^(docs\/guides\/documentation\.md\|AGENTS\.md)$` | The documentation check or the decisions index generator changed: update docs/guides/documentation.md and/or AGENTS.md |
 | C6 | `^scripts\/check-commits\.ts$` | `^(CONTRIBUTING\.md\|docs\/guides\/development\.md)$` | The commit message check changed: update the commit rules in CONTRIBUTING.md and/or docs/guides/development.md |
 
@@ -61,4 +61,4 @@ These paths need no documentation, because they describe behaviour instead of ch
 - files in the repository root that rules C3 and C4 do not name;
 - files under `scripts/` other than the ones rules C5 and C6 name. `scripts/` has several owners, so its rules list files by name: a new script matches no rule until someone adds one.
 
-Version-only bumps of a GitHub Action (`uses: x@ref`), of a dependency in a `package.json`, or of a package's own `version` (release commits) need no documentation either. A change to the Node or pnpm version (`engines`, `packageManager`) is not a bump, because the development guide states those versions.
+Version-only bumps of a GitHub Action (`uses: x@ref`), of a dependency in a `package.json`, of a package's own `version`, or of the image tag in `docker-compose.yml` (release commits) need no documentation either. A change to the Node or pnpm version (`engines`, `packageManager`) is not a bump, because the development guide states those versions.

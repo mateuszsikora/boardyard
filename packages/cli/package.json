@@ -4,20 +4,32 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "description": "by, the command line client of a boardyard farm of ESP dev boards",
   "bin": {
     "by": "./src/main.ts"
   },
-  "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+  "files": [
+    "dist/by.js"
+  ],
+  "publishConfig": {
+    "bin": {
+      "by": "./dist/by.js"
+    }
   },
-  "dependencies": {
-    "@boardyard/shared": "workspace:*",
-    "smol-toml": "1.9.1",
-    "ws": "8.23.1",
-    "zod": "4.6.7"
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "bundle": "bun build src/main.ts --target=node --outfile dist/by.js",
+    "compile": "bun build src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig"
   },
   "devDependencies": {
     "@boardyard/server": "workspace:*",
-    "@types/ws": "8.18.2"
+    "@boardyard/shared": "workspace:*",
+    "@types/ws": "8.18.2",
+    "smol-toml": "1.9.1",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
   }
 }

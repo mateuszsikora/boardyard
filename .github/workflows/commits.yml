@@ -1,5 +1,5 @@
 # Checks every commit subject of a pull request and its title against CONTRIBUTING.md#commits.
-# release-please builds the changelog from these subjects; a squash merge of one commit keeps that
+# These subjects are the history of main and of the release notes; a squash merge of one commit keeps that
 # commit's subject and ignores the title, so the commits are checked, not only the title.
 name: Conventional Commits
 

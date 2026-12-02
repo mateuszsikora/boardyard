@@ -2,7 +2,7 @@
 
 For anyone running or writing tests in boardyard: how to run each suite and what each test file needs.
 
-There are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, the end-to-end suite against esp32sim, and the tests of the repository tooling in `scripts/`. The hardware checklist is tracked in [the plan](../plan.md).
+There are the unit tests of `packages/shared`, the database, lease engine, device layer, API, auth, admin CLI and heartbeat parser tests of `packages/server`, the QEMU smoke test of the idle firmware, the end-to-end suite against esp32sim, the container smoke test, and the tests of the repository tooling in `scripts/`. The hardware checklist is tracked in [the plan](../plan.md).
 
 ## Packages
 
@@ -15,6 +15,15 @@ Run with `pnpm test` (`vitest run`, after `pnpm install`). Vitest 5 runs one pro
 ## Simulated boards
 
 Run `pnpm test:e2e` with the native simulator, ROM ELFs, esptool (with pySerial, whose `python3` must be on PATH) and idle images installed; esp32sim ships builds for Linux x86_64 and arm64 and macOS arm64. It runs the files of `test/e2e/` one after another, each against a server started in the test's process with one simulated board, and drives it through the `by` CLI and the public API; `sim-esptool.test.ts` also reaches into the server (the lease recording's port, the simulator's driver port), and the cleanup checks read the server's log. Use `SIM_CHIP=esp32s3 pnpm test:e2e` for the PR configuration; on a MacBook (M-series) it takes about 9 minutes. A single file runs with `SIM_CHIP=esp32s3 node --test test/e2e/<file>.test.ts`. What each file covers, and what the suite needs, is in the [simulator test setup](../features/sim-boards-technical.md#end-to-end-test).
+
+## Container
+
+`test/smoke/container.test.ts` checks a built server image (plan U20). Run it with `BOARDYARD_IMAGE=<image> pnpm test:smoke` (`node --test "test/smoke/*.test.ts"`) on a machine with Docker; without `BOARDYARD_IMAGE` both tests are skipped. Build the image first, as [the install guide](install.md#the-image) describes.
+
+- `the image refuses to start without BOARDYARD_INSECURE_OPEN=1`: `docker run --rm <image>` exits 1 with the M1 refusal on stderr.
+- `the image starts on an empty volume and serves /healthz and /api/version`: starts the image on a new named volume with `BOARDYARD_INSECURE_OPEN=1` and port 80 published on a random port of `127.0.0.1` (not the host network, so it needs neither port 80 nor a free fixed port), waits up to 180 s for `/healthz` to answer `{"status":"ok"}` (each request gives up after 10 s, so a server that accepts and never answers fails the test; both limits leave room for the arm64 image under QEMU on the x64 runner), checks that `/api/version` reports the `version` of `packages/server/package.json`, that `esptool version` prints a 5.x version and `espefuse` and `udevadm` run, that the four idle images are in `/app/firmware/idle/dist`, that `boardyard admin status` answers with no active leases, and that the admin socket is in `/data`. The container and the volume are removed at the end.
+
+It needs no boards: detecting a plugged board in the container without `privileged` is a check on the Raspberry Pi. CI runs it in the `image` job of `.github/workflows/ci.yml`, and `release.yml` on both architectures before it publishes an image ([the development guide](development.md#releases)).
 
 ## Repository tooling
 

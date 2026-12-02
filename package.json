@@ -17,7 +17,8 @@
     "docs:check": "node scripts/check-docs.ts",
     "docs:index": "node scripts/decisions-index.ts",
     "test:docs": "node --test \"scripts/test/**/*.test.ts\"",
-    "test:e2e": "node --test --test-concurrency=1 \"test/e2e/*.test.ts\""
+    "test:e2e": "node --test --test-concurrency=1 \"test/e2e/*.test.ts\"",
+    "test:smoke": "node --test \"test/smoke/*.test.ts\""
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -24,7 +24,7 @@ Examples: `feat/4-lease-engine`, `fix/11-tunnel-reconnect`, `docs/documentation-
 
 ## Commits
 
-[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), because release-please builds the changelog and the version from them (plan KTD21):
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), because they are the history of `main`, and the notes of each GitHub Release are generated from the pull requests merged since the previous one ([releases](docs/guides/development.md#releases)):
 
 ```
 <type>(<scope>): <subject>

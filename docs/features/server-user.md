@@ -10,7 +10,7 @@ From a working copy, after `pnpm install`:
 BOARDYARD_INSECURE_OPEN=1 BOARDYARD_DATA_DIR=./data BOARDYARD_PORT=8080 node packages/server/src/main.ts
 ```
 
-`boardyard` and `boardyard serve` do the same where the `boardyard` command is installed (the `bin` of `@boardyard/server`). On start the server creates the data directory if needed, migrates its database (with a backup first), and then logs:
+`boardyard` and `boardyard serve` do the same where the `boardyard` command is installed (the `bin` of `@boardyard/server`). On a farm the server runs in its container image, where `boardyard serve` is the default command and `/data` the data volume ([the install guide](../guides/install.md)). On start the server creates the data directory if needed, migrates its database (with a backup first), and then logs:
 
 ```text
 WARNING: Running without authentication (BOARDYARD_INSECURE_OPEN=1): every client that reaches http://0.0.0.0:8080 has agent and owner access. Development only; do not expose this server.

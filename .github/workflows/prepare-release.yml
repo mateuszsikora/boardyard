@@ -1,0 +1,138 @@
+# The first step of a release (docs/guides/development.md#releases): the owner runs it on main with the new version;
+# it writes the version into every version file (scripts/release-version.ts), checks the documentation contract, and
+# opens the pull request `build: prepare release <version>`. Merging that pull request starts release.yml.
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The new version, MAJOR.MINOR.PATCH without v (for example 0.1.0).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Require main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Run Prepare release on main, not on $REF"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Checks every file and the version (MAJOR.MINOR.PATCH, greater than the current one) before it writes any.
+      - name: Set the version
+        run: node scripts/release-version.ts bump "$VERSION"
+
+      - name: Documentation contract
+        run: node scripts/check-docs.ts --base HEAD
+
+      - name: Open the pull request
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          branch="build/release-$VERSION"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json packages/*/package.json docker-compose.yml
+          git commit -m "build: prepare release $VERSION"
+          # The branch belongs to this workflow: a run again after a failure replaces what an earlier run pushed.
+          git push --force origin "$branch"
+          open=$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:$branch" \
+            | python3 -c 'import json, sys; print(next((p["html_url"] for p in json.load(sys.stdin)), ""))')
+          if [ -n "$open" ]; then
+            echo "the pull request is already open, with the new commit: $open"
+            exit 0
+          fi
+          python3 - "$branch" > "$RUNNER_TEMP/pull.json" <<'PY'
+          import json, os, sys
+          version = os.environ["VERSION"]
+          body = f"""Sets the version {version} in every package.json and in the image of docker-compose.yml. Merging it tags \
+          v{version} and starts the release workflow, which publishes the image and a draft GitHub Release; publishing \
+          the draft is the last step (docs/guides/development.md#releases).
+
+          ## Verification
+
+          Prepare release ran `node scripts/release-version.ts bump {version}` and `node scripts/check-docs.ts --base HEAD` \
+          before it pushed, and approved this pull request's workflow runs in its last step; if that step failed, \
+          approve them under Actions.
+
+          ## Documentation
+
+          - [x] `node scripts/check-docs.ts` passes on this branch, after the latest merge of the base branch
+          - [x] No behaviour changes, so no documentation: only the version changes
+          """
+          print(json.dumps({"title": f"build: prepare release {version}", "head": sys.argv[1], "base": "main",
+                            "body": "\n".join(line.strip() for line in body.splitlines())}))
+          PY
+          curl -fsSL -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/pulls" --data "@$RUNNER_TEMP/pull.json" \
+            | python3 -c 'import json, sys; print("opened", json.load(sys.stdin)["html_url"])'
+
+      # GitHub may start the pull_request runs of a pull request opened with GITHUB_TOKEN in an approval-required state
+      # (as in esp32-testing-library), so this approves the ones waiting; runs that started need nothing, and runs that
+      # never start get a warning.
+      - name: Approve the pull request's workflow runs
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          head=$(git rev-parse HEAD)
+          runs="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$head"
+          for _ in $(seq 24); do
+            sleep 5
+            curl -fsSL -H "Authorization: Bearer $TOKEN" "$runs" > "$RUNNER_TEMP/runs.json" || continue
+            missing=$(python3 -c '
+          import json, sys
+          names = {run["name"] for run in json.load(open(sys.argv[1]))["workflow_runs"]}
+          print(" ".join(n for n in ("CI", "Conventional Commits", "Documentation contract") if n not in names))
+          ' "$RUNNER_TEMP/runs.json")
+            [ -z "$missing" ] && break
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::No run of $missing started for $head within two minutes; close and reopen the pull request to start its checks."
+          fi
+          failed=0
+          for id in $(python3 -c '
+          import json, sys
+          print(" ".join(str(r["id"]) for r in json.load(open(sys.argv[1]))["workflow_runs"] if r["conclusion"] == "action_required"))
+          ' "$RUNNER_TEMP/runs.json"); do
+            if curl -fsSL -X POST -H "Authorization: Bearer $TOKEN" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$id/approve" > /dev/null; then
+              echo "approved run $id"
+            else
+              echo "::error::Could not approve run $id; approve it under Actions"
+              failed=1
+            fi
+          done
+          rm -f "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/pull.json"
+          exit "$failed"

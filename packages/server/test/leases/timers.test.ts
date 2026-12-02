@@ -1,6 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FakeClock, systemClock } from "../../src/clock.ts";
+import { FAKE_UPTIME_MS, FakeClock, readBootId, systemClock } from "../../src/clock.ts";
 import { Timers } from "../../src/leases/timers.ts";
+import { tempDir } from "../db/helpers.ts";
 
 function timers(clock = new FakeClock()) {
   const errors: [unknown, string][] = [];
@@ -42,6 +46,22 @@ describe("FakeClock", () => {
     expect(ran).toBe(true);
     expect(clock.now().toISOString()).toBe("2026-11-28T00:00:01.000Z");
   });
+
+  it("keeps the boot and its kernel monotonic clock until a reboot starts both again", () => {
+    const clock = new FakeClock();
+    const boot = clock.bootId();
+    expect(clock.kernelMonotonic()).toBe(FAKE_UPTIME_MS);
+    clock.advance(1000);
+    clock.setWall("2026-11-28T00:00:00Z");
+    expect(clock.kernelMonotonic()).toBe(FAKE_UPTIME_MS + 1000);
+    expect(clock.bootId()).toBe(boot);
+    clock.reboot();
+    expect(clock.bootId()).not.toBe(boot);
+    expect(clock.kernelMonotonic()).toBe(FAKE_UPTIME_MS);
+    expect(clock.monotonic()).toBe(1000);
+    clock.advance(500);
+    expect(clock.kernelMonotonic()).toBe(FAKE_UPTIME_MS + 500);
+  });
 });
 
 describe("systemClock", () => {
@@ -58,6 +78,40 @@ describe("systemClock", () => {
     systemClock.clearTimeout(handle);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(cleared).toBe(false);
+  });
+
+  it("reads the kernel's monotonic clock, which runs with the process's, and a stable boot ID", async () => {
+    const kernel = systemClock.kernelMonotonic();
+    const mono = systemClock.monotonic();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const kernelStep = systemClock.kernelMonotonic() - kernel;
+    const monoStep = systemClock.monotonic() - mono;
+    expect(kernelStep).toBeGreaterThanOrEqual(15);
+    expect(Math.abs(kernelStep - monoStep)).toBeLessThan(5);
+    // Linux has one; elsewhere (macOS) it is null.
+    expect(systemClock.bootId()).toBe(systemClock.bootId());
+    expect(systemClock.bootId()).toBe(readBootId());
+  });
+
+  it("reads a kernel monotonic clock that another process shares, as a restarted server needs", () => {
+    const before = systemClock.kernelMonotonic();
+    const child = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.hrtime.bigint()))"], {
+      encoding: "utf8",
+    });
+    const after = systemClock.kernelMonotonic();
+    expect(child.status).toBe(0);
+    const theirs = Number(child.stdout) / 1e6;
+    expect(theirs).toBeGreaterThanOrEqual(before);
+    expect(theirs).toBeLessThanOrEqual(after);
+  });
+
+  it("reads the boot ID trimmed, and null when the file is missing or empty", () => {
+    const dir = tempDir("boardyard-boot-id-");
+    writeFileSync(join(dir, "boot_id"), "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\n");
+    writeFileSync(join(dir, "empty"), "\n");
+    expect(readBootId(join(dir, "boot_id"))).toBe("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+    expect(readBootId(join(dir, "empty"))).toBeNull();
+    expect(readBootId(join(dir, "absent"))).toBeNull();
   });
 });
 

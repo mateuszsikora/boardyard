@@ -108,6 +108,7 @@ export type EngineStartOptions = {
   /**
    * Holds the absolute deadlines of restored leases (`hard_expires_at`, the post-restart remainder of
    * `maxDuration`) until `enforceAbsoluteDeadlines()`, for a wall clock that is not synchronized yet (plan KTD3).
+   * A lease whose deadline this boot wrote is not held: it is armed from its kernel anchor at once.
    */
   deferAbsoluteDeadlines?: boolean;
   /**
@@ -199,8 +200,18 @@ export class LeaseEngine {
   readonly #cleanupCurrent = new Map<string, number>();
   /** Invalid settings already reported, as `<key>=<JSON value>`. */
   readonly #reportedSettings = new Set<string>();
-  /** Restored leases whose absolute deadlines wait for `enforceAbsoluteDeadlines` (plan KTD3). */
-  readonly #deferredDeadlines = new Set<string>();
+  /**
+   * Restored leases whose absolute deadlines wait for `enforceAbsoluteDeadlines` (plan KTD3), with their stored
+   * `hard_expires_at` and whether a synchronized clock wrote it.
+   */
+  readonly #deferredDeadlines = new Map<string, { at: Date; synchronized: boolean }>();
+  /**
+   * Restored leases `enforceAbsoluteDeadlines` armed before the clock synchronized, whose `hard_expires_at` a
+   * synchronized clock wrote: `clockSynchronized` arms them again from it.
+   */
+  readonly #rearmOnSync = new Map<string, Date>();
+  /** Whether the wall clock is synchronized, as restart recovery last said (`clockSynchronized`). */
+  #clockSynchronized = false;
   /** True from `start({ holdGrants })` until `releaseGrants()`. */
   #grantsHeld = false;
   #cleanup: CleanupHandler;
@@ -267,7 +278,12 @@ export class LeaseEngine {
         deadline === null ? null : Math.max(deadline, ctx.mono + graceMs);
       for (const row of activeLeases(ctx.tx)) {
         // TODO(owner): long leases (plan U27) must defer their `until` deadline the same way.
-        const deferred = options.deferAbsoluteDeadlines === true && row.mode === "normal" && row.hardExpiresAt !== null;
+        const anchored = row.mode === "normal" ? this.#anchoredDeadline(row) : null;
+        const deferred =
+          options.deferAbsoluteDeadlines === true &&
+          row.mode === "normal" &&
+          row.hardExpiresAt !== null &&
+          anchored === null;
         const runtime: LeaseRuntime = {
           activities: new Map(),
           state: "active",
@@ -281,12 +297,14 @@ export class LeaseEngine {
                 ? ctx.mono + row.idleTimeout * 1000
                 : remaining(row.idleExpiresAt),
           ),
-          hardDeadline: row.mode === "normal" && !deferred ? remaining(row.hardExpiresAt) : null,
+          hardDeadline: row.mode !== "normal" || deferred ? null : (anchored ?? remaining(row.hardExpiresAt)),
           lastActivity: row.lastActivityAt ?? row.createdAt,
           writtenAt: ctx.mono,
         };
         ctx.commit(() => {
-          if (deferred) this.#deferredDeadlines.add(row.id);
+          if (deferred && row.hardExpiresAt !== null) {
+            this.#deferredDeadlines.set(row.id, { at: row.hardExpiresAt, synchronized: row.hardExpiresSynced });
+          }
           this.#addLeaseRuntime(row.id, runtime);
         });
         const boardIds = leaseItems(ctx.tx, row.id).map((item) => item.boardId);
@@ -316,31 +334,86 @@ export class LeaseEngine {
   /**
    * Arms the absolute deadlines `start` deferred, from the wall clock as it is now (plan KTD3): a lease past its
    * `hard_expires_at` ends `expired_max` as soon as the timers run, the earliest deadline first, each lease once.
-   * Returns how many leases it armed; a second call arms none.
+   * Before `clockSynchronized`, a lease whose `hard_expires_at` a synchronized clock wrote is kept to be armed
+   * again then. Returns how many leases it armed; a second call arms none.
    */
   enforceAbsoluteDeadlines(): number {
     if (this.#stopped || this.#deferredDeadlines.size === 0) return 0;
-    const now = this.#clock.now().getTime();
-    const mono = this.#clock.monotonic();
     let armed = 0;
-    for (const leaseId of this.#deferredDeadlines) {
-      const runtime = this.#leases.get(leaseId);
-      const at = getLease(this.#repo.db, leaseId)?.hardExpiresAt ?? null;
-      if (runtime === undefined || at === null) continue;
-      runtime.hardDeadline = mono + (at.getTime() - now);
-      this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, "expired_max"));
+    for (const [leaseId, { at, synchronized }] of this.#deferredDeadlines) {
+      if (!this.#armFromWall(leaseId, at)) continue;
+      if (synchronized && !this.#clockSynchronized) this.#rearmOnSync.set(leaseId, at);
       armed++;
     }
     this.#deferredDeadlines.clear();
     return armed;
   }
 
+  /** How many restored leases have an absolute deadline that waits for `enforceAbsoluteDeadlines`. */
+  get deferredDeadlineCount(): number {
+    return this.#deferredDeadlines.size;
+  }
+
+  /**
+   * The wall clock is synchronized (restart recovery calls it when the `synchronized` file appears): deadlines
+   * written from now on are marked synchronized, and the restored leases `enforceAbsoluteDeadlines` armed from
+   * the lagging clock, whose `hard_expires_at` a synchronized clock wrote in an earlier boot, are armed again from
+   * it, so they end at their real time; one already past ends `expired_max` at once. Returns how many it armed
+   * again.
+   */
+  clockSynchronized(): number {
+    this.#clockSynchronized = true;
+    if (this.#stopped) return 0;
+    let armed = 0;
+    for (const [leaseId, at] of this.#rearmOnSync) {
+      if (this.#armFromWall(leaseId, at)) armed++;
+    }
+    this.#rearmOnSync.clear();
+    return armed;
+  }
+
+  /** Arms the `maxDuration` deadline of an active lease at the UTC time `at` by the wall clock now. */
+  #armFromWall(leaseId: string, at: Date): boolean {
+    const runtime = this.#leases.get(leaseId);
+    if (runtime === undefined) return false;
+    runtime.hardDeadline = this.#clock.monotonic() + (at.getTime() - this.#clock.now().getTime());
+    this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, "expired_max"));
+    return true;
+  }
+
+  /**
+   * The monotonic `maxDuration` deadline of a stored lease from its kernel anchor, when this boot wrote it; null
+   * otherwise (another boot, no anchor, or no boot ID), and the deadline is then the stored UTC time.
+   */
+  #anchoredDeadline(row: LeaseRow): number | null {
+    const bootId = this.#clock.bootId();
+    if (bootId === null || row.hardExpiresBootId !== bootId || row.hardExpiresMono === null) return null;
+    if (row.hardExpiresAt === null) return null;
+    return this.#clock.monotonic() + (row.hardExpiresMono - this.#clock.kernelMonotonic());
+  }
+
+  /**
+   * The columns written with `hard_expires_at` for the monotonic deadline `deadline`: the boot ID, the deadline on
+   * the kernel's monotonic clock, and whether the wall clock is synchronized.
+   */
+  #hardAnchor(
+    deadline: number,
+  ): Pick<typeof lease.$inferInsert, "hardExpiresBootId" | "hardExpiresMono" | "hardExpiresSynced"> {
+    const bootId = this.#clock.bootId();
+    return {
+      hardExpiresBootId: bootId,
+      hardExpiresMono:
+        bootId === null ? null : Math.round(this.#clock.kernelMonotonic() + (deadline - this.#clock.monotonic())),
+      hardExpiresSynced: this.#clockSynchronized,
+    };
+  }
+
   /**
    * Writes the UTC deadlines of every active lease again from their monotonic ones and the wall clock now:
-   * `hard_expires_at` and `idle_expires_at`, each when armed. Restart recovery calls it once the clock has
-   * synchronized, so deadlines written while the clock lagged do not shorten the leases after the next restart
-   * (plan KTD3). A ticket's `last_heartbeat_at` stays the time of its heartbeat: its TTL is a minute, which the
-   * restart grace covers. Returns how many leases it wrote.
+   * `hard_expires_at` (with its kernel anchor and synchronized flag) and `idle_expires_at`, each when armed.
+   * Restart recovery calls it once the clock has synchronized, so deadlines written while the clock lagged do not
+   * shorten the leases after the next restart (plan KTD3). A ticket's `last_heartbeat_at` stays the time of its
+   * heartbeat: its TTL is a minute, which the restart grace covers. Returns how many leases it wrote.
    */
   persistDeadlines(): number {
     if (this.#stopped) return 0;
@@ -349,7 +422,9 @@ export class LeaseEngine {
       let written = 0;
       for (const [leaseId, runtime] of this.#leases) {
         const deadlines = {
-          ...(runtime.hardDeadline === null ? {} : { hardExpiresAt: wall(runtime.hardDeadline) }),
+          ...(runtime.hardDeadline === null
+            ? {}
+            : { hardExpiresAt: wall(runtime.hardDeadline), ...this.#hardAnchor(runtime.hardDeadline) }),
           ...(runtime.idleDeadline === null ? {} : { idleExpiresAt: wall(runtime.idleDeadline) }),
         };
         if (Object.keys(deadlines).length === 0) continue;
@@ -790,6 +865,7 @@ export class LeaseEngine {
         lastActivityAt: ctx.now,
         idleExpiresAt: new Date(ctx.now.getTime() + idleMs),
         hardExpiresAt: new Date(ctx.now.getTime() + maxMs),
+        ...this.#hardAnchor(ctx.mono + maxMs),
       })
       .run();
     ctx.tx
@@ -970,6 +1046,7 @@ export class LeaseEngine {
     ctx.commit(() => {
       this.#leases.delete(row.id);
       this.#deferredDeadlines.delete(row.id);
+      this.#rearmOnSync.delete(row.id);
       this.#timers.clear(`idle:${row.id}`);
       this.#timers.clear(`max:${row.id}`);
       this.activity.forget(row.id);

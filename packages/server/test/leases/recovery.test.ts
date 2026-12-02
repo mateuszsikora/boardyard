@@ -16,6 +16,7 @@ import {
   CLOCK_SYNC_MAX_WAIT_MS,
   CLOCK_SYNC_POLL_MS,
   CLOCK_UNSYNCHRONIZED_MESSAGE,
+  CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE,
   RESTART_GRACE_MS,
   RestartRecovery,
   timesyncRemovedMessage,
@@ -280,6 +281,7 @@ describe("leases whose board is missing", () => {
 describe("absolute deadlines and the clock", () => {
   it("names the wait of CLOCK_SYNC_MAX_WAIT_MS in its message", () => {
     expect(CLOCK_UNSYNCHRONIZED_MESSAGE).toContain(`within ${CLOCK_SYNC_MAX_WAIT_MS / MINUTE} minutes`);
+    expect(CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE).toContain(`within ${CLOCK_SYNC_MAX_WAIT_MS / MINUTE} minutes`);
   });
 
   it.each([
@@ -326,11 +328,16 @@ describe("absolute deadlines and the clock", () => {
     t.engine.stop();
     // A power loss: the RPi boots with the time fake-hwclock saved, 10 minutes after the grant, while the real
     // time is 3 hours after it, past the 2 h maxDuration.
+    t.clock.reboot();
     t.clock.setWall(new Date(start + 10 * MINUTE));
     const dir = timesyncDir(false);
 
     const r = restart(t, { timesyncDir: dir });
     expect(r.recovery.clockTrust).toBeUndefined();
+    expect(r.logger.lines).toContainEqual({
+      level: "info",
+      message: `clock: waiting for ${join(dir, "synchronized")} before enforcing lease deadlines from before the restart`,
+    });
     t.clock.advance(5 * MINUTE);
     expect(r.engine.getLease(lease.id)).toMatchObject({ state: "active", hardExpiresAt: lease.hardExpiresAt });
 
@@ -349,8 +356,9 @@ describe("absolute deadlines and the clock", () => {
     const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
     const hardExpiresAt = new Date(lease.hardExpiresAt as string).getTime();
     t.engine.stop();
-    // The container starts 1 h 50 min after the grant, before the host's first time sync.
+    // The RPi boots again 1 h 50 min after the grant, and the server starts before the first time sync.
     t.clock.advance(110 * MINUTE);
+    t.clock.reboot();
     const dir = timesyncDir(false);
 
     const r = restart(t, { timesyncDir: dir });
@@ -371,6 +379,7 @@ describe("absolute deadlines and the clock", () => {
     const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
     t.engine.stop();
     t.clock.advance(100 * MINUTE);
+    t.clock.reboot();
     const dir = timesyncDir(false);
 
     const r = restart(t, { timesyncDir: dir });
@@ -392,8 +401,9 @@ describe("absolute deadlines and the clock", () => {
     t.addBoard({ id: "c6-000002" });
     const restored = leaseOf(t.engine.requestLease(AGENT, { selector: { boardId: "c6-000001" }, idleTimeout: 1800 }));
     t.engine.stop();
-    // Down for 12 minutes: the restored lease is 2 minutes past its 10 minute maxDuration by the clock.
+    // A reboot 12 minutes later: the restored lease is 2 minutes past its 10 minute maxDuration by the clock.
     t.clock.advance(12 * MINUTE);
+    t.clock.reboot();
 
     const r = restart(t, { timesyncDir: timesyncDir(false) });
     const fresh = leaseOf(r.engine.requestLease(OTHER, { selector: { boardId: "c6-000002" }, idleTimeout: 1800 }));
@@ -419,16 +429,86 @@ describe("absolute deadlines and the clock", () => {
     expectValidEvents(r.events);
   });
 
-  it("keeps restored deadlines armed from the lagging clock when it synchronizes after the wait, later by the step", async () => {
-    const t = await setup();
+  it.each([
+    ["13:15, past its end, so it ends at once", 3 * HOUR + 15 * MINUTE, 0],
+    ["11:45, so it ends 15 minutes later", HOUR + 45 * MINUTE, 15 * MINUTE],
+  ])(
+    "arms a lease stored before a power loss with a synchronized clock again from 12:00 when the clock synchronizes after the wait, at %s",
+    async (_when, realMs, leftMs) => {
+      const t = await setup({ start: false });
+      t.addBoard({ id: "c6-000001" });
+      const dir = timesyncDir(true);
+      const first = new RestartRecovery({
+        engine: t.engine,
+        timesyncDir: dir,
+        present: () => true,
+        logger: new MemoryLogger(),
+      });
+      first.start();
+      first.checkBoards();
+      const start = t.clock.now().getTime();
+      // Granted at 10:00 by a synchronized clock with the default 2 h, to 12:00.
+      const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+      const stored = () => t.repo.db.select().from(leaseTable).where(eq(leaseTable.id, lease.id)).get();
+      expect(stored()?.hardExpiresSynced).toBe(true);
+      first.stop();
+      t.engine.stop();
+      // A power loss: the RPi boots at 10:10 by fake-hwclock, and NTP has no internet for 15 minutes.
+      t.clock.reboot();
+      t.clock.setWall(new Date(start + 10 * MINUTE));
+      const lagging = timesyncDir(false);
+
+      const r = restart(t, { timesyncDir: lagging });
+      r.recovery.checkBoards();
+      t.clock.advance(CLOCK_SYNC_MAX_WAIT_MS);
+      expect(r.recovery.clockTrust).toBe("timeout");
+      // Trusted at 10:25 as it is: armed with 95 minutes left, later than the real time by the coming step.
+      r.engine.renewLease(AGENT, lease.id);
+      expect(r.engine.getLease(lease.id)?.hardExpiresAt).toBe(lease.hardExpiresAt);
+
+      // NTP steps the clock to the real time and timesyncd creates the file: the lease ends at 12:00 by it.
+      t.clock.setWall(new Date(start + realMs - CLOCK_SYNC_POLL_MS));
+      synchronize(lagging);
+      t.clock.advance(CLOCK_SYNC_POLL_MS);
+      expect(stored()?.hardExpiresAt?.toISOString()).toBe(lease.hardExpiresAt);
+      expect(r.logger.lines).toContainEqual({
+        level: "info",
+        message: "clock: synchronized after the wait; 1 restored leases armed again from their stored deadline",
+      });
+      if (leftMs > 0) {
+        expect(r.engine.getLease(lease.id)).toMatchObject({ state: "active", hardExpiresAt: lease.hardExpiresAt });
+        expect(stored()).toMatchObject({ hardExpiresSynced: true, hardExpiresBootId: t.clock.bootId() });
+        r.engine.renewLease(AGENT, lease.id);
+        t.clock.advance(leftMs - 1);
+        expect(r.engine.getLease(lease.id)?.state).toBe("active");
+        t.clock.advance(1);
+      }
+      expect(r.engine.getLease(lease.id)?.ended?.reason).toBe("expired_max");
+      expect(r.events.filter((e) => e.type === "lease.ended")).toHaveLength(1);
+      expect(t.errors).toEqual([]);
+    },
+  );
+
+  it("keeps a lease another boot stored with the lagging clock armed from the lagging clock when it synchronizes after the wait, later by the step", async () => {
+    const t = await setup({ start: false });
     t.addBoard({ id: "c6-000001" });
+    const dir = timesyncDir(false);
+    const first = new RestartRecovery({
+      engine: t.engine,
+      timesyncDir: dir,
+      present: () => true,
+      logger: new MemoryLogger(),
+    });
+    first.start();
+    first.checkBoards();
     const start = t.clock.now().getTime();
-    // Granted at 10:00 with the default 2 h, to 12:00.
+    // Granted at 10:00 by a clock that never synchronized in this boot, to 12:00.
     const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+    first.stop();
     t.engine.stop();
     // A power loss: the RPi boots at 10:10 by fake-hwclock, and NTP has no internet for 15 minutes.
+    t.clock.reboot();
     t.clock.setWall(new Date(start + 10 * MINUTE));
-    const dir = timesyncDir(false);
 
     const r = restart(t, { timesyncDir: dir });
     r.recovery.checkBoards();
@@ -437,8 +517,9 @@ describe("absolute deadlines and the clock", () => {
     // Trusted at 10:25 as it is: 95 minutes are left.
     r.engine.renewLease(AGENT, lease.id);
 
-    // At 13:15 by the real time, NTP steps the clock and timesyncd creates the file. The lease keeps its 95
-    // minutes, to 14:50: later than 12:00 by the step, never earlier (plan KTD3).
+    // At 13:15 by the real time, NTP steps the clock and timesyncd creates the file. The stored 12:00 may be from
+    // the same lagging clock, so the lease keeps its 95 minutes, to 14:50: later by the step, never earlier (plan
+    // KTD3).
     t.clock.setWall(new Date(start + 3 * HOUR + 15 * MINUTE));
     synchronize(dir);
     t.clock.advance(CLOCK_SYNC_POLL_MS);
@@ -446,6 +527,126 @@ describe("absolute deadlines and the clock", () => {
     expect(r.engine.getLease(lease.id)).toMatchObject({ state: "active", hardExpiresAt: late });
     const stored = t.repo.db.select().from(leaseTable).where(eq(leaseTable.id, lease.id)).get();
     expect(stored?.hardExpiresAt?.toISOString()).toBe(late);
+    expect(t.errors).toEqual([]);
+  });
+
+  it("keeps a lease restored from an earlier boot waiting for the clock after a container restart, and arms it from 12:00 when it synchronizes", async () => {
+    const t = await setup({ start: false });
+    t.addBoard({ id: "c6-000001" });
+    const first = new RestartRecovery({
+      engine: t.engine,
+      timesyncDir: timesyncDir(true),
+      present: () => true,
+      logger: new MemoryLogger(),
+    });
+    first.start();
+    first.checkBoards();
+    const start = t.clock.now().getTime();
+    // Granted at 10:00 by a synchronized clock, to 12:00.
+    const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+    first.stop();
+    t.engine.stop();
+    // A power loss: the RPi boots at 10:10 by fake-hwclock, without internet.
+    t.clock.reboot();
+    t.clock.setWall(new Date(start + 10 * MINUTE));
+    const dir = timesyncDir(false);
+    const second = restart(t, { timesyncDir: dir });
+    second.recovery.checkBoards();
+    t.clock.advance(CLOCK_SYNC_MAX_WAIT_MS);
+    expect(second.recovery.clockTrust).toBe("timeout");
+    second.recovery.stop();
+    second.engine.stop();
+
+    // The container restarts in the same boot, still without internet: the row is from the earlier boot.
+    t.clock.advance(MINUTE);
+    const r = restart(t, { timesyncDir: dir });
+    r.recovery.checkBoards();
+    r.engine.renewLease(AGENT, lease.id);
+    expect(r.recovery.clockTrust).toBeUndefined();
+    // At 11:50 by the real time, NTP steps the clock: 10 minutes are left to 12:00.
+    t.clock.setWall(new Date(start + 110 * MINUTE - CLOCK_SYNC_POLL_MS));
+    synchronize(dir);
+    t.clock.advance(CLOCK_SYNC_POLL_MS);
+    expect(r.recovery.clockTrust).toBe("synchronized");
+    expect(r.engine.getLease(lease.id)).toMatchObject({ state: "active", hardExpiresAt: lease.hardExpiresAt });
+    t.clock.advance(10 * MINUTE);
+    expect(r.engine.getLease(lease.id)?.ended?.reason).toBe("expired_max");
+    expect(t.errors).toEqual([]);
+  });
+
+  it("arms the deadline of a lease this boot stored at once after a container restart, without waiting for the clock", async () => {
+    const t = await setup();
+    t.addBoard({ id: "c6-000001" });
+    const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+    const stored = t.repo.db.select().from(leaseTable).where(eq(leaseTable.id, lease.id)).get();
+    expect(stored).toMatchObject({
+      hardExpiresBootId: t.clock.bootId(),
+      hardExpiresMono: t.clock.kernelMonotonic() + 2 * HOUR,
+      hardExpiresSynced: false,
+    });
+    t.engine.stop();
+    // The container restarts 110 minutes later; the host's clock has not synchronized, and steps back meanwhile.
+    t.clock.advance(110 * MINUTE);
+    t.clock.setWall(new Date(t.clock.now().getTime() - HOUR));
+
+    const r = restart(t, { timesyncDir: timesyncDir(false) });
+    r.recovery.checkBoards();
+    r.engine.renewLease(AGENT, lease.id);
+    expect(r.recovery.clockTrust).toBeUndefined();
+    t.clock.advance(10 * MINUTE - 1);
+    expect(r.engine.getLease(lease.id)?.state).toBe("active");
+    t.clock.advance(1);
+    expect(r.engine.getLease(lease.id)?.ended?.reason).toBe("expired_max");
+    expect(r.recovery.clockTrust).toBeUndefined();
+    // Nothing waits for the clock, so the start does not say that something does.
+    expect(r.logger.lines.filter((line) => line.message.startsWith("clock: waiting for"))).toEqual([]);
+    expect(t.errors).toEqual([]);
+  });
+
+  it("notifies a clock that never synchronizes after a container restart without saying that restored deadlines lag", async () => {
+    const t = await setup();
+    t.addBoard({ id: "c6-000001" });
+    const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+    t.engine.stop();
+
+    const r = restart(t, { timesyncDir: timesyncDir(false) });
+    r.recovery.checkBoards();
+    r.engine.renewLease(AGENT, lease.id);
+    t.clock.advance(CLOCK_SYNC_MAX_WAIT_MS);
+    expect(r.recovery.clockTrust).toBe("timeout");
+    expect(r.events.filter((e) => e.type === "server.clock_unsynchronized")).toEqual([
+      expect.objectContaining({
+        data: { waitedSeconds: CLOCK_SYNC_MAX_WAIT_MS / SECOND, message: CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE },
+      }),
+    ]);
+    expect(r.logger.lines).toContainEqual({ level: "warn", message: CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE });
+    expect(r.engine.getLease(lease.id)?.state).toBe("active");
+    expectValidEvents(r.events);
+  });
+
+  it("ends a lease this boot stored that ran out while the container was down at once, and grants its board only after the first scan", async () => {
+    const t = await setup();
+    t.addBoard({ id: "c6-000001" });
+    const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
+    const waiting = ticketOf(t.engine.requestLease(OTHER, C6));
+    t.engine.stop();
+    // The container is down for 3 hours, past the 2 h maxDuration, and the clock has not synchronized.
+    t.clock.advance(3 * HOUR);
+
+    const r = restart(t, { timesyncDir: timesyncDir(false) });
+    t.clock.advance(0);
+    expect(r.engine.getLease(lease.id)?.ended?.reason).toBe("expired_max");
+    expect(r.events.filter((e) => e.type === "lease.ended")).toHaveLength(1);
+    expect(t.boardRow("c6-000001").status).toBe("cleaning");
+    await flush();
+    t.cleanup.finish("c6-000001");
+    await flush();
+    expect(t.boardRow("c6-000001").status).toBe("free");
+    expect(r.engine.getTicket(OTHER, waiting.id).state).toBe("waiting");
+    expect(r.recovery.checkBoards()).toEqual([]);
+    expect(r.engine.getTicket(OTHER, waiting.id).state).toBe("granted");
+    expect(r.recovery.clockTrust).toBeUndefined();
+    expectValidEvents(r.events);
     expect(t.errors).toEqual([]);
   });
 
@@ -512,6 +713,7 @@ describe("absolute deadlines and the clock", () => {
     const lease = leaseOf(t.engine.requestLease(AGENT, { ...C6, idleTimeout: 1800 }));
     t.engine.stop();
     t.clock.advance(119 * MINUTE);
+    t.clock.reboot();
 
     const r = restart(t, { timesyncDir: join(tempDir("boardyard-timesync-"), "absent") });
     r.engine.renewLease(AGENT, lease.id);
@@ -534,6 +736,7 @@ describe("absolute deadlines and the clock", () => {
     const first = ticketOf(t.engine.requestLease(OWNER, C6));
     const second = ticketOf(t.engine.requestLease(OWNER, C6));
     t.engine.stop();
+    t.clock.reboot();
     t.clock.setWall(new Date(start + 15 * MINUTE));
     const dir = timesyncDir(false);
 

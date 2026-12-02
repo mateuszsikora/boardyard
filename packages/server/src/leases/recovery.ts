@@ -1,6 +1,6 @@
 // Restart recovery (plan U10): starts the lease engine with the restart grace and the absolute deadlines of
-// restored leases held until the system clock can be trusted (plan KTD3), and after the first device scan ends the
-// leases whose board is missing. Documented in docs/features/leases-technical.md.
+// restored leases from an earlier boot held until the system clock can be trusted (plan KTD3), and after the first
+// device scan ends the leases whose board is missing. Documented in docs/features/leases-technical.md.
 
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -41,11 +41,19 @@ export const BOARD_MISSING_DETAIL = "board_missing";
 export type ClockTrust = "synchronized" | "timeout" | "no_timesync";
 
 /**
- * The message of the `server.clock_unsynchronized` notification and of the server's warning. Its "15 minutes" is
- * CLOCK_SYNC_MAX_WAIT_MS; the documents quote it, so it is a literal, and a test checks that the two agree.
+ * The message of the `server.clock_unsynchronized` notification and of the server's warning when restored lease
+ * deadlines waited for the clock. Its "15 minutes" is CLOCK_SYNC_MAX_WAIT_MS; the documents quote it, so it is a
+ * literal, and a test checks that the two agree.
  */
 export const CLOCK_UNSYNCHRONIZED_MESSAGE =
   "The system clock did not synchronize within 15 minutes of the server start; lease deadlines from before the restart are enforced on the clock as it is, which may lag behind.";
+
+/**
+ * The same message when no restored deadline waited for the clock (no lease from an earlier boot): the deadlines
+ * this boot stored are armed exactly, but the times the server shows and stores may still lag.
+ */
+export const CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE =
+  "The system clock did not synchronize within 15 minutes of the server start; times the server shows and stores may lag behind.";
 
 export type RestartRecoveryOptions = {
   engine: LeaseEngine;
@@ -108,19 +116,24 @@ export class RestartRecovery {
   }
 
   /**
-   * Starts the engine with the grace, deferred absolute deadlines and grants held until `checkBoards`, then
-   * watches the clock: with the `synchronized` file present the deadlines are armed at once; otherwise the
-   * directory is checked every CLOCK_SYNC_POLL_MS, the clock is trusted as it is after CLOCK_SYNC_MAX_WAIT_MS, and
-   * the checks go on until the file appears, when the engine writes its deadlines again (`persistDeadlines`). A
-   * directory that does not exist is trusted after CLOCK_SYNC_FALLBACK_MS.
+   * Starts the engine with the grace, deferred absolute deadlines (those this boot wrote are armed from their
+   * kernel anchor at once) and grants held until `checkBoards`, then watches the clock: with the `synchronized`
+   * file present the deadlines are armed at once; otherwise the directory is checked every CLOCK_SYNC_POLL_MS, the
+   * clock is trusted as it is after CLOCK_SYNC_MAX_WAIT_MS, and the checks go on until the file appears, when the
+   * engine arms again the leases stored with a synchronized clock (`clockSynchronized`) and writes its deadlines
+   * again (`persistDeadlines`). A directory that does not exist is trusted after CLOCK_SYNC_FALLBACK_MS.
    */
   start(): void {
     this.#engine.start({ graceMs: this.#graceMs, deferAbsoluteDeadlines: true, holdGrants: true });
     const clock = this.#engine.scheduler.clock;
+    // Deadlines this boot wrote are armed already: say that something waits only when something does.
+    const waiting = this.#engine.deferredDeadlineCount > 0;
     if (!this.#exists(this.#timesyncDir)) {
-      this.#logger.info(
-        `clock: ${this.#timesyncDir} does not exist; lease deadlines from before the restart are enforced in ${CLOCK_SYNC_FALLBACK_MS / 1000} s`,
-      );
+      if (waiting) {
+        this.#logger.info(
+          `clock: ${this.#timesyncDir} does not exist; lease deadlines from before the restart are enforced in ${CLOCK_SYNC_FALLBACK_MS / 1000} s`,
+        );
+      }
       this.#timer = clock.setTimeout(() => this.#trust("no_timesync"), CLOCK_SYNC_FALLBACK_MS);
       return;
     }
@@ -130,7 +143,6 @@ export class RestartRecovery {
       this.#timer = undefined;
       if (this.#stopped) return;
       if (this.#exists(synchronized)) {
-        this.#trust("synchronized");
         this.#synchronized();
         return;
       }
@@ -146,7 +158,7 @@ export class RestartRecovery {
       this.#timer = clock.setTimeout(poll, left > 0 ? Math.min(CLOCK_SYNC_POLL_MS, left) : CLOCK_SYNC_POLL_MS);
     };
     poll();
-    if (this.#trusted === undefined) {
+    if (this.#trusted === undefined && waiting) {
       this.#logger.info(`clock: waiting for ${synchronized} before enforcing lease deadlines from before the restart`);
     }
   }
@@ -223,14 +235,15 @@ export class RestartRecovery {
     this.#trusted = trust;
     const armed = this.#engine.enforceAbsoluteDeadlines();
     if (trust === "timeout") {
-      this.#logger.warn(CLOCK_UNSYNCHRONIZED_MESSAGE);
+      const message = armed > 0 ? CLOCK_UNSYNCHRONIZED_MESSAGE : CLOCK_UNSYNCHRONIZED_NO_WAIT_MESSAGE;
+      this.#logger.warn(message);
       try {
         this.#engine.scheduler.run("clockUnsynchronized", (ctx) =>
           ctx.emit({
             type: "server.clock_unsynchronized",
             level: "warning",
             notification: true,
-            data: { waitedSeconds: CLOCK_SYNC_MAX_WAIT_MS / 1000, message: CLOCK_UNSYNCHRONIZED_MESSAGE },
+            data: { waitedSeconds: CLOCK_SYNC_MAX_WAIT_MS / 1000, message },
           }),
         );
       } catch (error) {
@@ -241,14 +254,21 @@ export class RestartRecovery {
   }
 
   /**
-   * The `synchronized` file appeared: the deadlines written while the clock lagged are written again from the
-   * monotonic ones. After a `timeout`, the restored leases stay armed as they were, from the lagging clock: the
-   * step can only make them later, the safe way (plan KTD3). Arming them again from their stored `hard_expires_at`
-   * would end early a lease whose row this boot wrote with the same lagging clock.
-   * TODO(owner): store the kernel boot ID and a CLOCK_MONOTONIC anchor with the lease, so a late synchronization
-   * can arm a lease stored with a synchronized clock exactly instead of late by the step.
+   * The `synchronized` file appeared: the engine learns it first, so after a `timeout` it arms again from their
+   * stored `hard_expires_at` the restored leases a synchronized clock wrote in an earlier boot. The others stay
+   * armed as they were, from the lagging clock: a lease another boot stored with a lagging clock ends late by the
+   * step, the safe way (plan KTD3), and one this boot stored was armed from its kernel anchor. Then the clock is
+   * trusted, if it was not yet, and the deadlines written while the clock lagged are written again from the
+   * monotonic ones.
    */
   #synchronized(): void {
+    const rearmed = this.#engine.clockSynchronized();
+    if (rearmed > 0) {
+      this.#logger.info(
+        `clock: synchronized after the wait; ${rearmed} restored leases armed again from their stored deadline`,
+      );
+    }
+    this.#trust("synchronized");
     try {
       const written = this.#engine.persistDeadlines();
       this.#logger.info(`clock: synchronized; deadlines of ${written} active leases written again`);

@@ -40,4 +40,22 @@ describe("GET /boards views", () => {
     repo.db.update(boardSettings).set({ excluded: true }).where(eq(boardSettings.boardId, "serial-bbbbbb")).run();
     expect(boardViews(repo.db, engine)[1]?.unavailableReason).toMatchObject({ code: "disabled" });
   });
+
+  it("gives an unreachable board the hint of its interface", async () => {
+    const { engine, repo, addBoard } = await setup();
+    addBoard({ id: "c6-aaaaaa", status: "unreachable", interfaces: ["usb-serial-jtag"] });
+    addBoard({ id: "esp32-bbbbbb", chip: "esp32", status: "unreachable", recoverable: true });
+
+    const [native, uart] = boardViews(repo.db, engine);
+    expect(native?.unavailableReason).toEqual({
+      code: "unreachable",
+      message: "The board does not respond; hold BOOT and press reset on it.",
+    });
+    expect(uart?.unavailableReason).toEqual({
+      code: "unreachable",
+      message:
+        "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the " +
+        "board. Only a board without auto-reset needs BOOT held while it resets.",
+    });
+  });
 });

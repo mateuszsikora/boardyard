@@ -363,6 +363,23 @@ describe("the cleanup pipeline", () => {
     expect(notifications(farm)).toHaveLength(1);
   });
 
+  it("tells the owner of an unreachable board on a UART bridge to release EN and GPIO0", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "esp32-00000f", chip: "esp32", recoverable: true });
+    const leaseId = farm.lease(id);
+    farm.driver.answer(`usb-${id}`, { chip: "esp32", mac, unreachable: true });
+    await farm.release(leaseId);
+    expect(status(farm, id)).toEqual({ status: "unreachable", detail: "download_mode", needsCleanup: true });
+    const last = farm.events.findLast((e) => e.type === "board.status");
+    expect(last?.type === "board.status" && last.data.unavailableReason).toEqual({
+      code: "unreachable",
+      message:
+        "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the " +
+        "board. Only a board without auto-reset needs BOOT held while it resets.",
+    });
+    expect(notifications(farm)).toHaveLength(1);
+  });
+
   it("fills the psram tag from the heartbeat and never removes it", async () => {
     const farm = await cleanupFarm();
     const { id, mac } = farm.addEsp({ id: "s3-0000aa", chip: "esp32s3", tags: ["camera"] });

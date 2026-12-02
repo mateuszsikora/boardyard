@@ -377,7 +377,7 @@ export class CleanupPipeline implements CleanupHandler {
 
   /**
    * Runs one driver step with its own timeout. A chip that does not answer in download mode makes the cleanup
-   * `unreachable` (docs/spec.md: "hold BOOT and reset"); any other failure `error` with detail `cleanup_<step>`.
+   * `unreachable` (docs/spec.md: its hint depends on `recoverable`); any other failure `error` with detail `cleanup_<step>`.
    */
   async #step<T>(
     run: Run,

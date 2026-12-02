@@ -23,7 +23,7 @@ The idle images are read from `BOARDYARD_IDLE_FIRMWARE_DIR` ([the server user do
 | Status | Why | What to do |
 |---|---|---|
 | `tainted` | Its eFuses changed during the lease (`status_detail` lists them, e.g. `efuse_changed: BLOCK_KEY0, WR_DIS`). | Check the board. If it is fine to use as it is now, run `boardyard admin board rebaseline <board id>`. |
-| `unreachable` | It does not enter download mode. | Hold BOOT and press reset on the board, then `boardyard admin board retry <board id>`. |
+| `unreachable` | It does not enter download mode. | On a board with a UART bridge (`recoverable`): esptool resets it into download mode by itself, so release EN and GPIO0 (a button held down, or a circuit holding them), then `boardyard admin board retry <board id>`; only a board without an auto-reset circuit needs BOOT held while it resets. On a board with native USB only: hold BOOT and press reset on it, then `boardyard admin board retry <board id>`. The notification's message says which. |
 | `error`, detail `no_heartbeat` | The idle firmware sent no heartbeat within 15 s. | `boardyard admin board retry <board id>`. |
 | `error`, detail `flash_worn` | The deep flash test read back different data: the flash looks worn out. | Replace the board. |
 | `error`, detail `idle_firmware_missing` | No idle image for the chip. | Build the images (`firmware/idle/build.sh`) or set `BOARDYARD_IDLE_FIRMWARE_DIR`, then retry. |

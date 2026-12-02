@@ -97,7 +97,8 @@ export function boardIdFor(family: string, chip: string | null, fingerprint: Fin
 /**
  * Whether the removal of an interface waits REENUMERATION_GRACE_MS before it counts (plan KTD4): while a driver
  * operation runs on the board (a probe, an eFuse read, a flash, all of which reset it), and while the board is
- * leased and the interface is native USB, which goes away on every reset of the chip.
+ * leased and the interface is native USB, which can go away when the chip resets: firmware with its own USB stack
+ * does, while USB-Serial/JTAG kept its port through esptool's resets on a Raspberry Pi 4.
  */
 export function removalWaits(options: { interfaceType: InterfaceType; leased: boolean; operation: boolean }): boolean {
   return options.operation || (options.leased && NATIVE_INTERFACES.has(options.interfaceType));

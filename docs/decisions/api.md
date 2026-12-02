@@ -44,7 +44,7 @@ Status: decided
 
 Status: decided
 
-`selectorMismatches` and `available.interfaces` read the types of a board's interfaces and ignore `present`. A native-USB board loses its USB-Serial/JTAG interface for a few seconds on every reset (`reenumerating`), and firmware that takes over USB replaces it with `usb-cdc` until cleanup flashes the idle firmware back. Selector matching describes the board, like its chip and tags; whether a board can be granted right now is decided by the lease engine from its status (plan KTD12), and a cleanup that cannot bring the board back ends in `unreachable` or `error` (plan U15), not `free`.
+`selectorMismatches` and `available.interfaces` read the types of a board's interfaces and ignore `present`. A native-USB board can lose its interface for a few seconds when it resets (`reenumerating`): firmware with its own USB stack does, while an ESP32-C3 or -C6 on its USB-Serial/JTAG kept its port through esptool's resets on a Raspberry Pi 4. Firmware that takes over USB replaces it with `usb-cdc` until cleanup flashes the idle firmware back. Selector matching describes the board, like its chip and tags; whether a board can be granted right now is decided by the lease engine from its status (plan KTD12), and a cleanup that cannot bring the board back ends in `unreachable` or `error` (plan U15), not `free`.
 
 **Rejected:** matching only interfaces with `present: true`, because a selector for `usb-serial-jtag` would then fail with `no_matching_board` while the board is merely re-enumerating, or wait for a board that cleanup is about to restore.
 

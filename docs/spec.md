@@ -132,7 +132,7 @@ A board's identity is a pair: slot (where it is) and fingerprint (what it is). C
 - The driver contract is shared: `match`, `probe`, `reset`, `enterBootloader`, `flash`, optionally `erase`. A new family is a new module, with no changes elsewhere.
 - `sim` is the one family without a driver of its own: its boards are simulated ESP chips, which the esp driver drives through the esp32sim transport instead of a tty (section Virtual boards), and only selectors that name the family get them.
 - Probe resets the board. We run it only on plug-in and in the healthcheck of free boards, never under an active lease.
-- For native USB (S3, C3, C6) the fingerprint is the MAC, and the device disappears and comes back on reset. A `remove` event during a driver operation does not remove the board; we wait up to 10 s for it to return in the same slot.
+- For native USB (S3, C3, C6) the fingerprint is the MAC, and the device disappears and comes back on reset. A `remove` event during a driver operation does not remove the board; we wait up to 10 s for it to return in the same slot. TODO(owner): on a Raspberry Pi 4 an ESP32-C3 and -C6 kept their USB-Serial/JTAG port through esptool's resets (#47); only firmware with its own USB stack is known to re-enumerate.
 - Physically moving a board to another slot gives it a new slot identity, but UI tags are bound to the fingerprint, so they follow the board.
 
 ### Firmware that takes over native USB

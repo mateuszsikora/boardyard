@@ -478,4 +478,81 @@ describe("a capture from a Raspberry Pi 4 with the UH720 in its socket 2", () =>
     expect(ports).toHaveLength(25);
     expect(ports.filter((p) => p.connectType !== "unknown")).toEqual([]);
   });
+
+  it("logged a board's tty in each of the seven sockets, and each one is a slot", async () => {
+    const parser = new UdevMonitorParser();
+    const events = parser.push(await readFile(join(CAPTURED_PI, "udevadm-monitor.txt"), "utf8"));
+    const ttys = events.filter((e) => e.subsystem === "tty");
+    const usbPath = (devpath: string) => {
+      const iface = devpath.split("/").find((segment) => interfaceDevice(segment) !== null);
+      return iface === undefined ? null : interfaceDevice(iface);
+    };
+    // The ESP32 went from socket 1 to sockets 4, 5 and 6 and back; then the boards in sockets 2, 3 and 7 were replugged.
+    expect(ttys.map((e) => `${e.action} ${usbPath(e.devpath)}`)).toEqual([
+      "remove 1-1.2.1.1",
+      "add 1-1.2.1.4",
+      "remove 1-1.2.1.4",
+      "add 1-1.2.2",
+      "remove 1-1.2.2",
+      "add 1-1.2.3",
+      "remove 1-1.2.3",
+      "add 1-1.2.1.1",
+      "remove 1-1.2.1.2",
+      "add 1-1.2.1.2",
+      "remove 1-1.2.1.3",
+      "add 1-1.2.1.3",
+      "remove 1-1.2.4",
+      "add 1-1.2.4",
+    ]);
+    const slots = buildTopology(await readSysfs(join(CAPTURED_PI, "sys"))).slots.map((s) => s.id);
+    const added = ttys.filter((e) => e.action === "add").map((e) => parentPort(usbPath(e.devpath) ?? ""));
+    expect(added.map((parent) => (parent === null ? null : `${parent.hub}:${parent.port}`)).sort()).toEqual(
+      slots.sort(),
+    );
+  });
+});
+
+const CAPTURED_PI_SOCKET1 = fileURLToPath(new URL("../fixtures/sysfs-rpi4-uh720-socket1-captured/", import.meta.url));
+
+describe("a capture from a Raspberry Pi 4 with the UH720 in its socket 1", () => {
+  it("has the seven slots without USB3 twins, although the kernel links the hub's ports to the VL805's", async () => {
+    const snapshot = await readSysfs(join(CAPTURED_PI_SOCKET1, "sys"));
+    const topology = buildTopology(snapshot);
+    expect(topology.slots.map((s) => [s.id, s.usb3Twin])).toEqual(
+      ["1-1.1:2", "1-1.1:3", "1-1.1:4", "1-1.1.1:1", "1-1.1.1:2", "1-1.1.1:3", "1-1.1.1:4"].map((id) => [id, null]),
+    );
+    expect(topology.hubs.map((h) => [h.path, h.vid, h.pid, h.usb3Twin])).toEqual([
+      ["1-1.1", "0bda", "5411", null],
+      ["1-1.1.1", "0bda", "5411", null],
+    ]);
+    expect(topology.skippedHubs.map((h) => [h.path, h.vid, h.pid, h.reason])).toEqual([
+      ["1-1", "2109", "3431", "it is a hub of the host, whose sockets are not slots"],
+      ...["2-1", "2-1.1"].map((path) => [
+        path,
+        "0bda",
+        "0411",
+        "it is the USB3 half of a hub whose USB2 half could not be matched, and a USB3 port alone is not a slot",
+      ]),
+    ]);
+    expect(topology.ignored).toEqual([]);
+    expect(topology.devices.map((d) => [d.slot, d.usbPath, `${d.vid}:${d.pid}`, d.serial, d.interfaceType])).toEqual([
+      ["1-1.1:4", "1-1.1.4", "2341:0043", "0123456789ABCDEF0123", "usb-cdc"],
+      ["1-1.1.1:1", "1-1.1.1.1", "1a86:7523", null, "uart"],
+      ["1-1.1.1:2", "1-1.1.1.2", "303a:1001", "40:4C:CA:5A:7B:2C", "usb-serial-jtag"],
+      ["1-1.1.1:3", "1-1.1.1.3", "303a:1001", "7C:DF:A1:00:00:03", "usb-serial-jtag"],
+    ]);
+    // The kernel pairs the VL805 (1-1) with the hub's first USB3 chip (2-1), and the hub's first USB2 chip (1-1.1)
+    // with its second USB3 chip (2-1.1): the two chips crossed, which no slot may take for a twin.
+    const ports = snapshot.devices.flatMap((d) => d.ports.map((p) => ({ ...p, hub: d.path })));
+    const links = ports.filter((p) => p.peer !== null).map((p) => `${p.hub}:${p.port}->${p.peer}`);
+    expect(links.sort()).toEqual(
+      [
+        "usb1:1->usb2:1",
+        "usb2:1->usb1:1",
+        ...[1, 2, 3, 4].flatMap((n) => [`1-1:${n}->2-1:${n}`, `2-1:${n}->1-1:${n}`]),
+        ...[1, 2, 3, 4].flatMap((n) => [`1-1.1:${n}->2-1.1:${n}`, `2-1.1:${n}->1-1.1:${n}`]),
+      ].sort(),
+    );
+    expect(ports.filter((p) => p.connectType !== "unknown")).toEqual([]);
+  });
 });

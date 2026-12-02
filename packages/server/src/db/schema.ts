@@ -239,6 +239,15 @@ export const lease = sqliteTable(
     lastActivityAt: time("last_activity_at"),
     idleExpiresAt: time("idle_expires_at"),
     hardExpiresAt: time("hard_expires_at"),
+    /**
+     * The kernel boot ID when `hard_expires_at` was last derived from the lease's monotonic deadline; with
+     * `hard_expires_mono`, a restart in the same boot arms the deadline exactly, whatever the wall clock does.
+     */
+    hardExpiresBootId: text("hard_expires_boot_id"),
+    /** `hard_expires_at` on the kernel's CLOCK_MONOTONIC of boot `hard_expires_boot_id`, in milliseconds. */
+    hardExpiresMono: integer("hard_expires_mono"),
+    /** Whether the wall clock was synchronized when `hard_expires_at` was written: then it is the real time. */
+    hardExpiresSynced: flag("hard_expires_synced").notNull().default(false),
     until: time("until"),
     endedAt: time("ended_at"),
     endReason: text("end_reason", { enum: values(LeaseEndReasonSchema) }),

@@ -43,6 +43,13 @@
       "when": 1796116638022,
       "tag": "0005_cleanup",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796201097760,
+      "tag": "0006_lease_deadline_anchor",
+      "breakpoints": true
     }
   ]
 }

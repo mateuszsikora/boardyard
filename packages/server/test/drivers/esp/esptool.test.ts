@@ -110,7 +110,7 @@ describe("parseChipInfo", () => {
     const info = parseChipInfo(fixture("esp32c6-flash-id.txt"));
     expect(info).toEqual({
       chip: "esp32c6",
-      description: "ESP32-C6 (QFN40) (revision v0.1)",
+      description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
       mac: "40:4c:ca:5a:7b:2c",
       flashSize: 4 * 1024 * 1024,
       usbMode: "USB-Serial/JTAG",

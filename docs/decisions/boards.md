@@ -168,9 +168,9 @@ The board's eFuse baseline, and every dump compared with it after a lease (plan 
 
 ## The esptool outputs are written from esptool's source until recorded on the RPi
 
-Status: postponed
+Status: decided (#47)
 
-Plan U7 asks for tests on recorded esptool outputs per chip. No board was attached while the driver was built, so `packages/server/test/fixtures/esptool/` held `flash-id` outputs of an ESP32, -S3, -C3 and -C6 written after the format strings of esptool 5.7.0, with made-up MACs; the ESP32-C6 eFuse summary is real output of `espefuse --virt`, and the signed images of `packages/server/test/fixtures/images/` are real output of `espsecure sign-data`. The ESP32, ESP32-C3 and ESP32-C6 outputs were later recorded on the RPi (with made-up MACs); the real output has two lines more, `Serial port <port>:` and `Detecting chip type... <chip>`, which change nothing: the parser takes the chip from `Connected to <chip> on` first. Recording the ESP32-S3 is left to the Raspberry Pi checks of #47.
+Plan U7 asks for tests on recorded esptool outputs per chip. No board was attached while the driver was built, so `packages/server/test/fixtures/esptool/` held `flash-id` outputs of an ESP32, -S3, -C3 and -C6 written after the format strings of esptool 5.7.0, with made-up MACs; the ESP32-C6 eFuse summary is real output of `espefuse --virt`, and the signed images of `packages/server/test/fixtures/images/` are real output of `espsecure sign-data`. The ESP32, ESP32-S3, ESP32-C3 and ESP32-C6 outputs were later recorded on the RPi (with made-up MACs) and replaced the written ones; the real output has two lines more, `Serial port <port>:` and `Detecting chip type... <chip>`, which change nothing: the parser takes the chip from `Connected to <chip> on` first. The ESP8266 output is still written, because none was recorded while an ESP8266 was on the farm; the driver reads only the chip from it, to refuse it.
 
 **Rejected:** waiting for hardware before writing the driver, because the parser follows esptool's source, which the fixtures copy, and plan U13 builds on the driver.
 

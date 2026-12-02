@@ -86,7 +86,11 @@ export const RunResultSchema = z.object({
   repeat: z.int().positive(),
   cold: z.boolean(),
   rounds: z.array(RoundSchema).describe("The rounds that completed, in order."),
-  released: z.boolean().describe("False only when the lease had already ended for another reason."),
+  released: z
+    .boolean()
+    .describe(
+      "True when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason.",
+    ),
   error: ErrorDetailSchema.nullable().describe("Why the run stopped before its last round."),
   interrupted: z.enum(["SIGINT", "SIGTERM"]).nullable(),
 });

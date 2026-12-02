@@ -12,8 +12,11 @@ import packageJson from "../package.json" with { type: "json" };
 import { GLOBAL_HELP } from "./args.ts";
 import { Client, type FetchLike } from "./client.ts";
 import { acquireCommand } from "./commands/acquire.ts";
+import { attachCommand } from "./commands/attach.ts";
 import { boardsCommand } from "./commands/boards.ts";
+import { execCommand } from "./commands/exec.ts";
 import { flashCommand } from "./commands/flash.ts";
+import { monitorCommand } from "./commands/monitor.ts";
 import { powerCommand } from "./commands/power.ts";
 import { releaseCommand } from "./commands/release.ts";
 import { resetCommand } from "./commands/reset.ts";
@@ -31,11 +34,14 @@ export const HEARTBEAT_CAP_MS = 10_000;
 export const COMMANDS: readonly Command[] = [
   boardsCommand,
   acquireCommand,
+  attachCommand,
+  monitorCommand,
   flashCommand,
   resetCommand,
   powerCommand,
   releaseCommand,
   runCommand,
+  execCommand,
 ];
 
 export type MainIo = Io & {
@@ -51,6 +57,10 @@ export type MainIo = Io & {
   heartbeatCapMs?: number;
   /** Replaces CLEANUP_TIMEOUT_MS, for tests. */
   cleanupTimeoutMs?: number;
+  /** How `by exec` connects its command's output (Context.childStdio); `pipe` unless given. */
+  childStdio?: "inherit" | "pipe";
+  /** Replaces the tunnels' reconnect pauses and first-connect wait, for tests. */
+  tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
 };
 
 function topHelp(): string {
@@ -60,7 +70,8 @@ function topHelp(): string {
 
 Lease ESP boards of a boardyard farm, flash them and read their output. Built for agents: --json on every
 command, no prompts, and these exit codes: 0 ok, 1 error, 2 usage, 3 no matching board, 4 queue timeout,
-5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM.
+5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM; by exec exits
+with its command's code.
 
 Commands:
 ${lines.join("\n")}
@@ -124,6 +135,8 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       cwd: io.cwd,
       heartbeatCapMs: io.heartbeatCapMs ?? HEARTBEAT_CAP_MS,
       cleanupTimeoutMs: io.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS,
+      childStdio: io.childStdio ?? "pipe",
+      ...(io.tunnel === undefined ? {} : { tunnel: io.tunnel }),
     };
     await client.checkVersion();
     return await prepared.run(ctx);
@@ -177,6 +190,7 @@ if (isEntryPoint()) {
     home: homedir(),
     platform: process.platform,
     signal: controller.signal,
+    childStdio: "inherit",
   }).then(
     (code) => {
       process.off("SIGINT", onInt);

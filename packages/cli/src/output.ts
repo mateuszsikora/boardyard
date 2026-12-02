@@ -39,9 +39,29 @@ export class Output {
     if (text.length > 0) this.#io.stdout(text);
   }
 
+  /**
+   * One compact JSON line on stdout, with --json only: for a command that prints its result before it holds
+   * (`attach`) or prints a stream of values (`monitor`).
+   */
+  line(value: unknown): void {
+    if (!this.json) return;
+    this.#io.stdout(`${JSON.stringify(value)}\n`);
+    this.#printed = true;
+  }
+
   /** Text that belongs to the result in human mode only, e.g. one round's capture while later rounds still run. */
   stream(chunk: string | Uint8Array): void {
     if (!this.json && chunk.length > 0) this.#io.stdout(chunk);
+  }
+
+  /**
+   * Output of `by exec`'s command when its stdio is piped: its stdout goes to stdout, or to stderr with --json so
+   * that stdout keeps one JSON object; its stderr goes to stderr.
+   */
+  child(from: "stdout" | "stderr", text: string): void {
+    if (text.length === 0) return;
+    if (from === "stdout" && !this.json) this.#io.stdout(text);
+    else this.#io.stderr(text);
   }
 
   /** A line on stderr: progress, queue position, a warning. */

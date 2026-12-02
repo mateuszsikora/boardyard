@@ -53,43 +53,53 @@ export const DEFAULT_BOARDS: FarmBoard[] = [
 /**
  * A running farm. Each board plays firmware that prints BANNER on a reset, then FIRST_BOOT when its NVS partition is
  * blank (it starts blank, and a flash that writes 0xFF at NVS_OFFSET blanks it again) and WARM_BOOT otherwise.
+ * `restart()` stops the server and starts a new one on the same port and data directory, with the same boards
+ * plugged in, as a container restart would; `server`, `devices`, `driver` and `transports` are then the new ones.
  */
 export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
   const clock = new FakeClock();
-  const devices = FakeDeviceSource.uh720();
-  const driver = new FakeDriver();
-  const transports = new FakeTransports();
-  const nvsBlank = new Map<string, boolean>();
-  const flashesSeen = new Map<string, number>();
-  for (const board of boards) {
-    devices.plug({ usbPath: board.usbPath, vid: "10c4", pid: "ea60", tty: board.tty });
-    driver.answer(board.usbPath, { chip: board.chip, mac: board.mac, flashSize: 4 * 1024 * 1024 });
-    nvsBlank.set(board.usbPath, true);
-    const detector = new EspResetDetector();
-    transports.listen((call) => {
-      if (call.path !== `/dev/${board.tty}` || call.op !== "lines") return;
-      if (detector.change(call.lines) !== "run") return;
-      const flashes = driver.callsOf("flash").filter((each) => each.usbPath === board.usbPath);
-      for (const flash of flashes.slice(flashesSeen.get(board.usbPath) ?? 0)) {
-        const nvs = flash.image?.parts.find(
-          (part) => part.offset <= NVS_OFFSET && NVS_OFFSET < part.offset + part.data.length,
-        );
-        if (nvs?.data[NVS_OFFSET - nvs.offset] === 0xff) nvsBlank.set(board.usbPath, true);
-      }
-      flashesSeen.set(board.usbPath, flashes.length);
-      const first = nvsBlank.get(board.usbPath) === true;
-      nvsBlank.set(board.usbPath, false);
-      transports.emit(`/dev/${board.tty}`, `ets Jun  8 2016\r\n${BANNER}\r\n${first ? FIRST_BOOT : WARM_BOOT}\r\n`);
+  const nvsBlank = new Map<string, boolean>(boards.map((board) => [board.usbPath, true]));
+  const dataDir = tempDir("by-farm-");
+
+  const boot = async (port?: number) => {
+    const devices = FakeDeviceSource.uh720();
+    const driver = new FakeDriver();
+    const transports = new FakeTransports();
+    const flashesSeen = new Map<string, number>();
+    for (const board of boards) {
+      devices.plug({ usbPath: board.usbPath, vid: "10c4", pid: "ea60", tty: board.tty });
+      driver.answer(board.usbPath, { chip: board.chip, mac: board.mac, flashSize: 4 * 1024 * 1024 });
+      const detector = new EspResetDetector();
+      transports.listen((call) => {
+        if (call.path !== `/dev/${board.tty}` || call.op !== "lines") return;
+        if (detector.change(call.lines) !== "run") return;
+        const flashes = driver.callsOf("flash").filter((each) => each.usbPath === board.usbPath);
+        for (const flash of flashes.slice(flashesSeen.get(board.usbPath) ?? 0)) {
+          const nvs = flash.image?.parts.find(
+            (part) => part.offset <= NVS_OFFSET && NVS_OFFSET < part.offset + part.data.length,
+          );
+          if (nvs?.data[NVS_OFFSET - nvs.offset] === 0xff) nvsBlank.set(board.usbPath, true);
+        }
+        flashesSeen.set(board.usbPath, flashes.length);
+        const first = nvsBlank.get(board.usbPath) === true;
+        nvsBlank.set(board.usbPath, false);
+        transports.emit(`/dev/${board.tty}`, `ets Jun  8 2016\r\n${BANNER}\r\n${first ? FIRST_BOOT : WARM_BOOT}\r\n`);
+      });
+    }
+    const { server } = await startTestServer({
+      clock,
+      devices,
+      drivers: [driver],
+      openTransport: transports.open,
+      resolve: bearer,
+      dataDir,
+      ...(port === undefined ? {} : { port }),
     });
-  }
-  const { server } = await startTestServer({
-    clock,
-    devices,
-    drivers: [driver],
-    openTransport: transports.open,
-    resolve: bearer,
-  });
-  await server.boards.settled();
+    await server.boards.settled();
+    return { server, devices, driver, transports };
+  };
+
+  let current = await boot();
   let running = true;
   const ticker = setInterval(() => {
     if (running) clock.advance(200);
@@ -98,7 +108,7 @@ export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
 
   /** A request to the server as the token `as`. */
   const api = async (method: string, path: string, as: string, body?: unknown) => {
-    const response = await fetch(`${server.url}/api/v1${path}`, {
+    const response = await fetch(`${current.server.url}/api/v1${path}`, {
       method,
       headers: { authorization: `Bearer ${as}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -107,25 +117,45 @@ export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
   };
 
   return {
-    server,
+    get server() {
+      return current.server;
+    },
+    get devices() {
+      return current.devices;
+    },
+    get driver() {
+      return current.driver;
+    },
+    get transports() {
+      return current.transports;
+    },
     clock,
-    devices,
-    driver,
-    transports,
     api,
     /** Stops or restarts the fake clock's ticker. */
     pause: (paused: boolean) => {
       running = !paused;
     },
+    /** Stops the server; `start()` starts it again. Between the two, nothing listens on its port. */
+    stop: async () => {
+      await current.server.close();
+    },
+    /** Starts the server again on the same port and data directory, after `stop()`. */
+    start: async () => {
+      current = await boot(current.server.port);
+    },
     /** Leases a board for the token `as` through the API. */
-    lease: async (as: string, selector: Record<string, unknown>): Promise<Lease> => {
-      const answer = LeaseRequestResultSchema.parse((await api("POST", "/leases", as, { selector })).body);
+    lease: async (
+      as: string,
+      selector: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ): Promise<Lease> => {
+      const answer = LeaseRequestResultSchema.parse((await api("POST", "/leases", as, { selector, ...extra })).body);
       if (answer.kind !== "lease") throw new Error("expected a lease");
       return answer.lease;
     },
     /** The lease as the server has it now, without touching it. */
     leaseNow: (id: string) => {
-      const lease = server.engine.getLease(id);
+      const lease = current.server.engine.getLease(id);
       return lease === undefined ? undefined : lease;
     },
     /** Every lease of the token `as`. */
@@ -155,6 +185,8 @@ export type ByOptions = {
   cwd?: string;
   /** Replaces the CLI's 10 s limit on releases and cancels. */
   cleanupTimeoutMs?: number;
+  /** Replaces the tunnels' reconnect pauses (50, 100, 200 ms here) and first-connect wait. */
+  tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
 };
 
 export type ByResult = {
@@ -210,6 +242,7 @@ export async function by(
     signal: options.signal ?? new AbortController().signal,
     fetch: fetchLike,
     heartbeatCapMs: 200,
+    tunnel: options.tunnel ?? { delays: [50, 100, 200] },
     ...(options.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
   });
   return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr, requests };

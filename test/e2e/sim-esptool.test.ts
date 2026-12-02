@@ -185,5 +185,29 @@ for (const chip of chips.filter((chip) => !selected || chip === selected)) {
     assert.equal(cleaned.status, "free", JSON.stringify(cleaned.unavailableReason));
     assert.equal(cleaned.health.odometer.cleanups, 1);
     assert.equal(cleaned.health.lastSelfTest?.flash, "ok");
+
+    // The agent's way (plan U18): `by exec` leases the board, opens its local tunnel, runs esptool against
+    // $BY_PORT, and releases the lease.
+    const exec = await promisify(execFile)(
+      process.execPath,
+      [
+        "packages/cli/src/main.ts",
+        "exec",
+        "--server",
+        server.url,
+        "--family",
+        "sim",
+        "--chip",
+        chip,
+        "--",
+        "esptool",
+        "--port",
+        "$BY_PORT?timeout=30",
+        "chip-id",
+      ],
+      { timeout: 600000, env: { ...process.env, ESPTOOL_CFGFILE: join(dir, "esptool.cfg") } },
+    );
+    assert.equal(parseChipInfo(exec.stdout).mac, mac);
+    assert.match(exec.stderr, /Released lease /);
   });
 }

@@ -75,3 +75,11 @@ Status: decided
 `packages/server/drizzle/` holds what drizzle-kit generates: SQL files and JSON snapshots. Biome would reformat the JSON (it joins short arrays onto one line), and every later `db:generate` would rewrite those lines back, so each schema change would carry a formatting diff in files nobody edits. `biome.json` excludes the folder (`!packages/server/drizzle`).
 
 **Rejected:** formatting the folder after each generate, because it is a step to forget and the files are never read by hand.
+
+## The full end-to-end matrix runs in ci.yml, not in a nightly workflow
+
+Status: decided (#20)
+
+Plan U19 runs the end-to-end suite on esp32s3 for every pull request and on all four M1 chips nightly and on every push to `main`, and names a `nightly.yml` for the full matrix. The `sim-e2e` job of `ci.yml` already does both: its matrix is `["esp32s3"]` on a pull request and the four chips otherwise, and `ci.yml` has a nightly `schedule` (02:25 UTC) next to its `pull_request` and `push` triggers. The job takes the idle images from the `firmware` job of the same run, as plan U14 asks (the images are built in the same workflow as the tests, without cross-workflow artifacts). A separate nightly workflow would need the firmware job, the tool installation and the matrix a second time, or an artifact from another workflow.
+
+**Rejected:** `.github/workflows/nightly.yml` with the four-chip matrix, because it would duplicate the job and the firmware build, and the two copies would drift.

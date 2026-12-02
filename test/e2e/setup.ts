@@ -1,0 +1,290 @@
+// The shared harness of the end-to-end suite against esp32sim (plan U19): a real server with the esp driver, one
+// simulated board of the chip under test defined through the owner API, the `by` CLI run as a child process, and
+// polling of the public API. What the suite needs installed is in docs/features/sim-boards-technical.md.
+
+import assert from "node:assert/strict";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { constants, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { EspDriver } from "../../packages/server/src/drivers/esp/driver.ts";
+import type { Logger } from "../../packages/server/src/log.ts";
+import { type RunningServer, startServer } from "../../packages/server/src/main.ts";
+import {
+  type BoardDetail,
+  BoardDetailSchema,
+  ESP_CHIPS,
+  type Lease,
+  LeaseListSchema,
+  type LogEntry,
+  LogReadSchema,
+  SimBoardDefinitionSchema,
+} from "../../packages/shared/src/index.ts";
+
+export type EspChip = (typeof ESP_CHIPS)[number];
+
+/** The chips under test: `SIM_CHIP` alone (CI runs one chip per job), or all four M1 chips. */
+export function chipsUnderTest(): readonly EspChip[] {
+  const selected = process.env.SIM_CHIP;
+  if (selected === undefined || selected === "") return ESP_CHIPS;
+  const chip = ESP_CHIPS.find((each) => each === selected);
+  if (chip === undefined) throw new Error(`Unknown SIM_CHIP ${selected}; one of ${ESP_CHIPS.join(", ")}`);
+  return [chip];
+}
+
+/** The MAC each simulated board is defined with. */
+export const MACS: Record<EspChip, string> = {
+  esp32: "02:00:00:00:32:01",
+  esp32s3: "02:00:00:00:53:01",
+  esp32c3: "02:00:00:00:c3:01",
+  esp32c6: "02:00:00:00:c6:01",
+};
+
+export const IDLE_FIRMWARE_DIR = process.env.IDLE_FIRMWARE_DIR ?? "firmware/idle/dist";
+
+/** The idle firmware image of `chip`, a merged image: the suite uses it both as the owner's image and as the app. */
+export function idleImage(chip: EspChip): string {
+  return join(IDLE_FIRMWARE_DIR, `boardyard-idle-${chip}.bin`);
+}
+
+/** One heartbeat line of the idle firmware (docs/idle-heartbeat-v1.md). */
+export const HEARTBEAT = /BOARDYARD-IDLE v1 [^\r\n]+/;
+/** The first line the ROM prints after a reset. */
+export const ROM_BANNER = /rst:0x[0-9a-f]+/;
+
+/** esptool's settings for the simulator (docs/features/sim-boards-technical.md#end-to-end-test). */
+const ESPTOOL_CFG = "[esptool]\ntimeout = 60\nmem_end_rom_timeout = 2\n";
+
+/** How long a cleanup of a simulated board may take: a full erase, the idle flash and the heartbeat. */
+export const CLEANUP_TIMEOUT_MS = 15 * 60_000;
+
+/** `uptime` of every heartbeat in `text`, in order. */
+export function uptimes(text: string): number[] {
+  return [...text.matchAll(/BOARDYARD-IDLE v1 [^\r\n]*?\buptime=(\d+)/g)].map((match) => Number(match[1]));
+}
+
+/** The lease ID of `by`'s note `Leased <board> (<chip>) as <lease>; …`, which it writes to stderr. */
+export function leasedId(stderr: string, boardId: string, chip: string): string {
+  const id = stderr.match(new RegExp(`Leased ${boardId} \\(${chip}\\) as ([^;.\\s]+)`))?.[1];
+  assert.ok(id, `no "Leased ${boardId} (${chip}) as …" note in:\n${stderr}`);
+  return id;
+}
+
+export type ByResult = { code: number; stdout: string; stderr: string };
+
+/** A `by` started in the background: what it printed so far, and its end. */
+export type ByProcess = {
+  readonly child: ChildProcess;
+  stdout: string;
+  stderr: string;
+  readonly exited: Promise<ByResult>;
+  /** Resolves once stdout or stderr matches `pattern`, and fails after `timeoutMs`. */
+  waitFor(stream: "stdout" | "stderr", pattern: RegExp, timeoutMs?: number): Promise<RegExpMatchArray>;
+};
+
+export type Farm = {
+  readonly chip: EspChip;
+  readonly mac: string;
+  readonly boardId: string;
+  readonly dir: string;
+  /** Every line the server logged, across restarts. */
+  readonly logs: string[];
+  /** The running server; a new one after `restart()`. */
+  readonly server: RunningServer;
+  url(): string;
+  /** Runs `by` with `args` against the server and resolves with its exit code and output. */
+  by(args: readonly string[], timeoutMs?: number): Promise<ByResult>;
+  /** Starts `by` with `args` in the background; it is killed when the test ends. */
+  spawnBy(args: readonly string[]): ByProcess;
+  api(path: string, init?: RequestInit): Promise<Response>;
+  board(): Promise<BoardDetail>;
+  lease(id: string): Promise<Lease>;
+  /** The lines and markers of the lease's session log, from the start. */
+  log(leaseId: string): Promise<LogEntry[]>;
+  /** Polls the board until its status is `status`, and fails with its last state after `timeoutMs`. */
+  waitForBoard(status: string, timeoutMs?: number): Promise<BoardDetail>;
+  /** Stops the server and starts a new one on the same port and data directory, as a container restart would. */
+  restart(): Promise<void>;
+};
+
+/** Polls `check` every 250 ms until it returns a value, and throws `describe()` after `timeoutMs`. */
+export async function eventually<T>(
+  check: () => Promise<T | undefined> | T | undefined,
+  timeoutMs: number,
+  describe: () => string | Promise<string>,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(await describe());
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/**
+ * Starts a server with the esp driver and defines one simulated board of `chip`, whose initial image is the chip's
+ * idle firmware. Everything is stopped and removed when the test ends.
+ */
+export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
+  const mac = MACS[chip];
+  const firmware = await readFile(idleImage(chip));
+  const dir = await mkdtemp(join(tmpdir(), "boardyard-e2e-"));
+  const children: ChildProcess[] = [];
+  // Assigned by the first start below; a start that throws leaves it undefined, and the cleanup still runs.
+  let server: RunningServer | undefined;
+  // The server's esptool inherits the environment, so the flash and the cleanup use the simulator's timeouts too.
+  const cfgFile = process.env.ESPTOOL_CFGFILE;
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    try {
+      await server?.close();
+    } finally {
+      if (cfgFile === undefined) delete process.env.ESPTOOL_CFGFILE;
+      else process.env.ESPTOOL_CFGFILE = cfgFile;
+      if (process.env.E2E_KEEP !== "1") await rm(dir, { recursive: true, force: true });
+    }
+  });
+  process.env.ESPTOOL_CFGFILE = join(dir, "esptool.cfg");
+  await writeFile(process.env.ESPTOOL_CFGFILE, ESPTOOL_CFG);
+  const logs: string[] = [];
+  const log = (line: string) => {
+    logs.push(line);
+    if (process.env.E2E_VERBOSE === "1") process.stderr.write(`[server] ${line}\n`);
+  };
+  const logger: Logger = {
+    info: (message) => log(message),
+    warn: (message) => log(`WARNING: ${message}`),
+    error: (message, error) => log(`ERROR: ${message}${error === undefined ? "" : ` ${String(error)}`}`),
+  };
+  const config = {
+    dataDir: dir,
+    host: "127.0.0.1",
+    port: 0,
+    insecureOpen: true,
+    adminSocket: join(dir, "admin.sock"),
+    idleFirmwareDir: IDLE_FIRMWARE_DIR,
+    timesyncDir: join(dir, "timesync"),
+  };
+  const start = (port: number) => startServer({ ...config, port }, { drivers: [new EspDriver()], logger });
+  server = await start(0);
+  /** The server now; set from here on, since a failed start throws out of startFarm. */
+  const current = (): RunningServer => {
+    assert.ok(server, "the server is not running");
+    return server;
+  };
+  // `by` reads its server from the environment, and HOME keeps it off the developer's own config file.
+  const byEnv = () => ({ ...process.env, BOARDYARD_SERVER: current().url, HOME: dir });
+  const byArgs = (args: readonly string[]) => ["packages/cli/src/main.ts", ...args];
+
+  await mkdir(join(dir, "sim-images"));
+  await writeFile(join(dir, "sim-images", "idle.bin"), firmware);
+  const defined = await fetch(`${current().url}/api/v1/sim-boards`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chip, mac, image: "idle.bin" }),
+  });
+  assert.equal(defined.status, 201, await defined.clone().text());
+  const { id: boardId } = SimBoardDefinitionSchema.parse(await defined.json());
+
+  const farm: Farm = {
+    chip,
+    mac,
+    boardId,
+    dir,
+    logs,
+    get server() {
+      return current();
+    },
+    url: () => current().url,
+    by: (args, timeoutMs = 20 * 60_000) =>
+      new Promise((resolve) => {
+        const child = execFile(
+          process.execPath,
+          byArgs(args),
+          { env: byEnv(), timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
+          (error, stdout, stderr) => {
+            const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+            resolve({ code, stdout, stderr });
+          },
+        );
+        children.push(child);
+      }),
+    spawnBy(args) {
+      const child = spawn(process.execPath, byArgs(args), { env: byEnv(), stdio: ["ignore", "pipe", "pipe"] });
+      children.push(child);
+      const process_: ByProcess = {
+        child,
+        stdout: "",
+        stderr: "",
+        exited: new Promise((resolve) => {
+          child.on("close", (code, signal) =>
+            resolve({
+              // A signal gives 128 plus its number, as a shell reports it.
+              code: code ?? (signal === null ? -1 : 128 + constants.signals[signal]),
+              stdout: process_.stdout,
+              stderr: process_.stderr,
+            }),
+          );
+        }),
+        waitFor: (stream, pattern, timeoutMs = 60_000) =>
+          eventually(
+            () => process_[stream].match(pattern) ?? undefined,
+            timeoutMs,
+            () =>
+              `by ${args.join(" ")}: no ${pattern} on ${stream}; stdout:\n${process_.stdout}\nstderr:\n${process_.stderr}`,
+          ),
+      };
+      child.stdout.on("data", (bytes: Buffer) => {
+        process_.stdout += bytes.toString("utf8");
+      });
+      child.stderr.on("data", (bytes: Buffer) => {
+        process_.stderr += bytes.toString("utf8");
+      });
+      return process_;
+    },
+    api: (path, init) => fetch(`${current().url}/api/v1${path}`, init),
+    board: async () => BoardDetailSchema.parse(await (await farm.api(`/boards/${boardId}`)).json()),
+    async lease(id) {
+      // From the list, which, unlike `GET /leases/:id`, also returns an ended lease and is not activity on it.
+      const { leases } = LeaseListSchema.parse(await (await farm.api("/leases?owner=me")).json());
+      const lease = leases.find((each) => each.id === id);
+      assert.ok(lease, `no lease ${id} among ${leases.map((each) => each.id).join(", ")}`);
+      return lease;
+    },
+    async log(leaseId) {
+      const entries: LogEntry[] = [];
+      let since: string | undefined;
+      for (;;) {
+        const query = new URLSearchParams({ format: "lines", ...(since === undefined ? {} : { since }) });
+        const response = await farm.api(`/leases/${leaseId}/log?${query}`);
+        assert.equal(response.status, 200, await response.clone().text());
+        const read = LogReadSchema.parse(await response.json());
+        assert.equal(read.format, "lines");
+        if (read.format !== "lines") return entries;
+        entries.push(...read.entries);
+        if (!read.truncated) return entries;
+        since = read.cursor;
+      }
+    },
+    async waitForBoard(status, timeoutMs = CLEANUP_TIMEOUT_MS) {
+      let last: BoardDetail | undefined;
+      return eventually(
+        async () => {
+          last = await farm.board();
+          return last.status === status ? last : undefined;
+        },
+        timeoutMs,
+        () =>
+          `board ${boardId} is ${last?.status} (${JSON.stringify(last?.unavailableReason)}), not ${status}; server log:\n${logs.slice(-30).join("\n")}`,
+      );
+    },
+    async restart() {
+      const { port } = current();
+      await current().close();
+      server = await start(port);
+    },
+  };
+  return farm;
+}

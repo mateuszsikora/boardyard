@@ -43,3 +43,11 @@ Status: decided
 Plan U14 places the firmware's integration test in esp32sim, which arrives with plan U36. Until then, `firmware/idle/test/qemu_smoke.py` boots the images in the QEMU that ships in the ESP-IDF container and checks the heartbeat and every command on UART0 for esp32, esp32c3 and esp32s3. It needs nothing beyond the container, and while the firmware was written it caught what a build alone would not: a blocking RMT queue that froze the heartbeat, and the failed partition lookup on an esp32s3 with more PSRAM than it can map.
 
 **Rejected:** testing the firmware only on hardware, because CI cannot reach the boards and a broken image would only show up after cleanup flashed it.
+
+## M1 closes without a WS2812 on an esp32c3
+
+Status: decided (#22)
+
+Plan U21 asks the M1 hardware checklist to see `identify` with `led=auto` blink both a WS2812 on GPIO8 of an ESP32-C3-DevKitM-1 and the plain LED on GPIO8 of an ESP32-C3 SuperMini. The farm has no DevKitM-1, and the owner has none. The plain LED on GPIO8 of an esp32c3 blinked and was dark afterwards ([the hardware checklist](../guides/hardware-checklist.md#m1-2026-12-02)), and the WS2812 on GPIO8 of an esp32c6 DevKitC-1 blinked in #47. `led=auto` is the same GPIO8 mode on esp32c3 and esp32c6 ([the heartbeat](../idle-heartbeat-v1.md)), so the WS2812 waveform on GPIO8 has been seen; what stays unseen is that waveform from the esp32c3's own RMT. M1 is closed without it, and the check stays in the checklist for a run on a farm that has such a board.
+
+**Rejected:** keeping M1 open until a DevKitM-1 is bought, because the one remaining difference is the chip's RMT peripheral, which `identify` on the esp32c3 already drives for the plain LED.

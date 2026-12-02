@@ -66,7 +66,7 @@ Durations are written `10` or `10s` (seconds), `500ms`, `5m`, `1.5m` or `2h`.
 
 ### Capture options (`flash`, `reset`, `run`)
 
-A capture records the board's output from before the reset, so it holds the ROM bootloader's banner too ([session logs](serial-logs-user.md)).
+A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too; on native USB it can start later ([session logs](serial-logs-user.md)).
 
 | Option | Meaning |
 |---|---|

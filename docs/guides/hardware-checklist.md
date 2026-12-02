@@ -1,0 +1,155 @@
+# Hardware checklist
+
+For whoever closes a milestone: the checks that only the farm's real hardware can do, a Raspberry Pi 4 with the TP-Link UH720 and real ESP boards, how to run each one, what passes, and the record of each run. No unit test, the esp32sim end-to-end suite or the container smoke test can stand in for them ([the testing guide](testing.md)). Each milestone ends with a passed run of its checks (plan U21 for M1); later milestones add their checks below.
+
+The checks that led up to this list, one unit at a time, with the commands and full outputs, are in [issue #47](https://github.com/mateuszsikora/boardyard/issues/47).
+
+## The farm
+
+- A Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit (Debian 13), the UH720 in one of the Pi's sockets, and the server running in its container as [the install guide](install.md) describes. Write down which of the Pi's sockets the UH720 is in: the slot names depend on it ([boards and slots](../features/boards-user.md#slots)).
+- One device in each of the UH720's seven sockets, with at least an ESP32, an ESP32-S3, an ESP32-C3 and an ESP32-C6 among them, and among those at least one board on a USB-to-UART bridge and one on its native USB (USB-Serial/JTAG) only.
+- A laptop on the same network with `by` ([the CLI](../features/cli-user.md)) from the same commit or release as the server, esptool 5 (`pip install esptool`, which brings pySerial) and the idle firmware images `boardyard-idle-<chip>.bin` (`firmware/idle/dist/`, or the `idle-firmware` artifact of a CI run).
+
+The commands below run on the laptop, with `BOARDYARD_SERVER` set to the Pi's address, unless they start with `docker` or `systemctl`, which run on the Pi. `<board>` is a board ID from `by boards`, `<lease>` a lease ID from `by acquire`.
+
+## M1 checks
+
+### 1. Every socket is a slot
+
+Plug one device into each of the UH720's seven sockets and start the container (or restart it), then read the start of its log: `docker compose logs boardyard`.
+
+Passes when the log has `hub skipped: 1-1, 2109:3431, because it is a hub of the host, whose sockets are not slots`, the USB3 halves of the UH720 as `hub skipped: …, because it is the USB3 half of a hub whose USB2 half could not be matched, and a USB3 port alone is not a slot`, the UH720's two cascaded USB2 hubs as `hub added: …` with seven slots between them, one `device added: slot …` per socket, and `by boards` lists one board per slot.
+
+### 2. Chip and MAC of each chip
+
+For each ESP board:
+
+```sh
+by exec --board <board> -- esptool --port '$BY_PORT' read-mac
+```
+
+Passes when esptool's `Chip type` is the chip `by boards` shows and its `MAC` is the board's fingerprint (`GET /api/v1/boards/<board>`, `fingerprint.value`); on an ESP32-C6, which prints an 8-byte `MAC`, the fingerprint is its `BASE MAC`. This is also the check of esptool through a tunnel from a laptop, on every interface.
+
+### 3. `by run --capture` on each chip
+
+For each chip:
+
+```sh
+by run --board <board> boardyard-idle-<chip>.bin --capture 8s
+```
+
+Passes when `by run` exits 0 after `Flashed <board>: 0x0 (<n> bytes); verified.` and the capture ends with heartbeats `BOARDYARD-IDLE v1 chip=<chip> mac=<the board's MAC> uptime=0 …`, `uptime=1` and on. Write down the interface each capture went through: on a UART bridge the capture starts with the ROM's banner (`ets Jun  8 2016 …` on an ESP32, `ESP-ROM:…` on the others), while on native USB it can start later, in the bootloader's or the application's output ([session logs](../features/serial-logs-user.md)).
+
+### 4. esptool writes through a tunnel from a laptop
+
+On a board on native USB:
+
+```sh
+by exec --board <board> -- esptool --port '$BY_PORT' write-flash 0x0 boardyard-idle-<chip>.bin
+```
+
+Passes when esptool connects without anyone pressing BOOT or EN and prints `Hash of data verified.`
+
+### 5. A native USB board re-enumerates during a lease
+
+On a board on native USB only:
+
+```sh
+by acquire --board <board>                 # prints <lease>
+by attach <lease> --port 47021 &
+esptool --port rfc2217://localhost:47021 --after watchdog-reset chip-id
+esptool --port rfc2217://localhost:47021 chip-id
+by release <lease>
+```
+
+The watchdog reset makes the chip's USB leave the bus and come back. Passes when the container log has `device removed: slot <slot>, …` and `device added: slot <slot>, …` for the same slot, the lease stays `active` (`GET /api/v1/leases/<lease>`), its log (`GET /api/v1/leases/<lease>/log`) has the markers `interface_changed` with `<tty> disconnected` and then `<tty> (usb-serial-jtag)`, and the second esptool connects through the same `by attach` port. The first esptool may end with an error after `Hard resetting with a watchdog...`, when the chip is already gone.
+
+### 6. The emulated power cycle
+
+On a board on a UART bridge and on a board on native USB, in a lease:
+
+```sh
+by power <lease> cycle
+```
+
+Passes when `by` prints `Power cycle on <board> done (emulated: the slot cannot cut power, so the board was reset through RTS); power is unknown.`, and the lease's log has a `reset` marker with detail `run` followed by a heartbeat with `uptime=0` ([power control](../features/power-user.md)).
+
+### 7. A restart during an attached session keeps the application running
+
+Lease a board on a CH340, one on another UART bridge if there is one, and one on native USB, each with `--idle-timeout 10m`. For each, `by attach <lease> --port <port> &`, and a serial reader on that port that keeps the lines, for example `python -m serial.tools.miniterm rfc2217://localhost:<port> 115200`. Then, on the Pi:
+
+```sh
+docker compose restart
+```
+
+Passes when each `by attach` prints `The tunnel to <board> closed (1001: Server shutdown.); reconnecting; …` and then `The tunnel to <board> is open again.`, each reader keeps its connection, the idle firmware's `uptime` goes on counting after the gap without going back to 0 (the board was not reset, which the lease surviving alone would not show), each lease is still `active`, and each lease's log has a `restart` marker with detail `server restarted; what the board sent while it was down was not recorded`. Release the leases afterwards.
+
+### 8. Cleanup returns each board to the idle firmware
+
+After the leases of the checks above end, `docker compose logs boardyard` has `cleanup of <board> (full): done` for each ESP board, and `by boards` shows it `free` ([cleanup](../features/cleanup-user.md)).
+
+### 9. `ping` and `identify` on a board with native USB only
+
+Through the tunnel, with the idle firmware running:
+
+```sh
+by exec --board <board> -- python -m serial.tools.miniterm '$BY_PORT' 115200
+```
+
+Type `ping`, then `identify on 6`, wait 6 s, then `identify off`, each followed by Enter; miniterm does not show what you type, and Ctrl+] quits it. Passes when each command answers `OK`, and the heartbeat says `identify=on` from the next second and `identify=off` after 6 s ([the heartbeat](../idle-heartbeat-v1.md)). Then, with the board free:
+
+```sh
+docker exec boardyard boardyard admin board identify <board> --seconds 5
+```
+
+Passes when it prints `Board <board> is blinking (led=auto) in slot <slot>.` and exits 0.
+
+### 10. `identify` on GPIO8 of the ESP32-C3 boards
+
+With `docker exec boardyard boardyard admin board identify <board> --seconds 10`, look at each ESP32-C3 board the farm has: an ESP32-C3-DevKitM-1 blinks its WS2812, and an ESP32-C3 SuperMini its plain LED, both on GPIO8; both are dark when the 10 s are over.
+
+### 11. Restarting systemd-timesyncd
+
+On the Pi:
+
+```sh
+systemctl restart systemd-timesyncd
+docker exec boardyard ls -la /run/systemd/timesync/
+docker compose restart
+docker exec boardyard ls -la /run/systemd/timesync/
+docker compose logs --since 1m boardyard | grep clock
+```
+
+systemd-timesyncd removes its directory when it stops and creates a new one when it starts. With the reference `docker-compose.yml`, which bind-mounts the directory, the container keeps showing the removed, empty directory until it restarts ([the server](../features/server-user.md#configuration), `BOARDYARD_TIMESYNC_DIR`). Passes when, after `docker compose restart`, the container's directory has `synchronized` again and the log has `clock: trusted (synchronized); …`. The first listing shows an empty directory; a container that still showed `synchronized` there would mean the mount had changed.
+
+## Results
+
+### M1, 2026-12-02
+
+The server was the image built from `main` at 2f86ed1 (`boardyard 0.0.0`; no release existed yet) with `docker build -f docker/Dockerfile`, on Docker 29.10.1 with Compose 5.8.1, started with the reference `docker-compose.yml` on a new volume. The laptop was a MacBook with macOS 27.0, Node 24.22, `by` from the same commit, and esptool 5.7.0 on Python 3.14; it reached the Pi by its address, from another subnet of the same network. Raspberry Pi 4 Model B Rev 1.4, Debian 13, kernel 6.18.50+rpt-rpi-v8, the UH720 in the Pi's socket 2.
+
+| Slot | Board | Chip | Interface |
+|---|---|---|---|
+| `1-1.2.1:1` | `esp32-8e97f7`, a LOLIN32 | ESP32-D0WDQ6 rev 1.0, 4 MB flash | `uart`, CH340 (`1a86:7523`), `/dev/ttyUSB0` |
+| `1-1.2.1:2` | `c6-19f7ac` | ESP32-C6FH4 rev 0.2, 4 MB flash | `usb-serial-jtag` only, `/dev/ttyACM1` |
+| `1-1.2.1:3` | `c3-8b7f44`, a plain LED on GPIO8 | ESP32-C3 rev 0.4, 4 MB flash | `usb-serial-jtag` only, `/dev/ttyACM2` |
+| `1-1.2.1:4` | `s3-495f70` | ESP32-S3 rev 0.2, 16 MB flash, 8 MB PSRAM | `uart`, CH343 (`1a86:55d3`, driver `cdc_acm`), `/dev/ttyACM3` |
+| `1-1.2:2` | `esp32-1ea3c5` | ESP32-D0WDQ6 rev 1.0, 4 MB flash | `uart`, CH340, `/dev/ttyUSB2` |
+| `1-1.2:3` | `serial-e06097`, generic-serial | an ESP8266, which the esp driver refuses | `uart`, CH340, `/dev/ttyUSB1` |
+| `1-1.2:4` | `serial-48e22f`, generic-serial | an Arduino Uno R3 (`2341:0043`) | `usb-cdc`, `/dev/ttyACM0` |
+
+| Check | Result |
+|---|---|
+| 1. Every socket is a slot | Passed. `hub added: 1-1.2, 0bda:5411, slots 1-1.2:2, 1-1.2:3, 1-1.2:4` and `hub added: 1-1.2.1, 0bda:5411, slots 1-1.2.1:1, 1-1.2.1:2, 1-1.2.1:3, 1-1.2.1:4`, `hub skipped` for `1-1`, `2-2` and `2-2.1`, and seven `device added` lines, one per slot. The ESP8266 was logged as `WARNING: probe of /dev/ttyUSB1 in slot 1-1.2:3 by the esp driver failed: esptool flash-id found an esp8266; the esp driver takes ESP32 chips only, whose eFuses espefuse reads` and became a generic-serial board. |
+| 2. Chip and MAC | Passed on all five ESP boards: esptool's chip and MAC equal the board list's (`7c:0c:5f:d1:42:d8`, the `BASE MAC`, on the ESP32-C6). Each `by exec` took 11 to 13 s from the lease to its release. |
+| 3. `by run --capture` | Passed on the ESP32 (`esp32-8e97f7`, UART, CH340), the ESP32-S3 (UART, CH343), the ESP32-C3 and the ESP32-C6 (both USB-Serial/JTAG). The UART captures start with the ROM's banner (`ets Jun  8 2016 00:22:57`, `ESP-ROM:esp32s3-20210327`); the ESP32-C3's starts in the bootloader's output with a line spliced from two, `I (112) esp_image: segment 4: paddr=00042114 vaddr=40384120 size 0001C710 (113 KiB): Retention RAM`, and the ESP32-C6's at the application's `I (262) boardyard-idle: flash self-test of sector 9 of 16: ok`, so on native USB the capture lost the ROM's output and, on the ESP32-C3, part of the bootloader's. The ESP32-S3 reports `psram=8MB`, and the board got the tag `psram`. |
+| 4. esptool writes through a tunnel | Passed on the ESP32-C6: `Wrote 286240 bytes (128801 compressed) at 0x00000000 in 2.5 seconds (900.1 kbit/s).` and `Hash of data verified.` |
+| 5. Re-enumeration during a lease | Passed on the ESP32-C3. The port was gone for 0.47 s (`interface_changed` `/dev/ttyACM2 disconnected`, then `/dev/ttyACM2 (usb-serial-jtag)`), the lease stayed `active`, and `chip-id` through the same `by attach` port read the MAC afterwards. The first esptool ended with `A fatal error occurred: Invalid head of packet (0x42): Possible serial noise or corruption.` after `Hard resetting with a watchdog...`: what it read was the first byte of the firmware's heartbeat. |
+| 6. Emulated power cycle | Passed on the ESP32-C3 (native USB) and the ESP32 `esp32-1ea3c5` (CH340): `by` printed `Power cycle on c3-8b7f44 done (emulated: the slot cannot cut power, so the board was reset through RTS); power is unknown.` and the same for `esp32-1ea3c5`, each lease's log has a `reset` marker `run`, and the ESP32's heartbeat from `uptime=0` 3.2 s after the marker. |
+| 7. Restart during an attached session | Passed on the ESP32 (CH340), the ESP32-S3 (CH343) and the ESP32-C6 (native USB), with a pySerial reader on each `by attach` port that timestamped each line. The readers saw no error and a gap of 9 s, after which `uptime` went on (136 then 145 on the ESP32, 118 then 127 on the ESP32-S3, 105 then 114 on the ESP32-C6). `docker compose restart` took 1 s and the container was `healthy` 8 s after it. The three leases stayed `active`, and each log has the `restart` marker. After the restart the server probed the free ESP32 on a CH340 and the ESP8266 again, which resets them, because a bridge without a USB serial number proves no fingerprint ([boards](../features/boards-technical.md#a-device-appears), rule 5); the leased ESP32 on a CH340 was matched by its slot without a probe (rule 2). |
+| 8. Cleanup | Passed: every lease above ended with `cleanup of <board> (full): done`, and every board was `free` again. |
+| 9. `ping` and `identify` on native USB | Passed on the ESP32-C3 and the ESP32-C6: `OK` to each command, `identify=on` for 6 heartbeats and `identify=off` after. `admin board identify` printed `Board c3-8b7f44 is blinking (led=auto) in slot 1-1.2.1:3.` and the same for the ESP32-C6, exit 0. Run again on the ESP32-C3 with the `miniterm` command above: the same answers. |
+| 10. `identify` on GPIO8 of the ESP32-C3 boards | Passed on the farm's only ESP32-C3. On the ESP32-C3 with a plain LED (`c3-8b7f44`), `boardyard admin board identify c3-8b7f44 --seconds 15` printed `Board c3-8b7f44 is blinking (led=auto) in slot 1-1.2.1:3.`, and the owner saw the LED blink and then go dark (19:16, through the farm's server outside the container, `main` at 708fae0, as the container was stopped by then). The farm has no ESP32-C3-DevKitM-1, so its WS2812 was not checked ([the decision](../decisions/firmware.md#m1-closes-without-a-ws2812-on-an-esp32c3)). |
+| 11. Restarting systemd-timesyncd | Passed as described in the check: `systemctl restart systemd-timesyncd` worked for the Pi's user without `sudo`, the host's directory got a new inode while the container kept the old one, empty and with a link count of 0, and after `docker compose restart` the container saw `synchronized` and logged `clock: trusted (synchronized); deadlines of 0 restored leases enforced`. The plan's wording, that the container still sees the file after the restart of systemd-timesyncd, does not hold ([the decision](../decisions/server.md#a-restart-of-systemd-timesyncd-needs-a-restart-of-the-container)). |
+
+Verdict: M1 is closed. All eleven checks passed; check 10 only on the ESP32-C3 with a plain LED, because the farm has no ESP32-C3-DevKitM-1 ([the decision](../decisions/firmware.md#m1-closes-without-a-ws2812-on-an-esp32c3)).

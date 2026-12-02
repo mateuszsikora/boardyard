@@ -17,6 +17,18 @@ Two host services open new serial devices before the farm can, and break flashin
 
 Check with `dpkg -l modemmanager brltty`: the farm's Raspberry Pi 4 with Raspberry Pi OS Lite (Debian 13) has neither, while desktop installations often have both.
 
+## The host name
+
+`by` looks for the farm at `boardyard.local` unless told otherwise ([the CLI](../features/cli-user.md#point-by-at-the-farm)). Raspberry Pi OS runs Avahi, which publishes the host's name to the local network as `<host name>.local`, so naming the Pi `boardyard` is all it takes:
+
+```bash
+sudo hostnamectl set-hostname boardyard
+```
+
+Or enter `boardyard` as the host name in Raspberry Pi Imager's OS customisation before you write the card. On a card Raspberry Pi Imager wrote, cloud-init sets the host name from the card's `user-data` at boot, but keeps a name changed by hand (its log says `assuming user maintained hostname`).
+
+mDNS reaches only the Pi's own network segment. A laptop in another subnet, or a network that filters multicast, needs the Pi's address instead: `BOARDYARD_SERVER=192.168.1.20`, for example.
+
 ## Installing
 
 The image is published to the GitHub Container Registry as `ghcr.io/mateuszsikora/boardyard`. While the repository is private, its images are private too: log in once on the host with a GitHub personal access token that has the `read:packages` scope:
@@ -117,3 +129,5 @@ Without an image the build stops with `firmware/idle/dist/boardyard-idle-<chip>.
 - [The server](../features/server-user.md): its settings and the messages it stops with.
 - [Boards and slots](../features/boards-user.md): what the farm does when boards are plugged in.
 - [The development guide](development.md#releases): how the image and the releases are built.
+- [Host setup](host-setup.md): the hardware watchdog, `/data` on a USB SSD and a read-only root, all optional.
+- [The hardware checklist](hardware-checklist.md): the checks of a farm on real hardware, and their results.

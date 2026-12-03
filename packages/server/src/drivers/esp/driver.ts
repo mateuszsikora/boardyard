@@ -229,9 +229,20 @@ export class EspDriver implements Driver {
     );
   }
 
-  /** `espefuse summary --format json`, as a dump of each eFuse's raw value (parseEfuseSummary). */
+  /**
+   * `espefuse summary --format json`, as a dump of each eFuse's raw value (parseEfuseSummary). espefuse 5 closes
+   * the port before its `--after` reset, and a watchdog reset writes the chip's registers through that port, so
+   * `--after watchdog-reset` fails with pySerial's `PortNotOpenError` once the summary is written. Where the reset
+   * out of the bootloader is a watchdog reset (`usb-cdc`), espefuse leaves the chip in the bootloader
+   * (`--after no-reset`) and the driver's reset, an esptool run, starts the firmware again.
+   */
   async readEfuse(target: DriverTarget, call: DriverCall): Promise<Record<string, string>> {
-    const strategy = resetStrategy(target.device.interfaceType);
-    return this.#esptool.readEfuse(target.port, strategy.before, strategy.hardReset, "readEfuse", call.signal);
+    const { interfaceType } = target.device;
+    const strategy = resetStrategy(interfaceType);
+    const watchdog = strategy.hardReset === "watchdog-reset";
+    const after = watchdog ? "no-reset" : strategy.hardReset;
+    const dump = await this.#esptool.readEfuse(target.port, strategy.before, after, "readEfuse", call.signal);
+    if (watchdog) await this.#esptool.run(resetInvocation("run", target.port, interfaceType), "readEfuse", call.signal);
+    return dump;
   }
 }

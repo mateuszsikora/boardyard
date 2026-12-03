@@ -33,7 +33,7 @@ device removed: slot 1-2.1:3, /dev/ttyUSB0, 10c4:ea60, serial 0001, uart (USB 1-
 | `usb-serial-jtag` | The native USB of an ESP32-S3, -C3 or -C6 (`303a:1001`). |
 | `usb-cdc` | Any other USB serial device, for example firmware that brings its own USB stack. |
 
-A board with two USB connectors plugged into two sockets (an ESP32-S3 DevKitC on its UART and its native USB) shows as two devices, one in each slot. A board whose native USB resets is logged as removed and added again.
+A board with two USB connectors plugged into two sockets (an ESP32-S3 DevKitC on its UART and its native USB) shows as two devices, one in each slot. A board whose native USB resets is logged as removed and added again. During a cleanup, and for a reset the agent's esptool asks for through the tunnel, the server waits up to 10 seconds for such a board to come back and goes on with the device it came back as (`POST /leases/<id>/reset` and flash refuse the board while it is away, with `board_busy_operation`, or `board_unavailable` while its port is not open yet): an ESP32-S3 whose firmware has its console on the native USB (`usb-cdc`, `303a:0009`) leaves the bus at each reset and often comes back as another `ttyACM`.
 
 A device that is not in a slot is logged once, for example `device ignored: /dev/ttyUSB1, 0403:6001 at USB path 1-3, because it is not in a hub port`, or `… because it is in a socket of the host` in a socket of a Raspberry Pi 4. A device without a serial port (a USB stick) is not logged.
 

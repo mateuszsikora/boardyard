@@ -225,6 +225,50 @@ it("completes one USB-JTAG reset when RTS is released on a resumed connection", 
   resumed.close();
 });
 
+it("answers the next client's baud rate while the previous client's USB-JTAG reset holds the tty", async () => {
+  // #87: esptool's hard reset at the end of one run becomes a driver reset that holds the tty for a second or more,
+  // and pySerial opens the next run's rfc2217:// port at 9600 before it takes esptool's 115200.
+  const { connect, driver, port, transports } = await setup();
+  const gate = Promise.withResolvers<void>();
+  const reset = vi.spyOn(driver, "reset").mockImplementationOnce(async () => gate.promise);
+  const first = connect("alice");
+  await once(first, "open");
+  const released = Promise.withResolvers<void>();
+  first.on("message", (raw) => {
+    if (Buffer.from(raw as Buffer).equals(Buffer.from([255, 250, 44, 105, 12, 255, 240]))) released.resolve();
+  });
+  first.send(Buffer.from([255, 250, 44, 5, 11, 255, 240, 255, 250, 44, 5, 12, 255, 240]));
+  await released.promise;
+  await eventually(() => reset.mock.calls.length === 1 && port.state === "yielded");
+  const closed = once(first, "close");
+  first.close();
+  await closed;
+
+  const next = connect("alice");
+  const answers: Buffer[] = [];
+  next.on("message", (raw) => {
+    const bytes = Buffer.from(raw as Buffer);
+    if (bytes[3] === 101) answers.push(bytes);
+  });
+  await once(next, "open");
+  // 460800 differs from the rate the port had, so the reopen shows that it opens at the kept rate.
+  for (const rate of [9600, 115200, 460800]) {
+    const value = Buffer.alloc(4);
+    value.writeUInt32BE(rate);
+    next.send(Buffer.from([255, 250, 44, 1, ...value, 255, 240]));
+  }
+  await eventually(() => answers.length === 3);
+  expect(answers.map((answer) => answer.readUInt32BE(4))).toEqual([9600, 115200, 460800]);
+  expect(port.state).toBe("yielded");
+  gate.resolve();
+  await eventually(() => port.state === "open");
+  expect(transports.calls.filter((call) => call.op === "open").map((call) => call.op === "open" && call.baud)).toEqual([
+    115200, 460800,
+  ]);
+  next.close();
+  reset.mockRestore();
+});
+
 it("resets a UART board with the driver's lines on the open port and holds the agent's writes until it ends", async () => {
   const clock = new FakeClock();
   const { connect, driver, port, transports } = await setup(undefined, clock);

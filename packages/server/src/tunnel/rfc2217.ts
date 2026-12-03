@@ -146,9 +146,12 @@ export class Rfc2217 {
     if (value === undefined) return;
     if (command === 1 && this.#sub.length === 6) {
       const rate = Buffer.from(this.#sub).readUInt32BE(2);
-      if (rate && this.io.acceptsInput?.() !== false) this.io.endpoint.setBaud(rate);
+      // While the lease is busy, the rate is dropped like any agent control change and answered as asked, as
+      // SET-CONTROL is: pySerial treats an answer with another rate as fatal. Rate 0 asks for the current one.
+      const dropped = this.io.acceptsInput?.() === false;
+      if (rate && !dropped) this.io.endpoint.setBaud(rate);
       const ack = Buffer.alloc(4);
-      ack.writeUInt32BE(this.io.endpoint.baud);
+      ack.writeUInt32BE(rate && dropped ? rate : this.io.endpoint.baud);
       this.#reply(101, [...ack]);
     } else if (this.#sub.length === 3) {
       // The physical transport opens at 8N1 with no flow control.

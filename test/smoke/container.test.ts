@@ -1,9 +1,9 @@
-// The container smoke test (plan U20, U22): starts the built image with an empty volume and checks what a farm needs
-// before any board is plugged in: it serves /healthz and /api/version with the repository's version, asks for the
-// owner account (first run) and refuses the API without credentials, creates the account and a token and deletes the
-// token the way the user document says, carries esptool 5 and the four idle images, keeps its auth secret in /data,
-// and answers `boardyard admin`. Run with `BOARDYARD_IMAGE=<image> pnpm test:smoke`; without BOARDYARD_IMAGE it is
-// skipped.
+// The container smoke test (plan U20, U22, U24): starts the built image with an empty volume and checks what a farm
+// needs before any board is plugged in: it serves /healthz and /api/version with the repository's version, asks for
+// the owner account (first run) and refuses the API without credentials, serves the web UI and its script, creates
+// the account and a token and deletes the token the way the user document says, carries esptool 5 and the four idle
+// images, keeps its auth secret in /data, and answers `boardyard admin`. Run with
+// `BOARDYARD_IMAGE=<image> pnpm test:smoke`; without BOARDYARD_IMAGE it is skipped.
 // Described in docs/guides/install.md and docs/guides/development.md.
 
 import assert from "node:assert/strict";
@@ -86,6 +86,20 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   const boards = await fetch(`${base}/api/v1/boards`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   assert.equal(boards.status, 401);
   assert.equal(((await boards.json()) as { error: { code: string } }).error.code, "unauthorized");
+
+  // The web UI (plan U24): its page on every page path, and the script it loads, under the security headers.
+  for (const path of ["/", "/login"]) {
+    const page = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    assert.equal(page.status, 200, path);
+    assert.match(page.headers.get("content-type") ?? "", /^text\/html/, path);
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'self'/, path);
+    const html = await page.text();
+    const script = /<script type="module" crossorigin src="(\/assets\/[^"]+\.js)">/.exec(html)?.[1];
+    assert.ok(script, `${path} names no script: ${html}`);
+    const asset = await fetch(`${base}${script}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    assert.equal(asset.status, 200, script);
+    assert.match(asset.headers.get("cache-control") ?? "", /immutable/, script);
+  }
 
   const esptool = await dockerOk(["exec", name, "esptool", "version"]);
   assert.match(esptool, /^5\.\d+\.\d+/m);

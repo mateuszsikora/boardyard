@@ -52,7 +52,7 @@ Then, in a directory of its own on the host:
    docker compose up -d
    ```
 
-4. Create the owner account: on a fresh data volume, send the first-run request with `curl` as [first run](../features/auth-user.md#first-run-creating-the-owner-account) shows (there is no web UI yet; it arrives with plan U24). Then create a token for each agent ([agent tokens](../features/auth-user.md#agent-tokens)).
+4. Create the owner account: on a fresh data volume, open `http://boardyard.local` (or `http://<host>`) in a browser, which shows the account creation screen ([the web UI](../features/web-ui-user.md#creating-the-owner-account)); without a browser, send the first-run request with `curl` as [first run](../features/auth-user.md#first-run-creating-the-owner-account) shows. Then create a token for each agent ([agent tokens](../features/auth-user.md#agent-tokens)).
 
 The server listens on the host's port 80, so `http://<host>/healthz` answers `{"status":"ok"}`, and `docker compose ps` shows the container as `healthy` within about 30 seconds. `docker compose logs boardyard` shows the server's log: the hubs and serial devices it found, then `boardyard <version> listening on http://0.0.0.0:80; admin socket /data/admin.sock`. Every API route but `/healthz`, `/api/version`, first run and sign-in needs the owner's session or a token.
 
@@ -107,12 +107,13 @@ The new server migrates the database at startup, after copying it into `backups/
 | Path in the image | What it is |
 |---|---|
 | `/app` | The server: `package.json`, `pnpm-workspace.yaml`, `packages/shared`, `packages/server` (`src` and the `drizzle` migrations) and the production `node_modules`, in the workspace layout, so Node runs the TypeScript sources as in a working copy. |
+| `/app/packages/web/dist` | The web UI as `vite build` wrote it (`index.html`, `favicon.svg`, `assets/`), which the server serves on its port ([the web UI](../features/web-ui-user.md)). A build stage of its own makes it, on the build machine's architecture; Vite and the web package's dependencies stay in that stage. |
 | `/app/firmware/idle/dist/boardyard-idle-<chip>.bin` | The idle firmware images for esp32, esp32s3, esp32c3 and esp32c6, where the server looks for them by default (`BOARDYARD_IDLE_FIRMWARE_DIR`, [cleanup](../features/cleanup-user.md)). |
 | `/opt/esptool` | A Python 3.13 virtual environment with esptool 5.7.0 (`esptool`, `espefuse`), every package pinned by hash in `docker/esptool-requirements.txt` (and its build backend in `docker/esptool-build-requirements.txt`); its `bin` is first on `PATH`. |
 | `/usr/bin/udevadm` | From Debian's `udev` package, for device events. |
 | `/usr/local/bin/boardyard` | `exec node /app/packages/server/src/main.ts "$@"`: the `boardyard` command of [the server](../features/server-user.md). |
 
-The entry point is `boardyard` with the argument `serve`, so `docker run <image> admin status` runs another command instead. The image declares the volume `/data` (the server's default `BOARDYARD_DATA_DIR`) and port 80. It runs as root, which port 80 and the device nodes need ([the decision](../decisions/server.md#the-server-listens-on-port-80-by-default)). The web UI is not in the image yet: the web package has no build until plan U24.
+The entry point is `boardyard` with the argument `serve`, so `docker run <image> admin status` runs another command instead. The image declares the volume `/data` (the server's default `BOARDYARD_DATA_DIR`) and port 80. It runs as root, which port 80 and the device nodes need ([the decision](../decisions/server.md#the-server-listens-on-port-80-by-default)).
 
 To build an image yourself, put the idle images into `firmware/idle/dist/` first (`firmware/idle/build.sh`, or the `idle-firmware` artifact of a CI run), then, from the repository root:
 

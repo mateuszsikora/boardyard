@@ -4,7 +4,7 @@ Who may call the boardyard server, and with which rights. The farm has one accou
 
 ## First run: creating the owner account
 
-On a fresh install the user table is empty, and the owner creates the account with one request. There is no web UI yet (it arrives with plan U24, and will show an account creation screen sending the same request), so today `curl` does it:
+On a fresh install the user table is empty, and the owner creates the account with one request. Open the farm in a browser (`http://boardyard.local`): every page goes to the account creation screen, which sends it ([the web UI](web-ui-user.md#creating-the-owner-account)). Without a browser, `curl` sends the same request:
 
 ```bash
 curl -i http://boardyard.local/api/v1/first-run \
@@ -18,7 +18,7 @@ There is one account. Once it exists, the server refuses to create another, what
 
 ## Signing in
 
-`POST /api/v1/auth/sign-in/email` with `{"email", "password"}` signs the owner in (with `curl` today; the web UI's login screen from plan U24). The session lasts 30 days and extends itself while you use it. `POST /api/v1/auth/sign-out` ends it.
+`POST /api/v1/auth/sign-in/email` with `{"email", "password"}` signs the owner in; the web UI's sign-in screen sends it ([the web UI](web-ui-user.md#signing-in-and-out)). The session lasts 30 days and extends itself while you use it. `POST /api/v1/auth/sign-out` ends it.
 
 - A wrong email or password is answered `401` (`Invalid email or password`), after a pause of a second.
 - After five failed attempts within a minute from one address (for IPv6, from one /64 network, since a device may change its address within it; on a home network that is usually the whole LAN, so another device's failed attempts can block sign-in over IPv6 for the minute, while IPv4 still works), the server refuses sign-in from it until the minute is over: `429`, `Too many sign-in attempts from <address>; try again in <n> s.`, with a `Retry-After` header. The right password is refused too during that time.
@@ -46,7 +46,7 @@ Agents authenticate with an API token sent as `Authorization: Bearer <token>`; `
 
 ### Creating a token
 
-Until the web UI's token screen exists (plan U24), the owner creates a token with the session cookie, for example the one `curl -i` printed at first run:
+The web UI has no token screen yet, so the owner creates a token with the session cookie, for example the one `curl -i` printed at first run:
 
 ```bash
 curl http://boardyard.local/api/v1/tokens \

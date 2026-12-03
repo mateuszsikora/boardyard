@@ -18,6 +18,7 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 | Slot power control | [power-user.md](power-user.md) | [power-technical.md](power-technical.md) | `packages/server/src/power/` |
 | Agent CLI (`by`) | [cli-user.md](cli-user.md) | [cli-technical.md](cli-technical.md) | `packages/cli/src/` (except `mcp/`) |
 | Cleanup, board health and idle firmware | [cleanup-user.md](cleanup-user.md) | [cleanup-technical.md](cleanup-technical.md) | `packages/server/src/cleanup/`, `firmware/idle/` |
+| Web UI | [web-ui-user.md](web-ui-user.md) | [web-ui-technical.md](web-ui-technical.md) | `packages/web/src/`, `packages/web/index.html`, `packages/web/vite.config.ts` |
 
 Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
 

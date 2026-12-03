@@ -277,6 +277,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       drivers,
       clock,
       logger,
+      refresh: async () => {
+        await options.devices?.scan?.();
+      },
     });
     boards = registry;
     const serial = new LeaseRecordings({
@@ -318,8 +321,15 @@ export async function startServer(config: Config, options: StartOptions = {}): P
             30_000,
             (driver, preferred, call) => {
               if (slotId) return driver.reset(preferred, call);
+              // The port's USB interface, by USB path and interface number: a board that re-enumerated while the
+              // reset waited for it is on a new tty, which the port may not have taken yet.
               const device = registry.interfaceOf(boardId, port.device.interfaceType);
-              if (!device || device.tty !== port.device.tty) throw new Error("The tunnel interface disappeared.");
+              if (
+                !device ||
+                device.usbPath !== port.device.usbPath ||
+                device.interfaceNumber !== port.device.interfaceNumber
+              )
+                throw new Error("The tunnel interface disappeared.");
               const target = { port: device.tty, device };
               return kind === "bootloader" ? driver.enterBootloader(target, call) : driver.reset(target, call);
             },

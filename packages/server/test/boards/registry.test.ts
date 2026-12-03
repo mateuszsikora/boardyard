@@ -2,7 +2,7 @@ import type { Board, BoardStatus, FarmEvent } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { boardIdFor, REENUMERATION_GRACE_MS } from "../../src/boards/identity.ts";
-import { BoardRegistry, PROBE_TIMEOUT_MS } from "../../src/boards/registry.ts";
+import { BoardRegistry, PROBE_TIMEOUT_MS, REFRESH_TIMEOUT_MS } from "../../src/boards/registry.ts";
 import { board, boardInterface, boardSettings, event, lease as leaseTable } from "../../src/db/schema.ts";
 import { FakeDeviceSource, type FakePlug } from "../../src/devices/fake-source.ts";
 import type { Driver } from "../../src/drivers/contract.ts";
@@ -41,6 +41,7 @@ async function farm(
   options: {
     drivers?: (fake: FakeDriver) => Driver[];
     before?: (source: FakeDeviceSource, fake: FakeDriver) => void;
+    refresh?: () => Promise<void>;
   } = {},
 ) {
   const base = await setup();
@@ -52,6 +53,7 @@ async function farm(
     drivers: new DriverRegistry(options.drivers?.(fake) ?? [fake]),
     clock: base.clock,
     logger,
+    ...(options.refresh === undefined ? {} : { refresh: options.refresh }),
   });
   const source = FakeDeviceSource.uh720();
   options.before?.(source, fake);
@@ -850,5 +852,102 @@ describe("cleanup's hooks (plan U15)", () => {
     done();
     expect(f.only().status).toBe("free");
     expect(f.registry.preferredInterface(id)?.tty).toBe("/dev/ttyUSB1");
+  });
+
+  it("starts an operation on a board away in its window once it is back, on the tty it came back as", async () => {
+    const f = await farm();
+    const cdc = (tty: string) => nativeC6({ pid: "0009", serial: S3_MAC, tty });
+    f.fake.answer("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.plug(cdc("ttyACM0"));
+    const { id } = f.only();
+    expect(f.registry.interfaceOf(id, "usb-cdc")?.tty).toBe("/dev/ttyACM0");
+    const done = f.registry.busy(id);
+    await f.unplug("1-2.2");
+    const ports: string[] = [];
+    const operation = f.registry.operate(id, "readEfuse", 30_000, async (_driver, target) => {
+      ports.push(target.port);
+    });
+    await flush();
+    expect(ports).toEqual([]);
+    await f.plug(cdc("ttyACM4"));
+    await operation;
+    done();
+    expect(ports).toEqual(["/dev/ttyACM4"]);
+    expect(f.only().status).toBe("free");
+  });
+
+  it("refreshes the devices before an operation, so a removal not reported yet is waited for", async () => {
+    // The Linux source reports a change only after its settle delay: the reset at the end of the previous
+    // operation took the port away, and the registry learns of it from the refresh the next operation starts with.
+    let lagging: (() => void) | undefined;
+    const f = await farm({
+      refresh: async () => {
+        lagging?.();
+        lagging = undefined;
+      },
+    });
+    const cdc = (tty: string) => nativeC6({ pid: "0009", serial: S3_MAC, tty });
+    f.fake.answer("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.plug(cdc("ttyACM0"));
+    const { id } = f.only();
+    const done = f.registry.busy(id);
+    lagging = () => {
+      f.source.unplug("1-2.2");
+      setTimeout(() => f.source.plug(cdc("ttyACM4")), 20);
+    };
+    const ports: string[] = [];
+    await f.registry.operate(id, "readEfuse", 30_000, async (_driver, target) => {
+      ports.push(target.port);
+    });
+    done();
+    expect(ports).toEqual(["/dev/ttyACM4"]);
+    expect(f.only().status).toBe("free");
+    expect(f.ofType("board.removed")).toEqual([]);
+  });
+
+  it("ends an operation whose device scan afterwards hangs, after REFRESH_TIMEOUT_MS, with a warning", async () => {
+    let hang = false;
+    const f = await farm({ refresh: () => (hang ? new Promise<void>(() => {}) : Promise.resolve()) });
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const { id } = f.only();
+    let ended = false;
+    const operation = f.registry
+      .operate(id, "reset", 30_000, async () => {
+        hang = true;
+      })
+      .then(() => {
+        ended = true;
+      });
+    await flush();
+    expect(ended).toBe(false);
+    f.clock.advance(REFRESH_TIMEOUT_MS);
+    await operation;
+    expect(f.logger.lines.map((line) => line.message)).toContain(
+      "board registry: the device scan after reset did not end within 2 s; the operation ends without it",
+    );
+  });
+
+  it("fails an operation waiting for a board whose window ends, or past its own deadline", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const { id } = f.only();
+    const done = f.registry.busy(id);
+    await f.unplug("1-2.1.3");
+    const run = async () => {};
+    const late = f.registry.operate(id, "reset", 5_000, run).catch((error: unknown) => error);
+    const away = f.registry.operate(id, "readEfuse", 30_000, run).catch((error: unknown) => error);
+    await f.advance(5_000);
+    expect(await late).toMatchObject({ kind: "timeout", message: "reset did not finish within 5 s" });
+    await f.advance(REENUMERATION_GRACE_MS - 5_000);
+    expect(await away).toMatchObject({ kind: "failed", message: `board ${id} has no interface present` });
+    expect(f.only().status).toBe("offline");
+    // Without a window, an operation fails at once.
+    await expect(f.registry.operate(id, "reset", 30_000, run)).rejects.toMatchObject({
+      kind: "failed",
+      message: `board ${id} has no interface present`,
+    });
+    done();
   });
 });

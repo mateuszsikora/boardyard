@@ -40,6 +40,11 @@ export interface DeviceSource {
   stop(): Promise<void>;
   /** The topology after the last scan. */
   readonly topology: Topology;
+  /**
+   * Scans now and delivers the events since the last scan before it resolves, for a source that reports changes
+   * only after a delay (the Linux source's settle time). A source that delivers every change at once has none.
+   */
+  scan?(): Promise<void>;
 }
 
 const hubKey = (hub: HubInfo) =>

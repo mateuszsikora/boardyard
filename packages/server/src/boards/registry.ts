@@ -49,6 +49,12 @@ export const PROBE_TIMEOUT_MS = 30_000;
 /** How long reading the eFuse baseline may take (plan R33). */
 export const EFUSE_TIMEOUT_MS = 30_000;
 
+/**
+ * How long an operation waits for the device scan after it, past its own deadline (plan R33): a sysfs scan takes
+ * milliseconds, and one that hangs must not keep the operation from ending.
+ */
+export const REFRESH_TIMEOUT_MS = 2_000;
+
 /** Bigger than any number of fingerprints whose IDs collide; reaching it is a bug. */
 const MAX_ID_ATTEMPTS = 1000;
 
@@ -73,6 +79,12 @@ export type BoardRegistryOptions = {
   probeTimeoutMs?: number;
   efuseTimeoutMs?: number;
   graceMs?: number;
+  /**
+   * Brings the registry up to date with the USB devices before each driver operation (`LinuxDeviceSource.scan`),
+   * so a reset at the end of the previous operation, which the source reports only after its settle delay, is
+   * known before the next one picks the board's interface.
+   */
+  refresh?: () => Promise<void>;
 };
 
 /** A device waiting for its probe, or being probed. */
@@ -192,6 +204,8 @@ export class BoardRegistry implements BoardPresence {
   readonly #windows: Window[] = [];
   /** Driver operations running per board. */
   readonly #operations = new Map<string, number>();
+  /** Driver operations waiting for an interface of their board to come back (#presentInterface). */
+  readonly #presenceWaiters = new Set<() => void>();
   #running: Promise<void> | null = null;
   #stopped = false;
   /** Aborts the registry's own driver operations (the eFuse baseline) on `stop`. */
@@ -199,10 +213,12 @@ export class BoardRegistry implements BoardPresence {
 
   readonly #verifyLateReturn: BoardRegistryOptions["verifyLateReturn"];
   readonly #onInterface: BoardRegistryOptions["onInterface"];
+  readonly #refresh: BoardRegistryOptions["refresh"];
 
   constructor(options: BoardRegistryOptions) {
     this.#verifyLateReturn = options.verifyLateReturn;
     this.#onInterface = options.onInterface;
+    this.#refresh = options.refresh;
     this.#repo = options.repo;
     this.#engine = options.engine;
     this.#drivers = options.drivers;
@@ -348,12 +364,17 @@ export class BoardRegistry implements BoardPresence {
     }
     for (const tracked of this.#devices.values()) if (tracked.kind === "probe") tracked.entry.controller.abort();
     this.#queue.splice(0);
+    this.#presenceChanged();
   }
 
   /**
    * Runs a driver operation on a board's preferred interface with a deadline `timeoutMs` away (plan R33). While it
    * runs, a removed interface of the board waits 10 s before it counts as removed, because the operation may reset
-   * the board (plan KTD4). Rejects with a DriverError on timeout or failure, and when no interface is present.
+   * the board (plan KTD4). It starts and ends with `refresh`, so a reset at the end of the operation before (a
+   * cleanup's previous step) or of this one, which the device source reports only after its settle delay, is known
+   * while an operation counts. A board whose interface is away in its
+   * window is waited for within the deadline, and the operation runs on the interface it comes back as. Rejects
+   * with a DriverError on timeout or failure, and when no interface is present and none is awaited.
    */
   async operate<T>(
     boardId: string,
@@ -365,22 +386,98 @@ export class BoardRegistry implements BoardPresence {
   ): Promise<T> {
     const row = this.#row(boardId);
     const driver = this.#drivers.byFamily(row.family) ?? this.#drivers.fallback;
-    const device = this.preferredInterface(boardId, slotId);
-    if (device === undefined) throw new DriverError("failed", operation, `board ${boardId} has no interface present`);
+    // Counted before the refresh, so a removal it reports opens a window instead of taking the board offline.
     this.#operations.set(boardId, (this.#operations.get(boardId) ?? 0) + 1);
     try {
       return await withDeadline(
         this.#clock,
         operation,
         timeoutMs,
-        (call) => run(driver, { port: device.tty, device }, call),
+        async (call) => {
+          await this.#refresh?.();
+          const device = await this.#presentInterface(boardId, operation, call.signal, slotId);
+          return run(driver, { port: device.tty, device }, call);
+        },
         signal,
       );
     } finally {
+      // The reset at the end of the operation may have taken the port off the bus already: hear of it while the
+      // operation still counts, so the removal opens a window.
+      await this.#refreshAfter(operation);
       const left = (this.#operations.get(boardId) ?? 1) - 1;
       if (left > 0) this.#operations.set(boardId, left);
       else this.#operations.delete(boardId);
     }
+  }
+
+  /** The refresh at the end of an operation, given up after REFRESH_TIMEOUT_MS. */
+  async #refreshAfter(operation: string): Promise<void> {
+    const refresh = this.#refresh;
+    if (refresh === undefined) return;
+    let handle: TimeoutHandle | undefined;
+    const late = new Promise<"late">((resolve) => {
+      handle = this.#clock.setTimeout(() => resolve("late"), REFRESH_TIMEOUT_MS);
+    });
+    const scanned = refresh().then(
+      () => "done" as const,
+      (error: unknown) => {
+        this.#logger.error("board registry: refresh failed:", error);
+        return "done" as const;
+      },
+    );
+    try {
+      if ((await Promise.race([scanned, late])) === "late") {
+        this.#logger.warn(
+          `board registry: the device scan after ${operation} did not end within ${REFRESH_TIMEOUT_MS / 1000} s; the operation ends without it`,
+        );
+      }
+    } finally {
+      if (handle !== undefined) this.#clock.clearTimeout(handle);
+    }
+  }
+
+  /** Whether an interface of the board is away in its re-enumeration window. */
+  #reenumerating(boardId: string): boolean {
+    return this.#windows.some((w) => w.owner.kind === "board" && w.owner.boardId === boardId);
+  }
+
+  /**
+   * The board's preferred interface, once it is present: while it is away in its re-enumeration window, waits for
+   * it to come back (or for the window to end, which rejects). Rejects with `signal`'s reason when it aborts.
+   */
+  async #presentInterface(
+    boardId: string,
+    operation: string,
+    signal: AbortSignal,
+    slotId?: string,
+  ): Promise<SerialDevice> {
+    for (;;) {
+      if (signal.aborted) throw signal.reason;
+      const device = this.preferredInterface(boardId, slotId);
+      if (device !== undefined) return device;
+      if (this.#stopped || !this.#reenumerating(boardId)) {
+        throw new DriverError("failed", operation, `board ${boardId} has no interface present`);
+      }
+      await this.#presenceChange(signal);
+    }
+  }
+
+  /** Resolves at the next change of interfaces or windows (#presenceChanged), or when `signal` aborts. */
+  #presenceChange(signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        this.#presenceWaiters.delete(done);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      this.#presenceWaiters.add(done);
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  /** Wakes the operations waiting for an interface of a board (#presentInterface). */
+  #presenceChanged(): void {
+    for (const waiter of [...this.#presenceWaiters]) waiter();
   }
 
   /**
@@ -994,6 +1091,7 @@ export class BoardRegistry implements BoardPresence {
         this.#logger.error("board registry: re-enumeration window failed:", error);
       } finally {
         window.finishActivity?.();
+        this.#presenceChanged();
       }
     }, this.#graceMs);
     this.#windows.push(window);
@@ -1004,6 +1102,7 @@ export class BoardRegistry implements BoardPresence {
     const index = this.#windows.indexOf(window);
     if (index >= 0) this.#windows.splice(index, 1);
     this.#clock.clearTimeout(window.handle);
+    this.#presenceChanged();
   }
 
   /**
@@ -1221,6 +1320,7 @@ export class BoardRegistry implements BoardPresence {
       this.#interfaces.set(boardId, present);
     }
     present.set(device.interfaceType, device);
+    this.#presenceChanged();
   }
 
   #forget(device: SerialDevice): void {

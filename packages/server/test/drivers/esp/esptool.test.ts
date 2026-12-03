@@ -503,6 +503,28 @@ describe("EspDriver", () => {
     ]);
   });
 
+  it("reads the eFuses of a usb-cdc board without espefuse's watchdog reset, and resets it through esptool", async () => {
+    // espefuse 5 closes the port before its `--after` reset, and a watchdog reset needs the port open (#88).
+    const efuse = fakeTool({ efuse: "esp32c6-espefuse-summary.json" });
+    const tool = fakeTool({});
+    const driver = new EspDriver({ esptool: tool.command, espefuse: efuse.command });
+    const dump = await driver.readEfuse(target("usb-cdc"), call());
+    expect(dump.MAC).toBe("0x000000000000");
+    expect(efuse.runs()[0]?.args?.slice(0, 7)).toEqual([
+      "--port",
+      "/dev/ttyACM0",
+      "--before",
+      "default-reset",
+      "--after",
+      "no-reset",
+      "summary",
+    ]);
+    expect(tool.runs().map((run) => run.args)).toEqual([
+      ["version"],
+      ["--port", "/dev/ttyACM0", "--before", "default-reset", "--after", "watchdog-reset", "--no-stub", "chip-id"],
+    ]);
+  });
+
   it("fails the eFuse read with espefuse's error", async () => {
     const tool = fakeTool({
       stderr: "A fatal error occurred: Failed to connect to ESP32-C6: No serial data received.\n",

@@ -70,7 +70,7 @@ async function setup(onTransport?: (transport: SerialTransport) => void, clock?:
     });
   if (!port) throw new Error("expected serial port");
   const item = () => server.repo.db.select().from(leaseItem).get();
-  return { server, id, boardId, port, item, driver, transports, connect };
+  return { server, id, boardId, port, item, driver, transports, connect, devices, usbPath, mac };
 }
 
 it("owns a socket per item, tracks only agent writes and resumes the lease's negotiated session", async () => {
@@ -267,6 +267,29 @@ it("answers the next client's baud rate while the previous client's USB-JTAG res
   ]);
   next.close();
   reset.mockRestore();
+});
+
+it("resets a native USB board away in its window once it is back, on the tty it came back as", async () => {
+  const { connect, driver, port, devices, usbPath, mac } = await setup();
+  const ws = connect("alice");
+  await once(ws, "open");
+  devices.unplug(usbPath);
+  await eventually(() => port.state !== "open");
+  const ack = Promise.withResolvers<void>();
+  ws.on("message", (raw) => {
+    if (Buffer.from(raw as Buffer).equals(Buffer.from([255, 250, 44, 105, 12, 255, 240]))) ack.resolve();
+  });
+  ws.send(Buffer.from([255, 250, 44, 5, 11, 255, 240, 255, 250, 44, 5, 12, 255, 240]));
+  await ack.promise;
+  // The reset waits in the board's re-enumeration window; the board comes back as another ttyACM.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(driver.callsOf("reset")).toHaveLength(0);
+  devices.plug({ usbPath, vid: "303a", pid: "1001", tty: "ttyACM4", serial: mac.toUpperCase() });
+  await eventually(() => driver.callsOf("reset").length === 1 && port.state === "open");
+  expect(driver.callsOf("reset")[0]?.port).toBe("/dev/ttyACM4");
+  expect(port.device.tty).toBe("/dev/ttyACM4");
+  expect(ws.readyState).toBe(WebSocket.OPEN);
+  ws.close();
 });
 
 it("resets a UART board with the driver's lines on the open port and holds the agent's writes until it ends", async () => {

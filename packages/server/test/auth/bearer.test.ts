@@ -60,11 +60,12 @@ describe("agent tokens", () => {
     expect((await call(server, "/api/v1/boards", { headers: { authorization: `Basic ${key}` } })).status).toBe(401);
   });
 
-  it("serve 200 requests in a minute with one token: the plugin's per-key limit is off", async () => {
+  it("serve three times the plugin's default per-key limit in a row: that limit is off", async () => {
     const { server } = await authServer();
     const key = await createToken(server, await firstRun(server));
     const statuses: number[] = [];
-    for (let i = 0; i < 200; i++) statuses.push((await call(server, "/api/v1/boards", { token: key })).status);
+    // @better-auth/api-key allows 10 requests per key and day by default; 30 would be refused from the 11th on.
+    for (let i = 0; i < 30; i++) statuses.push((await call(server, "/api/v1/boards", { token: key })).status);
     expect(statuses.filter((status) => status !== 200)).toEqual([]);
   });
 

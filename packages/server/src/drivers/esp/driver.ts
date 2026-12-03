@@ -1,11 +1,14 @@
 // The esp driver (docs/spec.md, "Drivers"; plan U7): Espressif chips behind a UART bridge or their own USB,
 // identified, reset, flashed and erased with esptool, and their eFuses read with espefuse, each as a subprocess
-// killed at the call's deadline (plan KTD6, plan R33). Documented in docs/features/boards-technical.md.
+// killed at the call's deadline (plan KTD6, plan R33). A board on `usb-cdc` that esptool's reset does not reach is
+// restarted into download mode with a 1200 baud touch and followed through its re-enumeration. Documented in
+// docs/features/boards-technical.md.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Fingerprint, InterfaceType } from "@boardyard/shared";
-import { normalizeMac } from "../../boards/identity.ts";
+import { normalizeMac, REENUMERATION_GRACE_MS } from "../../boards/identity.ts";
+import { type Clock, systemClock } from "../../clock.ts";
 import type { SerialDevice } from "../../devices/topology.ts";
 import type { LineState } from "../../serial/transport.ts";
 import {
@@ -20,8 +23,16 @@ import {
   type ProbeResult,
   type ResetKind,
 } from "../contract.ts";
-import { Esptool, type EsptoolOptions, parseChipInfo, withTempDir } from "./esptool.ts";
+import {
+  type AfterReset,
+  type BeforeReset,
+  Esptool,
+  type EsptoolOptions,
+  parseChipInfo,
+  withTempDir,
+} from "./esptool.ts";
 import { openLines, resetInvocation, resetLines, resetStrategy } from "./reset.ts";
+import { type Touch, touch1200 } from "./touch.ts";
 
 export const ESP_FAMILY = "esp";
 
@@ -71,20 +82,71 @@ export function isSupportedChip(chip: string): boolean {
  */
 export const FLASH_BAUD = 460800;
 
+/**
+ * How the driver follows a board through the re-enumeration of a 1200 baud touch, and of the reset that ends the
+ * run after it, in milliseconds of monotonic time:
+ * - `pollMs` between looks at the board's interface (`DriverTarget.current`);
+ * - `goneMs`, after a failure other than "no answer in download mode", for the board registry to report the device
+ *   gone (udev and the sysfs scan tell it a little after the device left); a device still there then was not reset;
+ * - `leaveMs` for a device to leave the bus after the touch (or the final reset), else the touch did nothing (or the
+ *   firmware stays on the bus);
+ * - `returnMs` for a device that left to come back, counted from when it left: the board registry's default
+ *   re-enumeration window, REENUMERATION_GRACE_MS;
+ * - `minMs`, the least time before the call's deadline for which a touch is still tried.
+ */
+export type TouchTimings = { pollMs: number; goneMs: number; leaveMs: number; returnMs: number; minMs: number };
+
+export const TOUCH_TIMINGS: Readonly<TouchTimings> = Object.freeze({
+  pollMs: 100,
+  goneMs: 1000,
+  leaveMs: 3000,
+  returnMs: REENUMERATION_GRACE_MS,
+  minMs: 5000,
+});
+
+/** How long before the call's deadline the wait after the final reset gives up, so the call itself ends in time. */
+const DEADLINE_MARGIN_MS = 500;
+
 export type EspDriverOptions = EsptoolOptions & {
   /** The `write-flash` baud rate over a UART bridge; default FLASH_BAUD. */
   flashBaud?: number;
+  /** The 1200 baud touch; default `touch1200`, on the serial port library. */
+  touch?: Touch;
+  /** Default TOUCH_TIMINGS. */
+  touchTimings?: Partial<TouchTimings>;
+  /** The clock of the waits around a touch; `DriverCall.deadline` must be on its monotonic clock. Default systemClock. */
+  clock?: Clock;
 };
+
+/**
+ * A run of esptool or espefuse on `port` through an interface of `type`, with `before`, and `after` where the run
+ * resets the chip into its firmware (a run that leaves it in the bootloader passes `no-reset` itself).
+ */
+type Attempt<T> = (port: string, before: BeforeReset, after: AfterReset, type: InterfaceType) => Promise<T>;
+
+/** `error` with `; <why>` after its message (without its final full stop), keeping its `failure`. */
+function failWith(error: DriverError, why: string): DriverError {
+  return new DriverError("failed", error.operation, `${error.message.replace(/\.$/, "")}; ${why}`, {
+    cause: error,
+    ...(error.failure === null ? {} : { failure: error.failure }),
+  });
+}
 
 export class EspDriver implements Driver {
   readonly family = ESP_FAMILY;
   readonly capabilities = ESP_CAPABILITIES;
   readonly #esptool: Esptool;
   readonly #flashBaud: number;
+  readonly #touch: Touch;
+  readonly #timings: TouchTimings;
+  readonly #clock: Clock;
 
   constructor(options: EspDriverOptions = {}) {
     this.#esptool = new Esptool(options);
     this.#flashBaud = options.flashBaud ?? FLASH_BAUD;
+    this.#touch = options.touch ?? touch1200;
+    this.#timings = { ...TOUCH_TIMINGS, ...options.touchTimings };
+    this.#clock = options.clock ?? systemClock;
   }
 
   match(device: SerialDevice): boolean {
@@ -100,11 +162,8 @@ export class EspDriver implements Driver {
    * it into its firmware. The fingerprint is the chip's (base) MAC.
    */
   async probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult> {
-    const strategy = resetStrategy(target.device.interfaceType);
-    const output = await this.#esptool.run(
-      { port: target.port, before: strategy.before, after: strategy.hardReset, command: "flash-id" },
-      "probe",
-      call.signal,
+    const output = await this.#connect(target, call, true, (port, before, after) =>
+      this.#esptool.run({ port, before, after, command: "flash-id" }, "probe", call.signal),
     );
     const info = parseChipInfo(output);
     if (info.chip === null) throw new DriverError("failed", "probe", "esptool flash-id named no chip");
@@ -124,18 +183,15 @@ export class EspDriver implements Driver {
     };
   }
 
-  async reset(target: { port: string; device: Pick<SerialDevice, "interfaceType"> }, call: DriverCall): Promise<void> {
-    await this.#esptool.run(resetInvocation("run", target.port, target.device.interfaceType), "reset", call.signal);
+  async reset(target: DriverTarget, call: DriverCall): Promise<void> {
+    await this.#connect(target, call, true, (port, before, after, type) =>
+      this.#esptool.run({ ...resetInvocation("run", port, type), before, after }, "reset", call.signal),
+    );
   }
 
-  async enterBootloader(
-    target: { port: string; device: Pick<SerialDevice, "interfaceType"> },
-    call: DriverCall,
-  ): Promise<void> {
-    await this.#esptool.run(
-      resetInvocation("bootloader", target.port, target.device.interfaceType),
-      "enterBootloader",
-      call.signal,
+  async enterBootloader(target: DriverTarget, call: DriverCall): Promise<void> {
+    await this.#connect(target, call, false, (port, before, _after, type) =>
+      this.#esptool.run({ ...resetInvocation("bootloader", port, type), before }, "enterBootloader", call.signal),
     );
   }
 
@@ -156,7 +212,7 @@ export class EspDriver implements Driver {
    */
   async flash(target: DriverTarget, image: FlashImage, call: DriverCall, options: FlashOptions = {}): Promise<void> {
     if (image.parts.length === 0) throw new DriverError("failed", "flash", "the image has no parts");
-    const strategy = resetStrategy(target.device.interfaceType);
+    const resets = options.reset !== false;
     await withTempDir(async (dir) => {
       const args: string[] = ["--no-progress"];
       for (const [index, part] of image.parts.entries()) {
@@ -164,52 +220,44 @@ export class EspDriver implements Driver {
         await writeFile(file, part.data);
         args.push(`0x${part.offset.toString(16)}`, file);
       }
-      await this.#esptool.run(
-        {
-          port: target.port,
-          ...(target.device.interfaceType === "uart" ? { baud: this.#flashBaud } : {}),
-          before: strategy.before,
-          after: options.reset === false ? "no-reset" : strategy.hardReset,
-          command: "write-flash",
-          args,
-        },
-        "flash",
-        call.signal,
+      await this.#connect(target, call, resets, (port, before, after, type) =>
+        this.#esptool.run(
+          {
+            port,
+            ...(type === "uart" ? { baud: this.#flashBaud } : {}),
+            before,
+            after: resets ? after : "no-reset",
+            command: "write-flash",
+            args,
+          },
+          "flash",
+          call.signal,
+        ),
       );
     });
   }
 
   /** `esptool erase-region <offset> <size>`; both must be multiples of the 4 KB erase sector. */
   async eraseRegion(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<void> {
-    const strategy = resetStrategy(target.device.interfaceType);
-    await this.#esptool.run(
-      {
-        port: target.port,
-        before: strategy.before,
-        after: strategy.hardReset,
-        command: "erase-region",
-        args: [hex(offset), hex(size)],
-      },
-      "eraseRegion",
-      call.signal,
+    await this.#connect(target, call, true, (port, before, after) =>
+      this.#esptool.run(
+        { port, before, after, command: "erase-region", args: [hex(offset), hex(size)] },
+        "eraseRegion",
+        call.signal,
+      ),
     );
   }
 
   /** `esptool read-flash <offset> <size> <file>`, through a temporary file. */
   async readFlash(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<Uint8Array> {
-    const strategy = resetStrategy(target.device.interfaceType);
     return withTempDir(async (dir) => {
       const file = join(dir, "read.bin");
-      await this.#esptool.run(
-        {
-          port: target.port,
-          before: strategy.before,
-          after: strategy.hardReset,
-          command: "read-flash",
-          args: [hex(offset), hex(size), file],
-        },
-        "readFlash",
-        call.signal,
+      await this.#connect(target, call, true, (port, before, after) =>
+        this.#esptool.run(
+          { port, before, after, command: "read-flash", args: [hex(offset), hex(size), file] },
+          "readFlash",
+          call.signal,
+        ),
       );
       const data = await readFile(file);
       if (data.length !== size) {
@@ -221,11 +269,8 @@ export class EspDriver implements Driver {
 
   /** `esptool erase-flash`: the whole flash. Cleanup erases only the flash in use unless it must (plan U15). */
   async erase(target: DriverTarget, call: DriverCall): Promise<void> {
-    const strategy = resetStrategy(target.device.interfaceType);
-    await this.#esptool.run(
-      { port: target.port, before: strategy.before, after: strategy.hardReset, command: "erase-flash" },
-      "erase",
-      call.signal,
+    await this.#connect(target, call, true, (port, before, after) =>
+      this.#esptool.run({ port, before, after, command: "erase-flash" }, "erase", call.signal),
     );
   }
 
@@ -237,12 +282,136 @@ export class EspDriver implements Driver {
    * (`--after no-reset`) and the driver's reset, an esptool run, starts the firmware again.
    */
   async readEfuse(target: DriverTarget, call: DriverCall): Promise<Record<string, string>> {
-    const { interfaceType } = target.device;
-    const strategy = resetStrategy(interfaceType);
-    const watchdog = strategy.hardReset === "watchdog-reset";
-    const after = watchdog ? "no-reset" : strategy.hardReset;
-    const dump = await this.#esptool.readEfuse(target.port, strategy.before, after, "readEfuse", call.signal);
-    if (watchdog) await this.#esptool.run(resetInvocation("run", target.port, interfaceType), "readEfuse", call.signal);
-    return dump;
+    return this.#connect(target, call, true, async (port, before, after, type) => {
+      if (after !== "watchdog-reset") return this.#esptool.readEfuse(port, before, after, "readEfuse", call.signal);
+      const dump = await this.#esptool.readEfuse(port, before, "no-reset", "readEfuse", call.signal);
+      await this.#esptool.run(resetInvocation("run", port, type), "readEfuse", call.signal);
+      return dump;
+    });
+  }
+
+  /**
+   * Runs `attempt` on the target with its interface's reset into the bootloader. On USB-Serial/JTAG, when the target
+   * can be followed and the device was replaced while the run failed, the call starts over once on its successor. On
+   * `usb-cdc`, when the target can
+   * be followed (`current`) and the run failed because the chip did not answer in download mode, or because the
+   * device went away under it (the registry hears of that within `goneMs`): a device still there gets a 1200 baud
+   * touch while enough time is left, the device that takes its place in the slot is waited for, and `attempt` runs
+   * again on it with `--before no-reset --after no-reset`. When the call resets the chip into its firmware
+   * (`resets`), a `--no-stub chip-id` run then restarts it with a watchdog reset, and the driver waits for a firmware
+   * with its own USB stack to come back on the bus too, so the board's operation still holds it while it
+   * re-enumerates.
+   */
+  async #connect<T>(
+    target: DriverTarget,
+    call: DriverCall,
+    resets: boolean,
+    attempt: Attempt<T>,
+    retried = false,
+  ): Promise<T> {
+    const type = target.device.interfaceType;
+    const strategy = resetStrategy(type);
+    try {
+      return await attempt(target.port, strategy.before, strategy.hardReset, type);
+    } catch (error) {
+      const current = target.current;
+      if (
+        type === "uart" ||
+        current === undefined ||
+        call.signal.aborted ||
+        !(error instanceof DriverError) ||
+        error.kind !== "failed"
+      ) {
+        throw error;
+      }
+      const stillThere = () => current()?.key === target.device.key;
+      if (type === "usb-serial-jtag") {
+        // The run met a device on its way out: the reset that ended the previous call started firmware with its own
+        // USB stack, which took the bus (and often the same tty name) only once that call had returned. The call
+        // starts over once on the device that took its place, with that device's own reset.
+        if (retried || !(await this.#until(() => !stillThere(), this.#timings.goneMs, call.signal))) throw error;
+        const successor = await this.#successor(target.device, current, call.signal, call.deadline);
+        if (successor === null) throw failWith(error, "the board did not come back on the bus");
+        return this.#connect({ port: successor.tty, device: successor, current }, call, resets, attempt, true);
+      }
+      const fail = (why: string) => failWith(error, why);
+      let why = "the board did not come back on the bus";
+      if (error.failure !== "connect") {
+        if (!(await this.#until(() => !stillThere(), this.#timings.goneMs, call.signal))) throw error;
+      } else if (stillThere()) {
+        if (call.deadline - this.#clock.monotonic() < this.#timings.minMs) {
+          throw fail("too little time was left for a 1200 baud touch");
+        }
+        why = "a 1200 baud touch did not restart the board into download mode";
+        await this.#touch(target.port).catch((touchError: unknown) => {
+          why = `the 1200 baud touch failed: ${touchError instanceof Error ? touchError.message : String(touchError)}`;
+        });
+      }
+      const successor = await this.#successor(target.device, current, call.signal, call.deadline);
+      if (successor === null) throw fail(why);
+      // The run leaves the chip in download mode: an RTS reset through USB-Serial/JTAG would restart it there again,
+      // because firmware that restarts into download mode on a touch sets the chip's "force download boot" bit,
+      // which only a watchdog reset clears; and espefuse 5's own watchdog reset fails (it closes the port first).
+      const result = await attempt(successor.tty, "no-reset", "no-reset", successor.interfaceType);
+      if (resets) {
+        await this.#esptool.run(
+          { port: successor.tty, before: "no-reset", after: "watchdog-reset", stub: false, command: "chip-id" },
+          error.operation,
+          call.signal,
+        );
+        await this.#successor(successor, current, call.signal, call.deadline - DEADLINE_MARGIN_MS);
+      }
+      return result;
+    }
+  }
+
+  /**
+   * The device that took `device`'s place in its slot (`current` names another one), once it is there; null when
+   * `device` is still there after `leaveMs`, when it left and nothing came back within `returnMs` of leaving, or at
+   * `until` (monotonic time).
+   */
+  async #successor(
+    device: SerialDevice,
+    current: () => SerialDevice | null,
+    signal: AbortSignal,
+    until: number,
+  ): Promise<SerialDevice | null> {
+    const { pollMs, leaveMs, returnMs } = this.#timings;
+    const start = this.#clock.monotonic();
+    let leftAt: number | undefined;
+    for (;;) {
+      const now = current();
+      if (now !== null && now.key !== device.key) return now;
+      const time = this.#clock.monotonic();
+      if (now === null) leftAt ??= time;
+      if (time >= until || (leftAt === undefined ? time - start >= leaveMs : time - leftAt >= returnMs)) return null;
+      await this.#sleep(pollMs, signal);
+    }
+  }
+
+  /** Whether `condition` holds within `ms`, looked at every `pollMs`. */
+  async #until(condition: () => boolean, ms: number, signal: AbortSignal): Promise<boolean> {
+    const end = this.#clock.monotonic() + ms;
+    for (;;) {
+      if (condition()) return true;
+      if (this.#clock.monotonic() >= end) return false;
+      await this.#sleep(this.#timings.pollMs, signal);
+    }
+  }
+
+  /** Waits `ms` on the clock; rejects with the signal's reason when it aborts first. */
+  #sleep(ms: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        this.#clock.clearTimeout(handle);
+        reject(signal.reason);
+      };
+      const handle = this.#clock.setTimeout(() => {
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      }, ms);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
   }
 }

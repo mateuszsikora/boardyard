@@ -17,6 +17,7 @@ import {
   interfaceTypeOf,
   parentPort,
   UNPAIRED_USB3_REASON,
+  USB_SERIAL_JTAG_PRODUCT,
   type UsbSnapshot,
 } from "../../src/devices/topology.ts";
 
@@ -218,6 +219,13 @@ describe("helpers", () => {
     expect(interfaceTypeOf("1a86", "55d4", "ttyACM0")).toBe("uart");
     expect(interfaceTypeOf("1234", "5678", "ttyUSB0")).toBe("uart");
     expect(interfaceTypeOf("303a", "4001", "ttyACM0")).toBe("usb-cdc");
+  });
+
+  it("types firmware with its own USB stack under the USB-Serial/JTAG ID usb-cdc, by its product string", () => {
+    expect(interfaceTypeOf("303a", "1001", "ttyACM0", USB_SERIAL_JTAG_PRODUCT)).toBe("usb-serial-jtag");
+    expect(interfaceTypeOf("303a", "1001", "ttyACM0", "ESP32S3_DEV")).toBe("usb-cdc");
+    expect(interfaceTypeOf("303a", "1001", "ttyACM0", null)).toBe("usb-serial-jtag");
+    expect(interfaceTypeOf("10c4", "ea60", "ttyUSB0", "CP2102 USB to UART Bridge Controller")).toBe("uart");
   });
 });
 

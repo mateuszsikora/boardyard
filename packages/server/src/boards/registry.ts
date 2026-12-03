@@ -396,7 +396,13 @@ export class BoardRegistry implements BoardPresence {
         async (call) => {
           await this.#refresh?.();
           const device = await this.#presentInterface(boardId, operation, call.signal, slotId);
-          return run(driver, { port: device.tty, device }, call);
+          const target: DriverTarget = { port: device.tty, device };
+          // A leased board's re-enumerations belong to its lease (power returns, the lease's window), not to the
+          // driver.
+          if (device.interfaceType !== "uart" && activeLeaseOf(this.#repo.db, boardId) === null) {
+            target.current = () => this.#nativeInterface(boardId, device.slot) ?? null;
+          }
+          return run(driver, target, call);
         },
         signal,
       );
@@ -478,6 +484,20 @@ export class BoardRegistry implements BoardPresence {
   /** Wakes the operations waiting for an interface of a board (#presentInterface). */
   #presenceChanged(): void {
     for (const waiter of [...this.#presenceWaiters]) waiter();
+  }
+
+  /**
+   * The board's present native-USB interface in `slot`: what an operation on a native interface follows when the
+   * board re-enumerates under it, which may come back as another type (firmware with its own USB stack, `usb-cdc`,
+   * restarted into the ROM's download mode on USB-Serial/JTAG).
+   */
+  #nativeInterface(boardId: string, slot: string): SerialDevice | undefined {
+    const present = this.#interfaces.get(boardId);
+    for (const type of TUNNEL_ORDER) {
+      const device = present?.get(type);
+      if (device !== undefined && type !== "uart" && device.slot === slot) return device;
+    }
+    return undefined;
   }
 
   /**
@@ -880,11 +900,16 @@ export class BoardRegistry implements BoardPresence {
     for (const each of entry.drivers) {
       try {
         const device = entry.device;
+        // The entry follows its device through a re-enumeration (see #added), and the driver through the entry.
+        const current = () => {
+          const tracked = this.#devices.get(entry.device.key);
+          return tracked?.kind === "probe" && tracked.entry === entry ? entry.device : null;
+        };
         result = await withDeadline(
           this.#clock,
           "probe",
           this.#probeTimeoutMs,
-          (call) => each.probe({ port: device.tty, device }, call),
+          (call) => each.probe({ port: device.tty, device, current }, call),
           entry.controller.signal,
         );
         driver = each;

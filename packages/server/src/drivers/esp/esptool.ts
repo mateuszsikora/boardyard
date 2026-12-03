@@ -20,8 +20,11 @@ export const KILL_GRACE_MS = 2000;
 /** How much of a tool's stdout and of its stderr is kept; the rest is dropped. */
 export const OUTPUT_LIMIT_BYTES = 1024 * 1024;
 
-/** `--before`: how esptool resets the chip into its ROM bootloader before it connects. */
-export type BeforeReset = "default-reset" | "usb-reset";
+/**
+ * `--before`: how esptool resets the chip into its ROM bootloader before it connects; `no-reset` for a chip that is
+ * in it already (after a 1200 baud touch).
+ */
+export type BeforeReset = "default-reset" | "usb-reset" | "no-reset";
 
 /** `--after`: what esptool does with the chip when the command is done. */
 export type AfterReset = "hard-reset" | "watchdog-reset" | "no-reset";

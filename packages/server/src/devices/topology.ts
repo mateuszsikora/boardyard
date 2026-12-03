@@ -135,6 +135,12 @@ const SUPERSPEED_MBPS = 5000;
 const USB_SERIAL_JTAG = "303a:1001";
 
 /**
+ * The product string of the USB-Serial/JTAG controller, which is in the chip. Firmware with its own USB stack
+ * (Arduino-ESP32's TinyUSB) may reuse the controller's VID:PID, but names its own product (`ESP32S3_DEV`).
+ */
+export const USB_SERIAL_JTAG_PRODUCT = "USB JTAG/serial debug unit";
+
+/**
  * USB-UART bridges, `vid:pid`. Most are served by a usb-serial driver (`ttyUSB*`) anyway, but the CH343 and CH9102
  * enumerate as CDC ACM (`ttyACM*`) and are still bridges to a UART.
  */
@@ -239,13 +245,21 @@ export const UNPAIRED_USB3_REASON =
   "it is the USB3 half of a hub whose USB2 half could not be matched, and a USB3 port alone is not a slot";
 
 /**
- * The interface type the board registry stores (InterfaceTypeSchema): Espressif's USB-Serial/JTAG by its ID, a
- * known USB-UART bridge by its ID, any other usb-serial driver (`ttyUSB*`) as a UART, and the rest (CDC ACM
- * devices such as TinyUSB firmware) as `usb-cdc`.
+ * The interface type the board registry stores (InterfaceTypeSchema): Espressif's USB-Serial/JTAG by its ID, unless
+ * its product string (sysfs `product`) is another than the controller's, which is firmware with its own USB stack
+ * under the same ID; a known USB-UART bridge by its ID, any other usb-serial driver (`ttyUSB*`) as a UART, and the
+ * rest (CDC ACM devices such as TinyUSB firmware) as `usb-cdc`. A device without a product string keeps its ID's type.
  */
-export function interfaceTypeOf(vid: string, pid: string, ttyName: string): InterfaceType {
+export function interfaceTypeOf(
+  vid: string,
+  pid: string,
+  ttyName: string,
+  product: string | null = null,
+): InterfaceType {
   const id = `${vid}:${pid}`;
-  if (id === USB_SERIAL_JTAG) return "usb-serial-jtag";
+  if (id === USB_SERIAL_JTAG) {
+    return product === null || product === USB_SERIAL_JTAG_PRODUCT ? "usb-serial-jtag" : "usb-cdc";
+  }
   if (UART_BRIDGES.has(id) || ttyName.startsWith("ttyUSB")) return "uart";
   return "usb-cdc";
 }
@@ -382,7 +396,7 @@ export function buildTopology(snapshot: UsbSnapshot): Topology {
       port: slot.port,
       usbPath,
       interfaceNumber: tty.interfaceNumber,
-      interfaceType: interfaceTypeOf(node.vid, node.pid, tty.name),
+      interfaceType: interfaceTypeOf(node.vid, node.pid, tty.name, node.product),
       vid: node.vid,
       pid: node.pid,
       serial: node.serial,

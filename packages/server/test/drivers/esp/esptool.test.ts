@@ -19,6 +19,7 @@ import {
   parseVersion,
 } from "../../../src/drivers/esp/esptool.ts";
 import { openLines, resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
+import { TOUCH_BAUD, touchThrough } from "../../../src/drivers/esp/touch.ts";
 import { EspResetDetector } from "../../../src/tunnel/esp-reset-detector.ts";
 import { tempDir } from "../../db/helpers.ts";
 
@@ -37,6 +38,7 @@ type Answer = {
   ignoreTerm?: boolean;
   fill?: number;
   short?: number;
+  before?: Record<string, Answer>;
 };
 
 /** The fake esptool as a command, and what it logged: one entry per run. */
@@ -86,7 +88,8 @@ const target = (interfaceType: InterfaceType): DriverTarget => {
   return { port: dev.tty, device: dev };
 };
 
-const call = () => ({ deadline: 0, signal: new AbortController().signal });
+/** A call whose deadline is far away on the real monotonic clock, the esp driver's default. */
+const call = (signal = new AbortController().signal) => ({ deadline: performance.now() + 60_000, signal });
 
 function alive(pid: number): boolean {
   try {
@@ -573,5 +576,373 @@ describe("EspDriver", () => {
     controller.abort(reason);
     expect(await outcome).toBe(reason);
     expect(alive(pid)).toBe(false);
+  });
+});
+
+describe("the 1200 baud touch on usb-cdc", () => {
+  const timings = { pollMs: 5, goneMs: 200, leaveMs: 300, returnMs: 2000, minMs: 1000 };
+  /** An Arduino TinyUSB sketch under the USB-Serial/JTAG ID, as `interfaceTypeOf` types it. */
+  const sketch = (key: string, tty = "/dev/ttyACM0") =>
+    device("usb-cdc", { key, tty, vid: "303a", pid: "1001", product: "ESP32S3_DEV", serial: "F412FA000002" });
+  const rom = device("usb-serial-jtag", { key: "rom", tty: "/dev/ttyACM1", product: "USB JTAG/serial debug unit" });
+
+  /**
+   * A board whose sketch ignores esptool's reset: the touch takes it off the bus after `leaveAfter` ms (default 0)
+   * for `awayMs` (default 30), and it comes back as the ROM's USB-Serial/JTAG. With `reboots`, once the watchdog reset
+   * after the touch's run has started (the tool's fourth run), the ROM leaves the bus for 50 ms and the sketch comes
+   * back on another tty.
+   */
+  function board(
+    tool: { runs: () => unknown[] },
+    options: { reboots?: boolean; ignoresTouch?: boolean; leaveAfter?: number; awayMs?: number } = {},
+  ) {
+    const first = sketch("sketch");
+    const again = sketch("sketch-again", "/dev/ttyACM2");
+    const touched: string[] = [];
+    const seen: string[] = [];
+    let touchedAt: number | undefined;
+    let ranAt: number | undefined;
+    const now = (): SerialDevice | null => {
+      if (touchedAt === undefined || Date.now() < touchedAt + (options.leaveAfter ?? 0)) return first;
+      if (Date.now() < touchedAt + (options.leaveAfter ?? 0) + (options.awayMs ?? 30)) return null;
+      if (!options.reboots || tool.runs().length < 4) return rom;
+      ranAt ??= Date.now();
+      return Date.now() < ranAt + 50 ? null : again;
+    };
+    const current = () => {
+      const device = now();
+      if (device !== null && seen.at(-1) !== device.key) seen.push(device.key);
+      return device;
+    };
+    const touch = async (port: string) => {
+      touched.push(port);
+      if (!options.ignoresTouch) touchedAt = Date.now();
+    };
+    return { target: { port: first.tty, device: first, current } satisfies DriverTarget, touch, touched, seen };
+  }
+
+  const failsThenAnswers = (answer: Answer = {}) =>
+    fakeTool({ print: "connect-failed.txt", exit: 2, before: { "no-reset": answer } });
+
+  it("types the sketch usb-cdc and resets it with default-reset first", () => {
+    expect(resetStrategy(sketch("k").interfaceType)).toEqual({ before: "default-reset", hardReset: "watchdog-reset" });
+  });
+
+  it("touches a sketch that does not answer, and probes the ROM that comes back with --before no-reset", async () => {
+    const tool = failsThenAnswers({ print: "esp32s3-flash-id.txt" });
+    const b = board(tool);
+    const driver = new EspDriver({ esptool: tool.command, touch: b.touch, touchTimings: timings });
+    const result = await driver.probe(b.target, call());
+    expect(result).toMatchObject({ family: "esp", chip: "esp32s3" });
+    expect(b.touched).toEqual(["/dev/ttyACM0"]);
+    expect(tool.runs().map((run) => run.args)).toEqual([
+      ["version"],
+      ["--port", "/dev/ttyACM0", "--before", "default-reset", "--after", "watchdog-reset", "flash-id"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "no-reset", "flash-id"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "watchdog-reset", "--no-stub", "chip-id"],
+    ]);
+  });
+
+  it("holds the call until the sketch the final reset starts is back on the bus", async () => {
+    const tool = failsThenAnswers();
+    const b = board(tool, { reboots: true });
+    const driver = new EspDriver({ esptool: tool.command, touch: b.touch, touchTimings: timings });
+    await driver.eraseRegion(b.target, 0x9000, 0x6000, call());
+    expect(b.seen).toEqual(["sketch", "rom", "sketch-again"]);
+    expect(tool.runs()[2]?.args).toEqual([
+      "--port",
+      "/dev/ttyACM1",
+      "--before",
+      "no-reset",
+      "--after",
+      "no-reset",
+      "erase-region",
+      "0x9000",
+      "0x6000",
+    ]);
+    expect(tool.runs()[3]?.args?.slice(2)).toEqual([
+      "--before",
+      "no-reset",
+      "--after",
+      "watchdog-reset",
+      "--no-stub",
+      "chip-id",
+    ]);
+  });
+
+  it("flashes the idle image after the touch, and leaves the chip in the bootloader with reset: false", async () => {
+    const image = { parts: [{ offset: 0x0, data: new Uint8Array(64) }] };
+    const resetting = failsThenAnswers();
+    const b = board(resetting, { reboots: true });
+    const driver = new EspDriver({ esptool: resetting.command, touch: b.touch, touchTimings: timings });
+    await driver.flash(b.target, image, call());
+    expect(b.seen).toEqual(["sketch", "rom", "sketch-again"]);
+    expect(resetting.runs()[2]?.args?.slice(0, 7)).toEqual([
+      "--port",
+      "/dev/ttyACM1",
+      "--before",
+      "no-reset",
+      "--after",
+      "no-reset",
+      "write-flash",
+    ]);
+    expect(resetting.runs()[3]?.args?.slice(4)).toEqual(["--after", "watchdog-reset", "--no-stub", "chip-id"]);
+
+    const staying = failsThenAnswers();
+    const c = board(staying, { reboots: true });
+    const bootloader = new EspDriver({ esptool: staying.command, touch: c.touch, touchTimings: timings });
+    await bootloader.flash(c.target, image, call(), { reset: false });
+    expect(c.seen).toEqual(["sketch", "rom"]);
+    expect(staying.runs()[2]?.args?.slice(2, 7)).toEqual([
+      "--before",
+      "no-reset",
+      "--after",
+      "no-reset",
+      "write-flash",
+    ]);
+    expect(staying.runs()).toHaveLength(3);
+  });
+
+  it("does not wait after a run that leaves the chip in the bootloader", async () => {
+    const tool = failsThenAnswers();
+    const b = board(tool, { reboots: true });
+    const driver = new EspDriver({ esptool: tool.command, touch: b.touch, touchTimings: timings });
+    await driver.enterBootloader(b.target, call());
+    expect(b.seen).toEqual(["sketch", "rom"]);
+    expect(tool.runs()[2]?.args?.slice(2)).toEqual([
+      "--before",
+      "no-reset",
+      "--after",
+      "no-reset",
+      "--no-stub",
+      "chip-id",
+    ]);
+    expect(tool.runs()).toHaveLength(3);
+  });
+
+  it("reads the eFuses through espefuse after the touch, and restarts the chip with esptool", async () => {
+    const efuse = failsThenAnswers({ efuse: "esp32c6-espefuse-summary.json" });
+    const b = board(efuse);
+    const esptool = fakeTool({});
+    const driver = new EspDriver({
+      esptool: esptool.command,
+      espefuse: efuse.command,
+      touch: b.touch,
+      touchTimings: timings,
+    });
+    const dump = await driver.readEfuse(b.target, call());
+    expect(Object.keys(dump).length).toBeGreaterThan(0);
+    expect(efuse.runs().map((run) => run.args?.slice(0, 6))).toEqual([
+      ["--port", "/dev/ttyACM0", "--before", "default-reset", "--after", "no-reset"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "no-reset"],
+    ]);
+    expect(esptool.runs().map((run) => run.args)).toEqual([
+      ["version"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "watchdog-reset", "--no-stub", "chip-id"],
+    ]);
+  });
+
+  it("counts the time to come back from when the device left the bus", async () => {
+    const tool = failsThenAnswers();
+    // Leaves 250 ms after the touch and is away 150 ms: back 400 ms after the touch, past returnMs (300) from the
+    // touch but within it from leaving; leaveMs (1000) leaves room for a slow machine.
+    const b = board(tool, { leaveAfter: 250, awayMs: 150 });
+    const driver = new EspDriver({
+      esptool: tool.command,
+      touch: b.touch,
+      touchTimings: { ...timings, returnMs: 300, leaveMs: 1000 },
+    });
+    await driver.reset(b.target, call());
+    expect(b.seen).toEqual(["sketch", "rom"]);
+  });
+
+  it("follows a device the registry reports gone only after esptool failed, without touching it", async () => {
+    const tool = fakeTool({ print: "serial-exception.txt", exit: 2, before: { "no-reset": {} } });
+    let failedAt: number | undefined;
+    const first = sketch("sketch");
+    const target: DriverTarget = {
+      port: first.tty,
+      device: first,
+      current: () => {
+        if (tool.runs().length < 2) return first;
+        failedAt ??= Date.now();
+        // The registry hears of the removal 60 ms after esptool failed, and of the ROM 30 ms later.
+        const late = Date.now() - failedAt;
+        return late < 60 ? first : late < 90 ? null : rom;
+      },
+    };
+    const touched: string[] = [];
+    const driver = new EspDriver({
+      esptool: tool.command,
+      touch: async (port) => {
+        touched.push(port);
+      },
+      touchTimings: timings,
+    });
+    await driver.reset(target, call());
+    expect(touched).toEqual([]);
+    expect(tool.runs()[2]?.args?.slice(0, 4)).toEqual(["--port", "/dev/ttyACM1", "--before", "no-reset"]);
+  });
+
+  it("starts over on the sketch that took the bus from USB-Serial/JTAG while the run failed", async () => {
+    // The previous call's reset started the sketch only after that call returned: this run met the ROM's
+    // USB-Serial/JTAG on its way out, on the tty name the sketch then took.
+    const tool = fakeTool({ print: "connect-failed.txt", exit: 2, before: { "no-reset": {} } });
+    const leaving = device("usb-serial-jtag", { key: "rom-leaving", product: "USB JTAG/serial debug unit" });
+    const running = sketch("sketch");
+    let touchedAt: number | undefined;
+    const touched: string[] = [];
+    const target: DriverTarget = {
+      port: leaving.tty,
+      device: leaving,
+      current: () => {
+        if (tool.runs().length < 2) return leaving;
+        if (touchedAt === undefined) return running;
+        return Date.now() < touchedAt + 30 ? null : rom;
+      },
+    };
+    const driver = new EspDriver({
+      esptool: tool.command,
+      touch: async (port) => {
+        touched.push(port);
+        touchedAt = Date.now();
+      },
+      touchTimings: timings,
+    });
+    await driver.eraseRegion(target, 0x9000, 0x1000, call());
+    expect(touched).toEqual(["/dev/ttyACM0"]);
+    expect(tool.runs().map((run) => run.args?.slice(0, 6))).toEqual([
+      ["version"],
+      ["--port", "/dev/ttyACM0", "--before", "usb-reset", "--after", "hard-reset"],
+      ["--port", "/dev/ttyACM0", "--before", "default-reset", "--after", "watchdog-reset"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "no-reset"],
+      ["--port", "/dev/ttyACM1", "--before", "no-reset", "--after", "watchdog-reset"],
+    ]);
+  });
+
+  it("fails as unreachable when the touch does not restart the board, with the reason of a touch that failed", async () => {
+    const tool = fakeTool({ print: "connect-failed.txt", exit: 2 });
+    const b = board(tool, { ignoresTouch: true });
+    const driver = new EspDriver({ esptool: tool.command, touch: b.touch, touchTimings: timings });
+    await expect(driver.probe(b.target, call())).rejects.toMatchObject({
+      kind: "failed",
+      failure: "connect",
+      message:
+        "esptool flash-id failed: Failed to connect to Espressif device: No serial data received; a 1200 baud touch did not restart the board into download mode",
+    });
+    expect(b.touched).toEqual(["/dev/ttyACM0"]);
+    expect(tool.runs()).toHaveLength(2);
+
+    const busy = new EspDriver({
+      esptool: tool.command,
+      touch: async () => {
+        throw new Error("Error Resource temporarily unavailable Cannot lock port");
+      },
+      touchTimings: timings,
+    });
+    await expect(busy.probe(b.target, call())).rejects.toMatchObject({
+      failure: "connect",
+      message:
+        "esptool flash-id failed: Failed to connect to Espressif device: No serial data received; the 1200 baud touch failed: Error Resource temporarily unavailable Cannot lock port",
+    });
+  });
+
+  it("does not touch with too little time left before the deadline", async () => {
+    const tool = fakeTool({ print: "connect-failed.txt", exit: 2 });
+    const b = board(tool);
+    const driver = new EspDriver({ esptool: tool.command, touch: b.touch, touchTimings: timings });
+    const late = { deadline: performance.now() + 500, signal: new AbortController().signal };
+    await expect(driver.probe(b.target, late)).rejects.toMatchObject({
+      failure: "connect",
+      message:
+        "esptool flash-id failed: Failed to connect to Espressif device: No serial data received; too little time was left for a 1200 baud touch",
+    });
+    expect(b.touched).toEqual([]);
+  });
+
+  it("stops waiting for the board when the call's signal aborts", async () => {
+    const tool = fakeTool({ print: "connect-failed.txt", exit: 2 });
+    const b = board(tool, { ignoresTouch: true });
+    const driver = new EspDriver({
+      esptool: tool.command,
+      touch: b.touch,
+      touchTimings: { ...timings, leaveMs: 60_000 },
+    });
+    const controller = new AbortController();
+    const probe = driver.probe(b.target, call(controller.signal));
+    await until(() => b.touched.length === 1);
+    const reason = new DriverError("timeout", "probe", "probe did not finish within 30 s");
+    controller.abort(reason);
+    await expect(probe).rejects.toBe(reason);
+  });
+
+  it("touches nothing on another interface, on a target it cannot follow, or for a failure that keeps the device", async () => {
+    const touched: string[] = [];
+    const touch = async (port: string) => {
+      touched.push(port);
+    };
+    const failing = new EspDriver({
+      esptool: fakeTool({ print: "connect-failed.txt", exit: 2 }).command,
+      touch,
+      touchTimings: timings,
+    });
+    const jtag = { ...target("usb-serial-jtag"), current: () => device("usb-serial-jtag") };
+    await expect(failing.probe(jtag, call())).rejects.toMatchObject({ failure: "connect" });
+    await expect(failing.probe(target("usb-cdc"), call())).rejects.toMatchObject({ failure: "connect" });
+    const secure = new EspDriver({
+      esptool: fakeTool({ print: "secure-download-mode.txt", exit: 2 }).command,
+      touch,
+      touchTimings: timings,
+    });
+    const cdc = target("usb-cdc");
+    await expect(secure.probe({ ...cdc, current: () => cdc.device }, call())).rejects.toMatchObject({
+      failure: null,
+      message: "esptool flash-id failed: The 'flash-id' command is not available in Secure Download Mode.",
+    });
+    expect(touched).toEqual([]);
+  });
+});
+
+describe("touchThrough", () => {
+  function binding(options: { openFails?: boolean; gone?: boolean } = {}) {
+    const calls: unknown[] = [];
+    return {
+      calls,
+      open: async (opened: { path: string; baudRate: number; hupcl: boolean }) => {
+        calls.push(["open", opened]);
+        if (options.openFails) throw new Error("Error: No such file or directory, cannot open /dev/ttyACM0");
+        return {
+          set: async (flags: { dtr: boolean; rts: boolean }) => {
+            calls.push(["set", flags]);
+            if (options.gone) throw new Error("Error: Broken pipe, cannot set");
+          },
+          close: async () => {
+            calls.push(["close"]);
+            if (options.gone) throw new Error("Error: Broken pipe");
+          },
+        };
+      },
+    };
+  }
+
+  it("opens the port at 1200 baud without a hang-up, drops DTR and RTS, and closes it", async () => {
+    const b = binding();
+    await touchThrough(b)("/dev/ttyACM0");
+    expect(b.calls).toEqual([
+      ["open", { path: "/dev/ttyACM0", baudRate: TOUCH_BAUD, hupcl: false }],
+      ["set", { dtr: false, rts: false }],
+      ["close"],
+    ]);
+    expect(TOUCH_BAUD).toBe(1200);
+  });
+
+  it("takes a device that leaves as soon as the port is open as a touch that worked", async () => {
+    const b = binding({ gone: true });
+    await touchThrough(b)("/dev/ttyACM0");
+    expect(b.calls.at(-1)).toEqual(["close"]);
+  });
+
+  it("rejects when the port cannot be opened", async () => {
+    await expect(touchThrough(binding({ openFails: true }))("/dev/ttyACM0")).rejects.toThrow("cannot open");
   });
 });

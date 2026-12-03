@@ -19,6 +19,13 @@ export type DriverTarget = {
   /** What the driver opens: the tty, `/dev/ttyUSB0` (an `rfc2217://` URL for simulated boards, plan KTD16). */
   port: string;
   device: SerialDevice;
+  /**
+   * The board's interface that is now where `device` was: `device` itself, the device that took its place in the
+   * same slot after a re-enumeration (a native-USB reset), or null while none is there. The board registry gives it
+   * for the probes and operations of boards without a lease; the esp driver follows a board through the
+   * re-enumeration of its 1200 baud touch with it. Without it, a driver cannot follow a board that re-enumerates.
+   */
+  current?: () => SerialDevice | null;
 };
 
 /** What a probe found out about the board behind an interface (docs/spec.md, "Flow after plug-in", step 3). */

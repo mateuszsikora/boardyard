@@ -2,7 +2,8 @@
 // it appends the arguments it got after its own two to <log> as a JSON line, with the size of each argument that is
 // a file, then answers as <answer> (JSON, see
 // FakeTool) says: a version for `version`, a recorded output with an exit code, the eFuse summary written to the
-// file after `--file`, or a hang (with its PID logged) until it is killed.
+// file after `--file`, or a hang (with its PID logged) until it is killed; `before` answers a run with a given
+// `--before` differently.
 
 import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,11 +29,15 @@ type FakeTool = {
   /** `read-flash <offset> <size> <file>`: write <size> bytes of this value to <file> (minus `short` bytes). */
   fill?: number;
   short?: number;
+  /** Another answer for a run whose `--before` is the key, e.g. `no-reset`, in place of this one. */
+  before?: Record<string, FakeTool>;
 };
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [log = "", answerText = "{}", ...args] = process.argv.slice(2);
-const answer = JSON.parse(answerText) as FakeTool;
+const given = JSON.parse(answerText) as FakeTool;
+const before = args[args.indexOf("--before") + 1];
+const answer = (args.includes("--before") && before !== undefined ? given.before?.[before] : undefined) ?? given;
 const files = Object.fromEntries(
   args.filter((arg) => arg.startsWith("/") && existsSync(arg)).map((arg) => [arg, statSync(arg).size]),
 );

@@ -5,7 +5,7 @@ import { boardIdFor, REENUMERATION_GRACE_MS } from "../../src/boards/identity.ts
 import { BoardRegistry, PROBE_TIMEOUT_MS, REFRESH_TIMEOUT_MS } from "../../src/boards/registry.ts";
 import { board, boardInterface, boardSettings, event, lease as leaseTable } from "../../src/db/schema.ts";
 import { FakeDeviceSource, type FakePlug } from "../../src/devices/fake-source.ts";
-import type { Driver } from "../../src/drivers/contract.ts";
+import type { Driver, DriverCall, DriverTarget, ProbeResult } from "../../src/drivers/contract.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { DriverRegistry } from "../../src/drivers/registry.ts";
 import { eventually, MemoryLogger, startTestServer } from "../helpers.ts";
@@ -33,6 +33,38 @@ const cp2102 = (overrides: Partial<FakePlug> = {}): FakePlug => ({
   tty: "ttyUSB0",
   ...overrides,
 });
+
+/** An Arduino TinyUSB sketch on an ESP32-S3 under the USB-Serial/JTAG ID, with its own product and the MAC as serial. */
+const sketchS3 = (overrides: Partial<FakePlug> = {}): FakePlug => ({
+  usbPath: "1-2.2",
+  vid: "303a",
+  pid: "1001",
+  serial: S3_MAC.replaceAll(":", "").toUpperCase(),
+  product: "ESP32S3_DEV",
+  tty: "ttyACM0",
+  ...overrides,
+});
+
+/** That ESP32-S3's own USB-Serial/JTAG, as the ROM's download mode shows it after a 1200 baud touch. */
+const romS3 = (overrides: Partial<FakePlug> = {}): FakePlug => ({
+  usbPath: "1-2.2",
+  vid: "303a",
+  pid: "1001",
+  serial: S3_MAC.toUpperCase(),
+  product: "USB JTAG/serial debug unit",
+  tty: "ttyACM1",
+  ...overrides,
+});
+
+/** A FakeDriver that keeps the target of each probe. */
+class TargetsDriver extends FakeDriver {
+  readonly targets: DriverTarget[] = [];
+
+  override probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult> {
+    this.targets.push(target);
+    return super.probe(target, call);
+  }
+}
 
 /** A CH340 without a serial number. */
 const ch340 = (usbPath: string, tty: string): FakePlug => ({ usbPath, vid: "1a86", pid: "7523", tty });
@@ -628,6 +660,81 @@ describe("probes and removals", () => {
     await operation;
     expect(f.ofType("board.removed")).toEqual([]);
     expect(f.registry.interfaceOf(id, "uart")?.tty).toBe("/dev/ttyUSB4");
+  });
+});
+
+describe("boards that re-enumerate under the driver (1200 baud touch)", () => {
+  it("probes a sketch under the USB-Serial/JTAG ID as usb-cdc, and follows it to the ROM's interface", async () => {
+    const driver = new TargetsDriver();
+    const f = await farm({ drivers: () => [driver] });
+    driver.answer("1-2.2", { hold: true });
+    f.source.plug(sketchS3());
+    await eventually(() => driver.held.length === 1);
+    const target = driver.targets[0];
+    expect(target?.device).toMatchObject({ interfaceType: "usb-cdc", tty: "/dev/ttyACM0" });
+    expect(target?.current?.()).toBe(target?.device);
+
+    f.source.unplug("1-2.2");
+    expect(target?.current?.()).toBeNull();
+    f.source.plug(romS3());
+    expect(target?.current?.()).toMatchObject({ interfaceType: "usb-serial-jtag", tty: "/dev/ttyACM1" });
+
+    driver.release("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.registry.settled();
+    const row = f.only();
+    expect(row).toMatchObject({ chip: "esp32s3", fingerprintValue: S3_MAC, status: "free" });
+    expect(f.registry.interfaceOf(row.id, "usb-serial-jtag")?.tty).toBe("/dev/ttyACM1");
+    expect(f.registry.interfaceOf(row.id, "usb-cdc")).toBeUndefined();
+  });
+
+  it("follows a free board's native interface through a re-enumeration into another type during an operation", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.plug(sketchS3());
+    const id = f.only().id;
+    let seen: DriverTarget | undefined;
+    let finish: () => void = () => {};
+    const operation = f.registry.operate(id, "flash", 60_000, (_driver, target) => {
+      seen = target;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    });
+    await eventually(() => seen !== undefined);
+    expect(seen?.device.interfaceType).toBe("usb-cdc");
+    expect(seen?.current?.()).toBe(seen?.device);
+
+    await f.unplug("1-2.2");
+    expect(seen?.current?.()).toBeNull();
+    await f.plug(romS3());
+    expect(seen?.current?.()).toMatchObject({ interfaceType: "usb-serial-jtag", tty: "/dev/ttyACM1" });
+    // The reset at the end of the run starts the sketch again.
+    await f.unplug("1-2.2");
+    await f.plug(sketchS3({ tty: "ttyACM2" }));
+    expect(seen?.current?.()).toMatchObject({ interfaceType: "usb-cdc", tty: "/dev/ttyACM2" });
+    finish();
+    await operation;
+    expect(f.ofType("board.removed")).toEqual([]);
+    expect(f.only().status).toBe("free");
+    expect(f.registry.interfaceOf(id, "usb-cdc")?.tty).toBe("/dev/ttyACM2");
+  });
+
+  it("gives no way to follow a board's UART, nor a leased board's native interface", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const uart = f.only().id;
+    await f.registry.operate(uart, "reset", 1000, async (_driver, target) => {
+      expect(target.current).toBeUndefined();
+    });
+    f.fake.answer("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.plug(sketchS3());
+    const native = f.boards().find((row) => row.id !== uart)?.id ?? "";
+    f.lease(native);
+    await f.registry.operate(native, "reset", 1000, async (_driver, target) => {
+      expect(target.device.interfaceType).toBe("usb-cdc");
+      expect(target.current).toBeUndefined();
+    });
   });
 });
 

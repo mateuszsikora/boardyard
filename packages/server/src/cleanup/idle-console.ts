@@ -16,6 +16,12 @@ export const IDLE_BAUD = 115_200;
 /** How long to wait before opening the port again when it is not there (a board re-enumerating after its reset). */
 export const REOPEN_DELAY_MS = 500;
 
+/**
+ * How long after sending `command` a heartbeat without the firmware's answer means the command was lost. The
+ * firmware answers within milliseconds; a heartbeat sooner may have left the board before the command arrived.
+ */
+export const COMMAND_ANSWER_MS = 250;
+
 /** Opens the board's console with the handlers; rejects when the port cannot be opened now. */
 export type ConsoleOpener = (handlers: TransportHandlers) => Promise<SerialTransport>;
 
@@ -30,7 +36,13 @@ export type HeartbeatWait = {
   /** Default HEARTBEAT_TIMEOUT_MS. */
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** A command line to send once the port is open; only heartbeats after it count, and `ERR` rejects. */
+  /**
+   * A command line to send once the port is open; only heartbeats after it count, and `ERR` rejects. A heartbeat
+   * that comes COMMAND_ANSWER_MS or more after it, while the firmware has not answered it (`OK` or `ERR`), means
+   * the command was lost, and it is sent again:
+   * on a board whose UART holds the chip in reset while RTS is asserted, opening the port restarts the chip, and
+   * the first command reaches the ROM instead of the firmware.
+   */
   command?: string;
   /** Which heartbeats count; any by default. */
   match?: (heartbeat: IdleHeartbeat) => boolean;
@@ -43,9 +55,10 @@ export type HeartbeatWait = {
 
 /**
  * Resolves with the first heartbeat that matches within the timeout, or null when none came. A port that cannot be
- * opened, or closes with an error, is opened again every REOPEN_DELAY_MS until the deadline. Rejects with an
- * IdleCommandError when the firmware refuses `command`, and with the signal's reason when it aborts. It settles only
- * once the port is closed again, so whoever runs next (esptool, a lease's recording) finds it free.
+ * opened, or closes with an error, is opened again every REOPEN_DELAY_MS until the deadline. `command` is sent again
+ * after each heartbeat that comes COMMAND_ANSWER_MS or more after it while the firmware has not answered it.
+ * Rejects with an IdleCommandError when the firmware refuses `command`, and with the signal's reason when it aborts.
+ * It settles only once the port is closed again, so whoever runs next (esptool, a lease's recording) finds it free.
  */
 export function waitForHeartbeat(options: HeartbeatWait): Promise<IdleHeartbeat | null> {
   const { clock, signal } = options;
@@ -56,6 +69,10 @@ export function waitForHeartbeat(options: HeartbeatWait): Promise<IdleHeartbeat 
     let transport: SerialTransport | undefined;
     let retry: TimeoutHandle | undefined;
     let sent = options.command === undefined;
+    /** Whether the firmware answered the last `command` sent (`OK` or `ERR`). */
+    let answered = true;
+    /** When the last `command` was sent, on the monotonic clock. */
+    let sentAt = 0;
     let pending = "";
     /** The open in flight, so a finish waits for it and closes what it opened. */
     let opening: Promise<unknown> = Promise.resolve();
@@ -85,13 +102,17 @@ export function waitForHeartbeat(options: HeartbeatWait): Promise<IdleHeartbeat 
     signal?.addEventListener("abort", onAbort, { once: true });
 
     const line = (text: string) => {
+      // An answer can come before the write that carried the command has settled.
+      if (text.trim() === "OK") answered = true;
       if (!sent) return;
       if (options.command !== undefined && /^ERR /.test(text.trim())) {
         finish(() => reject(new IdleCommandError(text.trim().slice(4))));
         return;
       }
       const heartbeat = parseIdleHeartbeat(text);
-      if (heartbeat !== null && match(heartbeat)) finish(() => resolve(heartbeat));
+      if (heartbeat === null) return;
+      if (match(heartbeat)) finish(() => resolve(heartbeat));
+      else if (!answered && clock.monotonic() - sentAt >= COMMAND_ANSWER_MS) void send();
     };
     const handlers: TransportHandlers = {
       data(chunk) {
@@ -137,15 +158,24 @@ export function waitForHeartbeat(options: HeartbeatWait): Promise<IdleHeartbeat 
       transport = opened;
       if (!sent && options.command !== undefined) {
         pending = "";
-        try {
-          await opened.write(new TextEncoder().encode(`${options.command}\r\n`));
-          sent = true;
-        } catch {
-          // The port went away under the write: open it again and send the command then.
-          transport = undefined;
-          await opened.close().catch(() => {});
-          later();
-        }
+        await send();
+      }
+    };
+    /** Sends `command` on the open port; a port that went away under the write is opened again, which sends it. */
+    const send = async () => {
+      const opened = transport;
+      if (settled || opened === undefined || options.command === undefined) return;
+      answered = false;
+      sentAt = clock.monotonic();
+      try {
+        await opened.write(new TextEncoder().encode(`${options.command}\r\n`));
+        sent = true;
+      } catch {
+        if (transport !== opened) return;
+        transport = undefined;
+        sent = false;
+        await opened.close().catch(() => {});
+        later();
       }
     };
     void attempt();

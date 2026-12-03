@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import { normalizeMac } from "../../boards/identity.ts";
 import type { SerialDevice } from "../../devices/topology.ts";
+import type { LineState } from "../../serial/transport.ts";
 import {
   type Driver,
   type DriverCall,
@@ -20,7 +21,7 @@ import {
   type ResetKind,
 } from "../contract.ts";
 import { Esptool, type EsptoolOptions, parseChipInfo, withTempDir } from "./esptool.ts";
-import { resetInvocation, resetLines, resetStrategy } from "./reset.ts";
+import { openLines, resetInvocation, resetLines, resetStrategy } from "./reset.ts";
 
 export const ESP_FAMILY = "esp";
 
@@ -140,6 +141,10 @@ export class EspDriver implements Driver {
 
   resetLines(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null {
     return resetLines(type, kind);
+  }
+
+  openLines(type: InterfaceType): LineState | null {
+    return openLines(type);
   }
 
   /**

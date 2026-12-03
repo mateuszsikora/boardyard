@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { checkKind, PROBE_CHECK_INTERVAL_MS } from "../../src/cleanup/healthcheck.ts";
 import { waitForHeartbeat } from "../../src/cleanup/idle-console.ts";
 import { FakeClock } from "../../src/clock.ts";
-import { boardSettings } from "../../src/db/schema.ts";
+import { board, boardSettings } from "../../src/db/schema.ts";
 import type { FlashImage } from "../../src/drivers/contract.ts";
 import { flush } from "../leases/helpers.ts";
 import { cleanupFarm, fakeImages, pathOf } from "./helpers.ts";
@@ -93,6 +93,52 @@ describe("identify", () => {
     });
     expect(await farm.actions.identify(id, { on: false })).toMatchObject({ identify: "off" });
     expect(farm.consoles.commands.map((c) => c.line)).toEqual(["identify on 30 led=gpio:8", "identify off"]);
+  });
+
+  it("leaves a blinking board's heartbeat check until the blink ends, or until identify off", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-a1b2c4" });
+    await farm.actions.identify(id, { on: true, seconds: 30 });
+    const opens = farm.consoles.opens;
+    await farm.healthcheck.check(id);
+    expect(farm.consoles.opens).toBe(opens);
+    farm.clock.advance(30_000);
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.consoles.opens).toBe(opens + 1);
+
+    await farm.actions.identify(id, { on: true });
+    farm.clock.advance(59_000);
+    await farm.healthcheck.check(id);
+    expect(farm.consoles.opens).toBe(opens + 2);
+    await farm.actions.identify(id, { on: false });
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.consoles.opens).toBe(opens + 4);
+
+    // A cleanup flashes the board, which ends its blink.
+    await farm.actions.identify(id, { on: true, seconds: 600 });
+    const cleaned = farm.actions.clean(id, "full");
+    await farm.settle();
+    expect((await cleaned).outcome).toEqual({ status: "free" });
+    const afterCleanup = farm.consoles.opens;
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.consoles.opens).toBe(afterCleanup + 1);
+  });
+
+  it("does not remember the blink of a board leased as identify returns", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-a1b2c5" });
+    const withConsole = farm.healthcheck.withConsole.bind(farm.healthcheck);
+    farm.healthcheck.withConsole = async (boardId, use) => {
+      const result = await withConsole(boardId, use);
+      farm.lease(id);
+      return result;
+    };
+    await farm.actions.identify(id, { on: true, seconds: 600 });
+    // Free again without a cleanup, so only the identify could have kept the check away.
+    farm.repo.db.update(board).set({ status: "free" }).where(eq(board.id, id)).run();
+    const opens = farm.consoles.opens;
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.consoles.opens).toBe(opens + 1);
   });
 
   it("refuses a leased board and names its slot as the fallback", async () => {

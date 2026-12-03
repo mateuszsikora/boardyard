@@ -122,6 +122,18 @@ docker compose logs --since 1m boardyard | grep clock
 
 systemd-timesyncd removes its directory when it stops and creates a new one when it starts. With the reference `docker-compose.yml`, which bind-mounts the directory, the container keeps showing the removed, empty directory until it restarts ([the server](../features/server-user.md#configuration), `BOARDYARD_TIMESYNC_DIR`). Passes when, after `docker compose restart`, the container's directory has `synchronized` again and the log has `clock: trusted (synchronized); …`. The first listing shows an empty directory; a container that still showed `synchronized` there would mean the mount had changed.
 
+## Other checks
+
+Checks that no milestone requires, for boards the farm may not always have.
+
+### A board that holds EN low while RTS is asserted
+
+An ESP32-S3 clone sold as "ESP32-S3 N16R8 rev 1.1" has a CH340 whose circuit keeps the chip in reset while RTS is asserted, and a native USB connector (#86). The server releases DTR and RTS after it opens the CH340 ([the decision](../decisions/boards.md#the-server-releases-dtr-and-rts-after-opening-an-esp-boards-uart)).
+
+1. Plug in its CH340 connector alone. Passes when the board goes `free` in `by boards`, `docker compose logs boardyard` has no `no heartbeat from free board <board>` for it over five minutes, and `docker exec boardyard boardyard admin board identify <board> --seconds 10` prints `Board <board> is blinking (led=…) in slot <slot>.` within its 5 s and the LED blinks.
+2. Plug in its native USB connector too. Passes when the board stays `free` with both interfaces over five minutes; write down how often the native USB left and came back meanwhile: `docker compose logs --since 5m boardyard | grep "device removed: slot <slot>," | grep -c 303a:1001`, with `<slot>` the slot of its native USB.
+3. Lease it and open its port with both lines released: `by exec --board <board> -- pyserial-miniterm --dtr 0 --rts 0 '$BY_PORT' 115200`. Passes when the idle heartbeat shows once a second; without `--dtr 0 --rts 0` it shows nothing.
+
 ## Results
 
 ### M1, 2026-12-02
@@ -153,3 +165,16 @@ The server was the image built from `main` at 2f86ed1 (`boardyard 0.0.0`; no rel
 | 11. Restarting systemd-timesyncd | Passed as described in the check: `systemctl restart systemd-timesyncd` worked for the Pi's user without `sudo`, the host's directory got a new inode while the container kept the old one, empty and with a link count of 0, and after `docker compose restart` the container saw `synchronized` and logged `clock: trusted (synchronized); deadlines of 0 restored leases enforced`. The plan's wording, that the container still sees the file after the restart of systemd-timesyncd, does not hold ([the decision](../decisions/server.md#a-restart-of-systemd-timesyncd-needs-a-restart-of-the-container)). |
 
 Verdict: M1 is closed. All eleven checks passed; check 10 only on the ESP32-C3 with a plain LED, because the farm has no ESP32-C3-DevKitM-1 ([the decision](../decisions/firmware.md#m1-closes-without-a-ws2812-on-an-esp32c3)).
+
+### A board that holds EN low while RTS is asserted, 2026-12-03
+
+The server was the bare `node packages/server/src/main.ts` of the #86 branch on the Raspberry Pi 4 of the M1 run, with the ESP32-S3 clone `s3-777a40` on its CH340 in slot `1-1.2.1:2` (`/dev/ttyUSB3`), in place of the ESP32-C6. The server before the change had put it in `error` (`cleanup of s3-777a40: no idle firmware heartbeat within 15 s`).
+
+| Step | Result |
+|---|---|
+| 1. CH340 alone | Passed. The cleanup the new server started for the board in `error` ended `cleanup of s3-777a40 (full): done` and the board went `free`; in the seven minutes watched after the last lease the log had no warning for it and it stayed `free`. The healthcheck opened `/dev/ttyUSB3` about every 63 s and held it for about 0.4 s each time (the reset, the boot and one heartbeat; seen by sampling the server's open descriptors every 50 ms or so, so the open was seen a little late), against about 0.1 s for a DevKit on a CH340 checked in the same round. `boardyard admin board identify s3-777a40 --seconds 5` printed `Board s3-777a40 is blinking (led=auto) in slot 1-1.2.1:2.` in 4.9 s, 3.46 s of which is starting the admin command. A lease that set no lines recorded the ROM banner of the reset at the open and then a heartbeat a second. |
+| 2. Both connectors | Passed, with the native USB in slot `1-1.2:4` (`/dev/ttyACM0`), which the server took as the board's `usb-serial-jtag` interface by its MAC. Over six minutes the board stayed `free`; the healthcheck still listened on the CH340, and each of its six checks took the native USB off the bus for about 0.2 s: six pairs of `device removed: slot 1-1.2:4, /dev/ttyACM0, 303a:1001, …` and `device added`, and twelve `board.interface_changed` events. Identify printed `Board s3-777a40 is blinking (led=auto) in slot 1-1.2.1:2.` in 4.9 and 5.0 s (with the 3.46 s start of the admin command), and a lease recorded the reset at the open and then a heartbeat a second, with both interfaces present. |
+| 3. pySerial through the tunnel | Passed. Through `by exec`, a pySerial client with `dtr` and `rts` set to `False` before `open()` read four heartbeats in 4 s; with pySerial's defaults it read nothing. |
+
+The same run checked that the release resets no other board: on `/dev/ttyUSB0`, `/dev/ttyUSB1` and `/dev/ttyUSB2` (ESP32s on a CH340) and `/dev/ttyACM3` (an ESP32-S3 on a CH343), opening the tty and releasing both lines in one `TIOCMSET`, as the server does, printed no ROM banner and the heartbeat's `uptime` went on counting; the clone printed the banner and started again at `uptime=0` each time. Releasing them one at a time, as pySerial's `dtr` and `rts` setters do after `open()`, passes through DTR released with RTS asserted, which reset an ESP32 DevKit. A lease on `esp32-1ea3c5` kept counting `uptime` across a restart of the server (193 to 196 before it, 201 on after it, with a `restart` marker).
+

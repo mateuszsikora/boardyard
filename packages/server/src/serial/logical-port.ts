@@ -50,6 +50,12 @@ export type LogicalPortOptions = {
   baud?: number;
   recorder?: PortRecorder;
   lines?: LineState;
+  /**
+   * The lines to set right after each open while nothing has set them (`lines`, `setLines`, `pulse`): the driver's
+   * `openLines` for the device, since opening a tty asserts DTR and RTS. Null, or no option, leaves them as the open
+   * left them. Not remembered, so a later open asks again, for the device it opens then.
+   */
+  openLines?: (device: PortDevice) => LineState | null;
   onSettings?: (change: { baud: number } | LineState) => void;
   logger?: Logger;
   /** Waits between reopen attempts after a driver operation: on the server's clock; a real timer by default. */
@@ -68,6 +74,7 @@ export class LogicalPort {
   readonly #open: TransportOpener;
   readonly #logger: Logger | undefined;
   readonly #onSettings: LogicalPortOptions["onSettings"];
+  readonly #openLines: LogicalPortOptions["openLines"];
   readonly #wait: (ms: number) => Promise<void>;
   #device: PortDevice;
   #present = true;
@@ -88,7 +95,10 @@ export class LogicalPort {
    */
   #baudFailed = false;
   #loggedBaud: number;
-  /** The lines as last set; null until something sets them, so a reopen leaves them as the port has them. */
+  /**
+   * The lines as last set; null until something sets them, so a reopen sets the device's `openLines`, or leaves the
+   * lines as the open left them.
+   */
   #lines: LineState | null = null;
   #yielded = false;
   /** A `pulse` runs: its reset marker is written already, so a transport's own reset report is not recorded again. */
@@ -114,6 +124,7 @@ export class LogicalPort {
     this.#logger = options.logger;
     this.#device = device;
     this.#onSettings = options.onSettings;
+    this.#openLines = options.openLines;
     this.#wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#lines = options.lines ?? null;
     this.#recorder = options.recorder ?? null;
@@ -498,7 +509,7 @@ export class LogicalPort {
     this.#baudFailed = false;
     if (this.#lowLatency > 0) transport.setReadCoalescing?.(false);
     this.#markBaud(this.#baud);
-    const lines = this.#lines;
+    const lines = this.#lines ?? this.#openLines?.(device) ?? null;
     if (lines !== null && device.interfaceType !== "usb-serial-jtag")
       this.#enqueue(`lines on ${transport.path}`, () => transport.setLines({ ...lines }));
     return true;

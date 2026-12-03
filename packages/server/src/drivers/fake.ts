@@ -6,6 +6,7 @@
 import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import { normalizeMac } from "../boards/identity.ts";
 import type { SerialDevice } from "../devices/topology.ts";
+import type { LineState } from "../serial/transport.ts";
 import {
   type Driver,
   type DriverCall,
@@ -19,7 +20,7 @@ import {
   type ResetKind,
 } from "./contract.ts";
 import { ESP_USB_IDS, matchesUsbIds, usbSerialJtagFingerprint } from "./esp/driver.ts";
-import { resetLines } from "./esp/reset.ts";
+import { openLines, resetLines } from "./esp/reset.ts";
 
 /** A chip that answers probes. */
 export type FakeChip = {
@@ -64,7 +65,10 @@ export type FakeDriverOptions = {
   capabilities?: DriverCapabilities;
   /** Whether the driver can read eFuses (has `readEfuse`); default true. */
   efuse?: boolean;
-  /** Whether the driver offers the esp driver's DTR/RTS reset sequences (`resetLines`); default true. */
+  /**
+   * Whether the driver offers the esp driver's DTR/RTS reset sequences (`resetLines`) and the lines it sets after
+   * opening a port (`openLines`); default true.
+   */
   lines?: boolean;
 };
 
@@ -74,6 +78,7 @@ export class FakeDriver implements Driver {
   readonly calls: FakeCall[] = [];
   readonly readEfuse?: (target: DriverTarget, call: DriverCall) => Promise<unknown>;
   readonly resetLines?: (type: InterfaceType, kind: ResetKind) => readonly LineStep[] | null;
+  readonly openLines?: (type: InterfaceType) => LineState | null;
   /** Calls that fail once, by kind, with their message (see `failNext`). */
   readonly #failures = new Map<FakeCall["op"], string>();
   /** Calls that wait, by kind, until the test resolves them (see `holdNext`). */
@@ -90,7 +95,10 @@ export class FakeDriver implements Driver {
     this.family = options.family ?? "esp";
     this.capabilities = options.capabilities ?? { reset: true, bootloader: true, flash: true, power_cycle: "emulated" };
     this.#match = options.match ?? ((device) => matchesUsbIds(ESP_USB_IDS, device));
-    if (options.lines !== false) this.resetLines = resetLines;
+    if (options.lines !== false) {
+      this.resetLines = resetLines;
+      this.openLines = openLines;
+    }
     if (options.efuse !== false) {
       this.readEfuse = async (target, call) => {
         const record = this.#record("readEfuse", target, call);

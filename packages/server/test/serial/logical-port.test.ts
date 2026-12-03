@@ -16,7 +16,7 @@ import {
 } from "../../src/serial/logical-port.ts";
 import { MemorySegmentIndex } from "../../src/serial/segment-index.ts";
 import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
-import type { TransportOpener } from "../../src/serial/transport.ts";
+import type { LineState, TransportOpener } from "../../src/serial/transport.ts";
 import { tempDir } from "../db/helpers.ts";
 import { MemoryLogger } from "../helpers.ts";
 
@@ -299,6 +299,64 @@ describe("LogicalPort", () => {
     ]);
     expect(port.state).toBe("open");
     expect(entries(await read("lines"))).toEqual(["[reset run]", "tx:SYNC"]);
+  });
+
+  it("sets the open lines after every open until something sets the lines, and only where they apply", async () => {
+    const transports = new FakeTransports();
+    const uart: PortDevice = { ...JTAG, tty: "/dev/ttyUSB0", interfaceType: "uart" };
+    const asked: PortDevice[] = [];
+    const openLines = (device: PortDevice) => {
+      asked.push(device);
+      return device.interfaceType === "uart" ? { dtr: false, rts: false } : null;
+    };
+    const port = await LogicalPort.open({ boardId: BOARD, open: transports.open, openLines }, uart);
+    cleanup.push(() => port.close());
+    const ops = () =>
+      transports.calls.flatMap((call): (string | LineState)[] =>
+        call.op === "open" ? [`open ${call.path}`] : call.op === "lines" ? [call.lines] : [],
+      );
+    await port.settled();
+    expect(ops()).toEqual(["open /dev/ttyUSB0", { dtr: false, rts: false }]);
+
+    // A reopen after a driver operation releases them again: the open asserted both.
+    await port.yieldTo(async () => undefined);
+    await port.settled();
+    expect(ops().slice(2)).toEqual(["open /dev/ttyUSB0", { dtr: false, rts: false }]);
+
+    // A device whose lines belong to the firmware gets none.
+    transports.lose("/dev/ttyUSB0");
+    port.deviceRemoved(uart);
+    const cdc: PortDevice = { ...uart, tty: "/dev/ttyACM1", interfaceType: "usb-cdc" };
+    expect(await port.deviceAdded(cdc)).toBe(true);
+    await port.settled();
+    expect(ops().slice(4)).toEqual(["open /dev/ttyACM1"]);
+    expect(asked.map((device) => device.interfaceType)).toEqual(["uart", "uart", "usb-cdc"]);
+
+    // Lines someone set win over the open lines, on every later open.
+    transports.lose("/dev/ttyACM1");
+    port.deviceRemoved(cdc);
+    expect(port.setLines({ dtr: true, rts: false })).toBe(true);
+    transports.restore("/dev/ttyUSB0");
+    expect(await port.deviceAdded(uart)).toBe(true);
+    await port.settled();
+    expect(ops().slice(5)).toEqual(["open /dev/ttyUSB0", { dtr: true, rts: false }]);
+    expect(asked).toHaveLength(3);
+  });
+
+  it("applies the lines it was created with instead of the open lines", async () => {
+    const transports = new FakeTransports();
+    const uart: PortDevice = { ...JTAG, tty: "/dev/ttyUSB0", interfaceType: "uart" };
+    const openLines = vi.fn(() => ({ dtr: false, rts: false }));
+    const port = await LogicalPort.open(
+      { boardId: BOARD, open: transports.open, lines: { dtr: false, rts: true }, openLines },
+      uart,
+    );
+    cleanup.push(() => port.close());
+    await port.settled();
+    expect(transports.calls.filter((call) => call.op === "lines")).toEqual([
+      { path: "/dev/ttyUSB0", op: "lines", lines: { dtr: false, rts: true } },
+    ]);
+    expect(openLines).not.toHaveBeenCalled();
   });
 
   it("applies baud changes with a marker, and DTR and RTS always together", async () => {

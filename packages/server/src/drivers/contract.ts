@@ -5,6 +5,7 @@
 import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { SerialDevice } from "../devices/topology.ts";
+import type { LineState } from "../serial/transport.ts";
 
 /**
  * What every driver call gets: `deadline`, a time on the server's monotonic clock (`Clock.monotonic()`) by which
@@ -78,6 +79,13 @@ export interface Driver {
    * when the lines reach no reset on that interface, and the caller uses `reset` or `enterBootloader` instead.
    */
   resetLines?(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null;
+  /**
+   * The DTR and RTS levels that let a board behind an interface of `type` run, which the server sets right after it
+   * opens the interface itself (a lease's port, the idle console) unless a lease has set the lines: the kernel
+   * asserts both when a tty opens, and some auto-reset circuits hold the chip in reset while RTS is asserted. Null
+   * leaves the lines as the open left them.
+   */
+  openLines?(type: InterfaceType): LineState | null;
   /** Erases the whole flash (`erase-flash`). Cleanup erases only the flash in use with `eraseRegion` (plan U15). */
   erase?(target: DriverTarget, call: DriverCall): Promise<void>;
   /** Erases `size` bytes from `offset`, both multiples of the erase sector (4 KB). */

@@ -100,15 +100,15 @@ export async function firstRun(server: RunningServer): Promise<string> {
   return sessionCookie(answer);
 }
 
-/** Creates the agent token `name` with the owner's session and returns the key. */
+/** Creates the agent token `name` with the owner's session (`POST /api/v1/tokens`) and returns the key. */
 export async function createToken(server: RunningServer, cookie: string, name = "laptop-claude"): Promise<string> {
-  const answer = await call(server, "/api/v1/auth/api-key/create", {
+  const answer = await call(server, "/api/v1/tokens", {
     method: "POST",
     origin: "same",
     cookie,
     body: { name },
   });
-  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  expect(answer.status, JSON.stringify(answer.body)).toBe(201);
   return (answer.body as { key: string }).key;
 }
 

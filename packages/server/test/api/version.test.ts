@@ -120,7 +120,7 @@ describe("responses", () => {
 const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents"];
 
 /** Better Auth's routes, which Better Auth's handler serves and documents: none of them is in the document. */
-const BETTER_AUTH_ROUTES = ["signIn", "signOut", "getSession", "createApiKey"];
+const BETTER_AUTH_ROUTES = ["signIn", "signOut", "getSession"];
 
 describe("the OpenAPI document", () => {
   it("is served at /api/v1/openapi.json with every HTTP route of the registry but WebSocket and Better Auth routes", async () => {

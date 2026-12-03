@@ -23,6 +23,7 @@ import { type Auth, authResolver, createAuth, credentialCheck, loadAuthSecret } 
 import { adminSocketResolver, nobodyResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { LoginLimiter, type LoginLimitOptions } from "./auth/rate-limit.ts";
 import { AllowedHosts } from "./auth/request-guard.ts";
+import { TokenService, tokenOwnerCheck } from "./auth/tokens.ts";
 import { WsRegistry } from "./auth/ws-registry.ts";
 import { activeLeaseOf, BoardRegistry } from "./boards/registry.ts";
 import { BoardActions } from "./cleanup/board-actions.ts";
@@ -115,6 +116,8 @@ export type RunningServer = {
   readonly sockets: WsRegistry;
   /** Better Auth: the owner's account, sessions and agent tokens (plan U22). */
   readonly auth: Auth;
+  /** The owner's agent tokens and their expiry schedule (plan U23). */
+  readonly tokens: TokenService;
   /**
    * Closes the WebSockets, stops accepting requests, stops the device source and the engine, and closes the
    * database; runs once, however often it is called.
@@ -203,6 +206,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let healthcheck: FreeBoardHealthcheck | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
+  let tokens: TokenService | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
   const sockets = new WebSocketServer({ noServer: true });
   const credentials = new WsRegistry();
@@ -214,6 +218,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   const shutdown = async () => {
     // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
     credentials.stop();
+    tokens?.stop();
     await operations?.close();
     await power?.close();
     events?.close();
@@ -584,6 +589,21 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       credentialCheck(repo.db, () => clock.now()),
       (error) => logger.error("credential sweep:", error),
     );
+    // Tokens that expired while the server was down end here, before the first request (plan U23).
+    const tokenService = new TokenService({
+      db: repo.db,
+      auth,
+      engine,
+      sockets: credentials,
+      clock,
+      onError: (error) => logger.error("token expiry:", error),
+    });
+    tokens = tokenService;
+    // A token's request authenticated just before the token ended creates no lease or ticket after it. Not with an
+    // injected resolver: its token principals (tests of other features) have no key.
+    if (options.resolve === undefined) engine.setOwnerCheck(tokenOwnerCheck);
+    tokenService.start();
+    let boundPort = config.port;
 
     const services: Services = {
       dataDir: config.dataDir,
@@ -603,6 +623,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         limiter: new LoginLimiter(clock, options.loginLimit),
         sockets: credentials,
         clock,
+        tokens: tokenService,
+        port: () => boundPort,
       },
     };
     const app = createApp({
@@ -621,6 +643,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       websocket: { server: sockets },
     }) as Server;
     const address = await listen(http, config.port, config.host);
+    boundPort = address.port;
     const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
     const url = `http://${host}:${address.port}`;
     logger.info(`boardyard ${SERVER_VERSION} listening on ${url}; admin socket ${config.adminSocket}`);
@@ -640,6 +663,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       events,
       sockets: credentials,
       auth,
+      tokens: tokenService,
       close,
     };
   } catch (error) {

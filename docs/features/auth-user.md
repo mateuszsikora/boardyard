@@ -44,26 +44,59 @@ Agents authenticate with an API token sent as `Authorization: Bearer <token>`; `
 - reaches the agent operations (boards, leases, flash, reset, power, logs, tunnels, events), and none of the owner's: an owner route answers `403` `This operation needs owner access.`;
 - has no request limit per day; only the lease limit per token applies.
 
-Until the token routes and screens exist (plan U23 and U24), the owner creates a token with the session cookie, for example the one `curl -i` printed at first run:
+### Creating a token
+
+Until the web UI's token screen exists (plan U24), the owner creates a token with the session cookie, for example the one `curl -i` printed at first run:
 
 ```bash
-curl http://boardyard.local/api/v1/auth/api-key/create \
+curl http://boardyard.local/api/v1/tokens \
   -H 'content-type: application/json' -H 'origin: http://boardyard.local' \
   -H 'cookie: boardyard.session_token=<value from sign-in>' \
-  -d '{"name":"laptop-claude"}'
+  -d '{"name":"laptop-claude","expiresAt":"2027-06-30T00:00:00Z"}'
 ```
 
-The answer's `key` is the token. Add `"expiresIn": <seconds>` (at least one day) to make it expire.
+- `name` is the client's name: 1 to 32 letters, digits, `.`, `_` and `-`, starting with a letter or digit. Another token with that name gets `400` `A token named laptop-claude exists already; token names are unique.`
+- `expiresAt` is optional: the time the token stops working, in the future and at most 3653 days (about ten years) ahead. Without it the token never expires.
 
-There are no routes yet to list or revoke tokens; they arrive with plan U23, which also ends a revoked or expired token's leases. Until then a token stays valid until its `expiresIn` runs out, or forever without one, and a leaked token is deleted from the database on the Raspberry Pi, by its name:
+The answer (`201`) is the only one that ever holds the token:
+
+```json
+{
+  "token": { "id": "…", "name": "laptop-claude", "start": "by_AbC", "createdAt": "…", "lastUsedAt": null, "lastIp": null, "expiresAt": "2027-06-30T00:00:00.000Z", "activeLeases": [] },
+  "key": "by_…",
+  "servers": ["http://boardyard.local", "http://wro-s3.local", "http://192.168.24.253"],
+  "configCommand": "mkdir -p ~/.config/boardyard && (umask 077 && printf …) && chmod 600 ~/.config/boardyard/config.toml"
+}
+```
+
+`key` is the token. Paste `configCommand` into a shell on the agent's machine: it writes the server address and the token to `~/.config/boardyard/config.toml`, readable only by you, where `by` finds them. `servers` lists the addresses the server found for itself, the one the command uses first: the address you reached it by (unless it is `localhost` or `127.0.0.1`), then `http://<host name>.local` and its LAN IPv4 addresses, each with the port unless it is 80. If the agent reaches the farm another way, edit `server` in the file.
+
+### Listing tokens
+
+`GET /api/v1/tokens` (with the session cookie) lists every token, oldest first: `name`, `start` (the first characters of the token, to tell them apart), `createdAt`, `lastUsedAt` and `lastIp` (the last accepted request and the address it came from), `expiresAt`, and `activeLeases` (the IDs of its leases that have not ended). The token itself is never shown again; a lost token is replaced by revoking it and creating a new one.
+
+### Revoking a token
 
 ```bash
-docker exec boardyard python3 -c "import sqlite3; c = sqlite3.connect('/data/boardyard.db'); print(c.execute('DELETE FROM apikey WHERE name = ?', ('laptop-claude',)).rowcount); c.commit()"
+curl -X DELETE http://boardyard.local/api/v1/tokens/<id> \
+  -H 'origin: http://boardyard.local' -H 'cookie: boardyard.session_token=<value from sign-in>'
 ```
 
-It prints `1` when it deleted the token. The token is refused from the next request on, and its open event streams and tunnels close with code `4401` within a minute; its leases end on their own when idle, or at once with [`boardyard admin lease release`](admin-cli-user.md#ending-a-lease). The image has Python's `sqlite3` module but no `sqlite3` command. The name is free again afterwards, and a token's name owns its leases: a new token with the same name (the agent's new key) takes over the deleted token's active leases, while a new name leaves them to end, which `boardyard admin lease release` does at once. A request without credentials gets `401` `Authentication is required.`; a token the server does not know (mistyped, revoked, expired) gets `401` `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`
+From that moment the token is refused (`401`), a request of it that was still arriving gets no lease or ticket, and:
 
-An open event stream (`WS /api/v1/events`) or tunnel closes with code `4401` (`The session or token that opened this socket has ended.`) when the session that opened it signs out or is reset, at once, or when its token expires (or, from plan U23, is revoked), within a minute.
+- its leases end with reason `revoked_by_user` and detail `token_revoked`; a tunnel on one of them (for example a running `by attach`) gets the end and closes, and the boards go to cleanup;
+- its waiting tickets are cancelled (`ticket_cancelled`, reason `token_revoked`);
+- its open event streams close with code `4401` (`The session or token that opened this socket has ended.`).
+
+The answer lists the token as it was, `endedLeases` and `cancelledTickets`. The token is gone from the list, and its name is free for a new token. Revoking it again answers `404` `Token <id> has already been revoked.` (reason `token_revoked`), which means the first revocation worked; the server remembers the last 1000 revocations until it restarts. Any other ID, including one revoked before a restart, answers `No token <id>.`
+
+### When a token expires
+
+At its `expiresAt` the token is refused and ends exactly like a revoked one, with `token_expired` in place of `token_revoked` (the lease's `end.detail`, the ticket's `reason`). A token that expired while the server was down ends when the server starts again, before it accepts requests, provided the server's clock is right at that moment. A Raspberry Pi without a battery-backed clock may start with its clock behind after a power loss; the token then keeps working until the clock is set (by NTP) and ends within a minute after that.
+
+A request without credentials gets `401` `Authentication is required.`; a token the server does not know (mistyped, revoked, expired) gets `401` `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`
+
+An open event stream (`WS /api/v1/events`) or tunnel closes with code `4401` at once when the session that opened it signs out or is reset or its token is revoked, and at the expiry of its token.
 
 ## The names the farm answers to
 

@@ -121,6 +121,12 @@ export type EngineStartOptions = {
 /** Who removed a ticket from the queue (the `by` of `ticket.cancelled`). */
 export type CancelledBy = "client" | "owner" | "token_revoked" | "token_expired";
 
+/**
+ * Checks, inside the command that would create a lease or a ticket for `owner`, that the owner may still hold one;
+ * throws to refuse (plan U23: a token revoked while its request was being read). See `setOwnerCheck`.
+ */
+export type OwnerCheck = (q: Queryable, owner: Owner) => void;
+
 export type LeaseEngineOptions = {
   repo: Repository;
   clock?: Clock;
@@ -215,6 +221,7 @@ export class LeaseEngine {
   /** True from `start({ holdGrants })` until `releaseGrants()`. */
   #grantsHeld = false;
   #cleanup: CleanupHandler;
+  #ownerCheck: OwnerCheck = () => {};
   #started = false;
   #stopped = false;
 
@@ -242,6 +249,14 @@ export class LeaseEngine {
   /** Replaces the cleanup handler (plan U15 registers its pipeline here). */
   setCleanupHandler(handler: CleanupHandler): void {
     this.#cleanup = handler;
+  }
+
+  /**
+   * Sets the check `requestLease` runs first in its command, idempotent replays included, so a request
+   * authenticated before its token was revoked cannot create a lease or ticket after `endOwner` ran. None by default.
+   */
+  setOwnerCheck(check: OwnerCheck): void {
+    this.#ownerCheck = check;
   }
 
   /**
@@ -488,6 +503,7 @@ export class LeaseEngine {
     const result = this.#scheduler.run(
       "requestLease",
       (ctx): { kind: "lease" | "ticket"; id: string; replayed: boolean } => {
+        this.#ownerCheck(ctx.tx, owner);
         if (key !== undefined) {
           const known = findIdempotencyKey(ctx.tx, owner, key, ctx.now);
           if (known !== undefined) {
@@ -627,6 +643,33 @@ export class LeaseEngine {
     this.#endLease(ctx, row, reason, options);
     this.#afterBoardsChanged(ctx);
     return true;
+  }
+
+  /**
+   * Ends everything `owner` holds when its token is revoked or expires (plan U23), in one command: `first` runs in
+   * its transaction (the token service deletes the key there, so the key and the leases go together or not at
+   * all), then the owner's queued tickets are cancelled (`ticket.cancelled`, by `by`), so a board its leases free
+   * never goes to its own ticket, then its active leases end `revoked_by_user` with `by` as the detail. Returns the
+   * IDs it ended.
+   */
+  endOwner(
+    owner: Owner,
+    by: "token_revoked" | "token_expired",
+    first: (q: Queryable) => void = () => {},
+  ): { leaseIds: string[]; ticketIds: string[] } {
+    this.#assertRunning();
+    return this.#scheduler.run("endOwner", (ctx) => {
+      first(ctx.tx);
+      const tickets = queuedTickets(ctx.tx).filter((row) => sameOwner(ownerOf(row), owner));
+      for (const row of tickets) {
+        this.#endTicket(ctx, row, "cancelled", "ticket_cancelled", by);
+        ctx.emit({ type: "ticket.cancelled", ticketId: row.id, data: { ticketId: row.id, by } });
+      }
+      const leases = listLeases(ctx.tx, owner, true);
+      for (const row of leases) this.#endLease(ctx, row, "revoked_by_user", { detail: by });
+      if (leases.length > 0) this.#afterBoardsChanged(ctx);
+      return { leaseIds: leases.map((row) => row.id), ticketIds: tickets.map((row) => row.id) };
+    });
   }
 
   acceptsTunnelInput(id: string): boolean {

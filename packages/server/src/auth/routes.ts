@@ -1,9 +1,9 @@
-// The Better Auth routes the server serves (plan U22, KTD13): sign-in, sign-out, the session, and API key creation,
-// each a registry entry with its scope, handed to Better Auth's handler with the guard's headers. Their errors
-// leave in the shared error format, sign-in counts against the per-address limit, sign-out closes the session's
-// WebSockets, and session tokens never reach JavaScript. Every other Better Auth route (sign-up among them) is not
-// served. Also `POST /api/v1/admin/reset-password`, for `boardyard admin` alone. Documented in
-// docs/features/auth-technical.md.
+// The Better Auth routes the server serves (plan U22, KTD13): sign-in, sign-out and the session, each a registry
+// entry with its scope, handed to Better Auth's handler with the guard's headers. Their errors leave in the shared
+// error format, sign-in counts against the per-address limit, sign-out closes the session's WebSockets, and session
+// tokens never reach JavaScript. Every other Better Auth route (sign-up and the API key routes among them) is not
+// served; src/api/tokens.ts manages tokens. Also `POST /api/v1/admin/reset-password`, for `boardyard admin` alone.
+// Documented in docs/features/auth-technical.md.
 
 import {
   BoardyardError,
@@ -22,6 +22,7 @@ import type { Auth } from "./better-auth.ts";
 import { resetOwnerPassword } from "./better-auth.ts";
 import type { LoginAttempt, LoginLimiter } from "./rate-limit.ts";
 import { withSecureCookies } from "./request-guard.ts";
+import type { TokenService } from "./tokens.ts";
 import type { WsRegistry } from "./ws-registry.ts";
 
 /** What the auth routes need besides the database. */
@@ -32,6 +33,10 @@ export type AuthServices = {
   sockets: WsRegistry;
   /** The server's clock, for the times the auth routes write. */
   clock: Clock;
+  /** The owner's agent tokens (plan U23). */
+  tokens: TokenService;
+  /** The port the server listens on, for the addresses a new token's command names; known once it listens. */
+  port: () => number;
 };
 
 /** Better Auth's error statuses as shared error codes. */
@@ -114,7 +119,7 @@ async function forward(c: Context<AppEnv>, auth: Auth, route: RouteId): Promise<
 }
 
 /** The AuthServices of the app, or `internal_error` for an app built without accounts. */
-function authOf(services: () => Services): AuthServices {
+export function authOf(services: () => Services): AuthServices {
   const auth = services().auth;
   if (auth === undefined) throw new BoardyardError("internal_error", { message: "Accounts are not set up." });
   return auth;
@@ -156,8 +161,6 @@ export function registerAuthRoutes(app: OpenAPIHono<AppEnv>, services: () => Ser
   });
 
   app.get(getOperation("getSession").path, async (c) => forward(c, authOf(services).auth, "getSession"));
-
-  app.post(getOperation("createApiKey").path, async (c) => forward(c, authOf(services).auth, "createApiKey"));
 
   app.openapi(resetPassword, async (c) => {
     if (c.var.principal?.kind !== "admin-socket") {

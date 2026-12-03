@@ -61,7 +61,7 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `released` | You released it. |
 | `expired_idle` | Nothing named it for `idleTimeout` seconds. |
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
-| `revoked_by_user` | The farm owner ended it. |
+| `revoked_by_user` | The farm owner ended it, or your token ended: `end.detail` is `token_revoked` when the owner revoked the token and `token_expired` when it expired. |
 | `board_error` | A board failed, including when a leased simulator could not start or its process exited. |
 | `server_restart` | One of its boards was not plugged in when the server started again; `ended.detail` is `board_missing` and `ended.boardId` names the board. |
 

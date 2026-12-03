@@ -9,7 +9,8 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /healthz` | `{"status":"ok"}` while the server is up. |
 | `GET /api/version` | The server version and the client versions it supports, for example `{"server":"0.0.0","apis":["v1"],"clients":{"min":"0.0.0","below":"0.1.0-0"}}`: a client from `min` (inclusive) to `below` (exclusive) works with this server. |
 | `GET /api/v1/first-run`, `POST /api/v1/first-run` | Whether the owner account still has to be created, and creating it on a fresh install ([authentication](auth-user.md#first-run-creating-the-owner-account)). |
-| `POST /api/v1/auth/sign-in/email`, `POST /api/v1/auth/sign-out`, `GET /api/v1/auth/get-session`, `POST /api/v1/auth/api-key/create` | The owner's sign-in, sign-out and session, and a new agent token (Better Auth's routes, [authentication](auth-user.md)); not in the OpenAPI document. |
+| `POST /api/v1/auth/sign-in/email`, `POST /api/v1/auth/sign-out`, `GET /api/v1/auth/get-session` | The owner's sign-in, sign-out and session (Better Auth's routes, [authentication](auth-user.md)); not in the OpenAPI document. |
+| `GET /api/v1/tokens`, `POST /api/v1/tokens`, `DELETE /api/v1/tokens/<id>` | The owner's agent tokens: list them, create one (the token and a command that saves it are in that answer only), revoke one, which ends its leases and tickets ([authentication](auth-user.md#agent-tokens)). |
 | `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length and flash health. |
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
@@ -24,7 +25,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 | `POST /api/v1/boards/<id>/retry`, `…/rebaseline`, `…/enable`, `…/disable`, `…/clean`, `…/flash-test`, `…/identify` | The owner's board actions: get a board out of `error`, `tainted` or `unreachable`, take it out of the pool or back, clean it by hand (`{"mode":"full"}`, `"reset"` or `"idle"`), test its flash, or make it blink (`{"on":true,"seconds":30}`). See [cleanup and board health](cleanup-user.md#owner-commands). |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings` and the board actions are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and over HTTP they need the owner's session. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings`, the board actions and the token routes are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and over HTTP they need the owner's session. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 

@@ -19,6 +19,7 @@ import { registerPowerRoute } from "./api/power.ts";
 import { registerResetRoute } from "./api/reset.ts";
 import { registerSimBoards } from "./api/sim-boards.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
+import { registerTokenRoutes } from "./api/tokens.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
 import { registerFirstRunRoutes } from "./auth/first-run.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
@@ -82,7 +83,7 @@ export type Services = {
   presence?: BoardPresence;
   /** The owner's board actions (plan U15); absent in route tests that do not need them. */
   boardActions?: BoardActions;
-  /** Accounts and tokens (plan U22): Better Auth, the sign-in limit, the WebSockets by credential. */
+  /** Accounts and tokens (plan U22, U23): Better Auth, the sign-in limit, the WebSockets by credential, tokens. */
   auth?: AuthServices;
 };
 
@@ -140,6 +141,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerVersionRoutes(app, version);
   registerFirstRunRoutes(app, services);
   registerAuthRoutes(app, services);
+  registerTokenRoutes(app, services);
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
   registerPowerRoute(app, services);

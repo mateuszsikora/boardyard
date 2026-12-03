@@ -95,8 +95,7 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   const images = (await dockerOk(["exec", name, "ls", "/app/firmware/idle/dist"])).split("\n");
   for (const chip of ESP_CHIPS) assert.ok(images.includes(`boardyard-idle-${chip}.bin`), `no idle image for ${chip}`);
 
-  // The owner account and a token, then the interim way to delete a leaked token (docs/features/auth-user.md,
-  // "Agent tokens"), run exactly as documented: Python's sqlite3 module inside the image.
+  // The owner account and a token, then its revocation (docs/features/auth-user.md, "Agent tokens").
   const timeout = () => AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const created = await fetch(`${base}/api/v1/first-run`, {
     method: "POST",
@@ -106,22 +105,23 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   });
   assert.equal(created.status, 201, await created.clone().text());
   const cookie = (created.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "";
-  const minted = await fetch(`${base}/api/v1/auth/api-key/create`, {
+  const minted = await fetch(`${base}/api/v1/tokens`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: base, cookie },
     body: JSON.stringify({ name: "laptop-claude" }),
     signal: timeout(),
   });
-  assert.equal(minted.status, 200, await minted.clone().text());
-  const { key } = (await minted.json()) as { key: string };
+  assert.equal(minted.status, 201, await minted.clone().text());
+  const { key, token } = (await minted.json()) as { key: string; token: { id: string } };
   const withToken = () =>
     fetch(`${base}/api/v1/boards`, { headers: { authorization: `Bearer ${key}` }, signal: timeout() });
   assert.equal((await withToken()).status, 200);
-  const deleted = await dockerOk([
-    ...["exec", name, "python3", "-c"],
-    "import sqlite3; c = sqlite3.connect('/data/boardyard.db'); print(c.execute('DELETE FROM apikey WHERE name = ?', ('laptop-claude',)).rowcount); c.commit()",
-  ]);
-  assert.equal(deleted.trim(), "1");
+  const revoked = await fetch(`${base}/api/v1/tokens/${token.id}`, {
+    method: "DELETE",
+    headers: { origin: base, cookie },
+    signal: timeout(),
+  });
+  assert.equal(revoked.status, 200, await revoked.clone().text());
   assert.equal((await withToken()).status, 401);
 
   const status = await dockerOk(["exec", name, "boardyard", "admin", "status"]);

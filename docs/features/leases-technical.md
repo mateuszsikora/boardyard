@@ -63,7 +63,7 @@ Boards are offered in preference order (`comparePreference`): `recoverable` firs
 
 A queued ticket's position is 1 plus the number of queued tickets with a lower `queue_order` (`queuePosition`); a ticket out of the queue has position null.
 
-Ticket heartbeats: a token's ticket has a heartbeat deadline of `ticketTtl` after its last heartbeat. `heartbeatTicket` moves it in memory and writes `last_heartbeat_at` at most every 30 s. When the deadline passes, the ticket ends `expired` (`end_error_code` `ticket_expired`) with a `ticket.expired` event. `cancelTicket` (the client) and `removeTicket` (the owner, or a revoked or expired token) end it `cancelled` with `end_error_code` `ticket_cancelled`, `end_reason` the `by` of the `ticket.cancelled` event (`client`, `owner`, `token_revoked`, `token_expired`).
+Ticket heartbeats: a token's ticket has a heartbeat deadline of `ticketTtl` after its last heartbeat. `heartbeatTicket` moves it in memory and writes `last_heartbeat_at` at most every 30 s. When the deadline passes, the ticket ends `expired` (`end_error_code` `ticket_expired`) with a `ticket.expired` event. `cancelTicket` (the client), `removeTicket` (the owner) and `endOwner` (a revoked or expired token) end it `cancelled` with `end_error_code` `ticket_cancelled`, `end_reason` the `by` of the `ticket.cancelled` event (`client`, `owner`, `token_revoked`, `token_expired`).
 
 ### Lease lifetime
 
@@ -161,11 +161,13 @@ Principals are the shared `Owner` (`{ kind: "token" | "owner", name }`); the pri
 | `heartbeatTicket(owner, id)` | See The queue and the claim above. |
 | `cancelTicket(owner, id)` | Leaves the queue; a granted ticket is returned unchanged with its `leaseId`, so a client that gives up can release it (plan KTD11). |
 | `removeTicket(id, by = "owner")` | The same for the owner or token revocation (`token_revoked`, `token_expired`), without an owner check. |
+| `endOwner(owner, by, first?)` | Token revocation or expiry (plan U23; `by` is `token_revoked` or `token_expired`), one command: runs `first(tx)` in its transaction (the token service deletes the key there, so key and leases end together or not at all), cancels every queued ticket of `owner` (`ticket.cancelled` with `by`), then ends every active lease of `owner` `revoked_by_user` with `by` as `end.detail`, then grants the queue. Tickets go first, so a board the leases free never goes to the same owner. Returns `{ leaseIds, ticketIds }`. Granted tickets are not cancelled: their lease is among the active leases. |
 | `setBoardStatus(id, status, detail?)` | Opens a scheduler command. See Boards from outside. |
 | `transitionBoard(ctx, id, status, detail?)` | Uses the caller’s active `scheduler.run` transaction for the status change, event and queue evaluation. If cleanup is required, the command schedules it to start after commit. |
 | `boardsChanged()` | Re-evaluates the queue. |
 | `onLeaseEnded(listener)` | Adds a lease-end listener; returns the function that removes it. |
 | `setCleanupHandler(handler)` | Replaces the cleanup handler. |
+| `setOwnerCheck(check)` | Sets the `OwnerCheck`, `(q, owner) => void`, that `requestLease` runs first in its command, idempotent replays included; it throws to refuse. None by default; `startServer` with real accounts sets `tokenOwnerCheck`, which refuses a token name no key has any more (`unauthorized`), so a request authenticated before its token was revoked creates nothing ([the auth technical document](auth-technical.md#agent-token-management)). |
 | `settled()` | Resolves when no cleanup is running, for tests and shutdown. |
 | `scheduler` | The engine's `Scheduler`; `scheduler.subscribe(listener)` hears every event after its commit, as `listener(event, columns)`, and returns the function that removes it. The event bus of `WS /events` is one such subscriber. |
 | `activity` | The `TunnelActivity`: `connected(leaseId, boardId)` (false, counting nothing, for a lease that is not active), `disconnected(leaseId, boardId)`, `bytes(leaseId, boardId, count)`, `isConnected(leaseId, boardId)`. |

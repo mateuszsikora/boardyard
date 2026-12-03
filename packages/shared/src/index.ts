@@ -14,4 +14,5 @@ export * from "./schemas/log.ts";
 export * from "./schemas/power.ts";
 export * from "./schemas/selector.ts";
 export * from "./schemas/ticket.ts";
+export * from "./schemas/token.ts";
 export * from "./schemas/version.ts";

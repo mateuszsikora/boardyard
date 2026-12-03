@@ -60,6 +60,14 @@ Commits written with an AI agent end without a `Co-Authored-By:` trailer naming 
 
 **Rejected:** a `Co-Authored-By:` trailer naming the agent and its model, the rule until 2026-12-03 (the earlier commits on `main` carry it), because it records a tool as a co-author in every squash commit and the changelog.
 
+## A push runs the checks for what changed; CI runs all of them
+
+Status: decided
+
+Before finishing a change or pushing it, a contributor or an agent runs only the checks that cover the files the branch changes, as [the development guide](../guides/development.md#checks-before-a-push) maps them: the documentation and commit checks always, Biome on the changed files, and the type check and Vitest projects of the touched packages and of those that import them (the server's type check covers `test/e2e/`, which imports the CLI). A change to the root configuration or to `packages/shared/` still runs `pnpm lint`, `pnpm typecheck` and `pnpm test` in full. CI runs `pnpm lint`, `pnpm typecheck` and `pnpm test` on every pull request and every push to `main`, with the image and the end-to-end suite (esp32s3 on pull requests, all four chips on `main` and nightly), and a pull request whose CI fails goes back to draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
+
+**Rejected:** the full `pnpm lint`, `pnpm typecheck` and `pnpm test` before every push, because the whole Vitest run takes minutes and repeats what CI runs anyway, while a change can only break the projects that contain or import what it changes. The mapping runs those checks when they need no simulator, Docker or board; CI runs the rest.
+
 ## CI installs pnpm with Corepack
 
 Status: decided

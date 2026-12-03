@@ -1,5 +1,7 @@
 esptool v5.7.0
+Serial port /dev/ttyUSB0:
 Connecting....
+Detecting chip type... ESP8266
 Connected to ESP8266 on /dev/ttyUSB0:
 Chip type:          ESP8266EX
 Features:           Wi-Fi, 160MHz
@@ -12,8 +14,8 @@ Stub flasher running.
 
 Flash Memory Information:
 =========================
-Manufacturer: 20
-Device: 4016
+Manufacturer: 1c
+Device: 3016
 Detected flash size: 4MB
 
 Hard resetting via RTS pin...

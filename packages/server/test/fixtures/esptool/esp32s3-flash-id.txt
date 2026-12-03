@@ -1,6 +1,8 @@
 esptool v5.7.0
-Connecting...
-Connected to ESP32-S3 on /dev/ttyUSB1:
+Serial port /dev/ttyACM3:
+Connecting....
+Detecting chip type... ESP32-S3
+Connected to ESP32-S3 on /dev/ttyACM3:
 Chip type:          ESP32-S3 (QFN56) (revision v0.2)
 Features:           Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded PSRAM 8MB (AP_3v3)
 Crystal frequency:  40MHz
@@ -12,7 +14,7 @@ Stub flasher running.
 
 Flash Memory Information:
 =========================
-Manufacturer: c8
+Manufacturer: 46
 Device: 4018
 Detected flash size: 16MB
 Flash type set in eFuse: quad (4 data lines)

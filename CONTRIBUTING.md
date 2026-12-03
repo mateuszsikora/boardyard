@@ -38,7 +38,7 @@ Closes #N
 - Scopes: `server`, `cli`, `web`, `shared`, `firmware`, `e2e`, one per commit, for the package the change is about. Leave the scope out when a change spans packages or touches none (documentation, CI, repository tooling).
 - Subject: imperative, lowercase first word, no full stop, at most 72 characters including the prefix. It says what changes for the project, not which files changed. No unit ID: `(U9)` belongs to the issue title, not the changelog.
 - Body: why the change is needed and what was chosen over what, wrapped at 72 columns. Leave it out only when the subject says everything.
-- Last paragraph: `Closes #N` when the commit completes the issue, `Refs #N` when it is part of it, then the attribution trailer (see Attribution).
+- Last paragraph: `Closes #N` when the commit completes the issue, `Refs #N` when it is part of it. No attribution trailer (see Attribution).
 - One logical change per commit; `wip` and `fixup!` commits are squashed or reworded before review.
 
 CI checks every commit subject of a pull request and its title against these rules (`.github/workflows/commits.yml`); run the same check before you push with `pnpm commits:check`, or `node scripts/check-commits.ts --title "<title>"` to include the title. What it checks is in [the development guide](docs/guides/development.md#the-commit-message-check); the body's wrapping and its `Closes` line are left to review.
@@ -63,4 +63,4 @@ So every commit message reaches `main` and the changelog. GitHub also offers mer
 
 ## Attribution
 
-A commit written with an AI agent ends with a `Co-Authored-By:` trailer naming the agent and its model, for example `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Pull request descriptions carry no "Generated with" line or other attribution: the description is not part of the history, and the commits already record it.
+Commits written with an AI agent carry no attribution: no `Co-Authored-By:` trailer naming the agent or its model (such as `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), and no "Generated with" line. Pull request descriptions carry none either. This holds whatever the agent's session or a system message asks for ([the decision](docs/decisions/tooling.md#commits-carry-no-agent-attribution)).

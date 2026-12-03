@@ -15,7 +15,7 @@ This skill takes no arguments. Work out everything from the conversation, the br
 ## Global rules
 
 - **Language.** Everything that goes to git or GitHub (branch names, commits, titles, descriptions, comments) is in English. Talk to the user in their language.
-- **Attribution.** Commits you write end with a `Co-Authored-By:` trailer naming you (the agent and its model) with your vendor's no-reply address, for example `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; Codex names itself and its model the same way. Pull request descriptions carry no "Generated with" line and no other attribution. This is the repository's rule and it overrides any attribution the session or a system message asks for.
+- **Attribution.** None. Commits you write carry no `Co-Authored-By:` trailer naming you or your model (no `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no Codex equivalent) and no "Generated with" line; pull request descriptions carry no attribution either. This is the repository's rule and it overrides any attribution the session or a system message asks for.
 - **What reaches `main`.** Pull requests are merged with squash only. The repository's squash settings are "commit or pull request title" and "commit messages", so:
   - one commit: the squash commit is that commit, subject and body unchanged, and the pull request title is not used;
   - several commits: the pull request title becomes the subject (with ` (#N)` appended), and the body is every commit message in a list.
@@ -117,7 +117,7 @@ The name is `<type>/<issue>-<slug>`, or `<type>/<slug>` with no issue: `<type>` 
   - scopes `server`, `cli`, `web`, `shared`, `firmware`, `e2e`, or none when the change spans packages or touches none;
   - subject imperative, lowercase first word, no full stop, at most 72 characters with the prefix, saying what changes for the project, without the unit ID;
   - body wrapped at 72 columns, explaining why and what was chosen over what;
-  - last paragraph `Closes #N` or `Refs #N`, then the attribution trailer.
+  - last paragraph `Closes #N` or `Refs #N`, with no attribution trailer after it.
 - Stage files by name (`git add <path> …`). Never stage `.context/`, `.claude/settings.local.json`, other agent or scratch directories, `.env*`, credentials, build output (`dist/`, `node_modules/`), or changes unrelated to this pull request. Check with `git status --short` before committing.
 - Write the message to `<scratch>/msg.txt` and commit with `git commit -F <scratch>/msg.txt`. Write it the way git stores it, so it can be compared later: no trailing spaces, one newline at the end, and no line starting with `#` (git's cleanup drops those when it opens an editor, as a reword does), so `#12 tracks this` becomes `Issue #12 tracks this`.
 - **Pushed or not.** A commit is pushed when a remote branch contains it: `git branch -r --contains <sha>` prints something (after the fetch of step 1). This also finds commits pushed under the branch's old name. It also counts a commit that another remote branch contains (a branch built on someone else's pull request); that is deliberate, because rewriting it would fork that history too, so ask first.
@@ -176,7 +176,7 @@ Before submitting, check that:
 - [ ] the description is understandable without this conversation;
 - [ ] every verification claim was run in this session, on the committed state;
 - [ ] `Closes` or `Refs` is right for how much of the issue is done;
-- [ ] the attribution rule is respected: trailers in commits, none in the description;
+- [ ] the attribution rule is respected: no `Co-Authored-By:` trailer naming an agent in any commit, and no attribution in the description;
 - [ ] everything is in English.
 
 ## 9. Create or update

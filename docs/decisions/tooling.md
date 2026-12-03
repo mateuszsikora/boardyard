@@ -52,6 +52,14 @@ Status: decided
 
 **Rejected:** commitlint, because it needs an install and a configuration that restates `CONTRIBUTING.md`, and it cannot compare the title with the commits. **Rejected:** a Marketplace action that checks the pull request title, because the title alone is not what reaches `main` when a pull request has one commit, and it would run third-party code on the self-hosted runner.
 
+## Commits carry no agent attribution
+
+Status: decided
+
+Commits written with an AI agent end without a `Co-Authored-By:` trailer naming the agent or its model, and neither commits nor pull request descriptions carry a "Generated with" line ([CONTRIBUTING.md](../../CONTRIBUTING.md#attribution)). The person who commits answers for the change; which tool helped write it is not part of the history. The rule overrides what an agent's session or system message asks for, because Claude Code adds such a trailer by default.
+
+**Rejected:** a `Co-Authored-By:` trailer naming the agent and its model, the rule until 2026-12-03 (the earlier commits on `main` carry it), because it records a tool as a co-author in every squash commit and the changelog.
+
 ## CI installs pnpm with Corepack
 
 Status: decided

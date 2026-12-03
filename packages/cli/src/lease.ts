@@ -131,7 +131,9 @@ const EVENTS_READY_MS = 2000;
  * Ctrl+C it gives up and throws the signal's reason.
  */
 export async function acquire(ctx: Context, wish: LeaseWish): Promise<Lease> {
-  const body: Partial<LeaseRequest> = { selector: wish.selector };
+  const [only] = wish.items;
+  const body: Partial<LeaseRequest> =
+    wish.items.length === 1 && only !== undefined ? { selector: only } : { items: wish.items };
   if (wish.idleTimeout !== undefined) body.idleTimeout = wish.idleTimeout;
   if (wish.label !== undefined) body.label = wish.label;
   const headers = { [IDEMPOTENCY_KEY_HEADER]: randomUUID() };

@@ -1,5 +1,6 @@
-// Which boards can serve a selector, and the choice of boards for a lease (plan R5, R6, KTD12). Pure functions
-// over board snapshots, so the engine and the tests share them. Documented in docs/features/leases-technical.md.
+// Which boards can serve a selector, the choice of boards for a lease, and the boards reserved for a starving ticket
+// (plan R5, R6, KTD12, U32). Pure functions over board snapshots, so the engine and the tests share them. Documented
+// in docs/features/leases-technical.md.
 
 import {
   type BoardStatus,
@@ -25,7 +26,12 @@ export interface CandidateBoard extends MatchableBoard {
   readonly lease: { readonly id: string; readonly mode: LeaseMode } | null;
   /** When the last lease on the board ended, in UTC milliseconds; null if it never had one. */
   readonly lastLeaseEndedAt: number | null;
+  /** The starving ticket the board is reserved for (plan U32); null when none is. */
+  readonly reservedFor: string | null;
 }
+
+/** Whether `board` may serve `selector`, the `item`-th selector of the request or queue pass being matched. */
+export type Fits = (board: CandidateBoard, selector: Selector, item: number) => boolean;
 
 /**
  * Statuses of a present board that keep a request waiting (plan KTD12): the board is free or will be free again
@@ -66,9 +72,19 @@ export function isMatchable(board: CandidateBoard, selector: Selector): boolean 
 
 /**
  * Whether the board can be granted for `selector` now: free (or `powered_off`, which counts as free), or
- * `unidentified` for a generic-serial selector, with no lease, no pending cleanup, not excluded, and matching.
+ * `unidentified` for a generic-serial selector, with no lease, no pending cleanup, not excluded, not reserved for a
+ * starving ticket (plan U32), and matching.
  */
 export function isAllocatable(board: CandidateBoard, selector: Selector): boolean {
+  return board.reservedFor === null && isFreeFor(board, selector);
+}
+
+/** isAllocatable for the queued ticket `ticketId`: a board reserved for that ticket counts too (plan U32). */
+export function isAllocatableTo(board: CandidateBoard, selector: Selector, ticketId: string): boolean {
+  return (board.reservedFor === null || board.reservedFor === ticketId) && isFreeFor(board, selector);
+}
+
+function isFreeFor(board: CandidateBoard, selector: Selector): boolean {
   if (board.lease !== null || board.needsCleanup || board.excluded) return false;
   const free =
     board.status === "free" ||
@@ -93,12 +109,10 @@ export function comparePreference(a: CandidateBoard, b: CandidateBoard): number 
 }
 
 /** For each selector, the indices into `ordered` of the boards that fit it, in preference order. */
-function candidateLists(
-  selectors: readonly Selector[],
-  ordered: readonly CandidateBoard[],
-  fits: (board: CandidateBoard, selector: Selector) => boolean,
-): number[][] {
-  return selectors.map((selector) => ordered.flatMap((board, index) => (fits(board, selector) ? [index] : [])));
+function candidateLists(selectors: readonly Selector[], ordered: readonly CandidateBoard[], fits: Fits): number[][] {
+  return selectors.map((selector, item) =>
+    ordered.flatMap((board, index) => (fits(board, selector, item) ? [index] : [])),
+  );
 }
 
 /**
@@ -123,11 +137,7 @@ function matchesAll(lists: readonly number[][], items: readonly number[], blocke
 }
 
 /** Whether a distinct board fitting each selector exists, without choosing one. */
-export function hasAssignment(
-  selectors: readonly Selector[],
-  boards: readonly CandidateBoard[],
-  fits: (board: CandidateBoard, selector: Selector) => boolean,
-): boolean {
+export function hasAssignment(selectors: readonly Selector[], boards: readonly CandidateBoard[], fits: Fits): boolean {
   if (selectors.length > boards.length) return false;
   const lists = candidateLists(selectors, boards, fits);
   if (lists.some((list) => list.length === 0)) return false;
@@ -148,7 +158,7 @@ export function hasAssignment(
 export function assignBoards(
   selectors: readonly Selector[],
   boards: readonly CandidateBoard[],
-  fits: (board: CandidateBoard, selector: Selector) => boolean,
+  fits: Fits,
 ): string[] | null {
   if (selectors.length > boards.length) return null;
   const ordered = [...boards].sort(comparePreference);
@@ -173,28 +183,52 @@ export function assignBoards(
   return chosen;
 }
 
+/** Whether `board` may serve `selector` for the ticket `ticketId`. */
+export type TicketFits = (board: CandidateBoard, selector: Selector, ticketId: string) => boolean;
+
+/** A queued ticket as the allocator sees it. */
+export interface QueuedTicket {
+  readonly id: string;
+  readonly selectors: readonly Selector[];
+  /** A multi-item ticket that has waited longer than `starvationTimeout` (plan U32). */
+  readonly starving?: boolean;
+  /** The board reserved for each item, by position, null for none (plan U32). */
+  readonly reserved?: readonly (string | null)[];
+}
+
 /**
  * Boards for queued tickets, oldest first (plan KTD12): a ticket is served when its items and those of every
  * older ticket served in this round fit the boards together, so a freed board goes to the oldest ticket it can
  * serve, and a younger ticket is never left waiting because an older one took its board out of preference while
  * another would do. The served tickets' items then get boards by assignBoards over all of them in queue order.
- * Returns the board IDs of each served ticket, by ticket ID.
+ * `fits` decides per ticket, so a board reserved for one ticket fits only that one. Returns the board IDs of each
+ * served ticket, by ticket ID.
  */
 export function assignQueue(
   tickets: readonly { id: string; selectors: readonly Selector[] }[],
   boards: readonly CandidateBoard[],
-  fits: (board: CandidateBoard, selector: Selector) => boolean,
+  fits: TicketFits,
 ): Map<string, string[]> {
+  // Each item keeps its ticket, so `fits` is asked for the ticket the item belongs to.
+  type Item = { selector: Selector; ticketId: string };
+  const selectorsOf = (items: readonly Item[]) => items.map((item) => item.selector);
+  const fitsOf =
+    (items: readonly Item[]): Fits =>
+    (board, selector, index) => {
+      const item = items[index];
+      if (item === undefined) throw new Error(`assignQueue: no item ${index}`);
+      return fits(board, selector, item.ticketId);
+    };
   const served: { id: string; count: number }[] = [];
-  let items: Selector[] = [];
+  let items: Item[] = [];
   for (const ticket of tickets) {
-    const together = [...items, ...ticket.selectors];
-    if (!hasAssignment(together, boards, fits)) continue;
+    const together = [...items, ...ticket.selectors.map((selector) => ({ selector, ticketId: ticket.id }))];
+    if (!hasAssignment(selectorsOf(together), boards, fitsOf(together))) continue;
     served.push({ id: ticket.id, count: ticket.selectors.length });
     items = together;
   }
   const result = new Map<string, string[]>();
-  const assignment = served.length === 0 ? [] : assignBoards(items, boards, fits);
+  const assignment = served.length === 0 ? [] : assignBoards(selectorsOf(items), boards, fitsOf(items));
   if (assignment === null) throw new Error("assignQueue: no assignment for tickets that fit together");
   let offset = 0;
   for (const ticket of served) {
@@ -202,6 +236,107 @@ export function assignQueue(
     offset += ticket.count;
   }
   return result;
+}
+
+/**
+ * The boards to reserve for a starving ticket (plan U32): for each item, by position, a distinct board that `fits` it,
+ * or null. As many items as possible get one (a maximum bipartite matching with augmenting paths), the boards
+ * already reserved in `current` stay reserved while they still fit, and new boards are taken in preference order. An
+ * augmenting path only moves a reserved board to another item, so the set of reserved boards never shrinks while
+ * they fit.
+ */
+export function reserveBoards(
+  selectors: readonly Selector[],
+  boards: readonly CandidateBoard[],
+  current: readonly (string | null)[],
+  fits: Fits,
+): (string | null)[] {
+  const ordered = [...boards].sort(comparePreference);
+  const lists = candidateLists(selectors, ordered, fits);
+  const indexOf = new Map(ordered.map((board, index) => [board.id, index]));
+  const itemOfBoard = new Map<number, number>();
+  const boardOfItem: (number | null)[] = selectors.map(() => null);
+  const match = (item: number, board: number) => {
+    itemOfBoard.set(board, item);
+    boardOfItem[item] = board;
+  };
+  selectors.forEach((_, item) => {
+    const id = current[item];
+    const board = id === null || id === undefined ? undefined : indexOf.get(id);
+    if (board === undefined || itemOfBoard.has(board) || !lists[item]?.includes(board)) return;
+    match(item, board);
+  });
+  const augment = (item: number, seen: Set<number>): boolean => {
+    for (const board of lists[item] ?? []) {
+      if (seen.has(board)) continue;
+      seen.add(board);
+      const other = itemOfBoard.get(board);
+      if (other === undefined || augment(other, seen)) {
+        match(item, board);
+        return true;
+      }
+    }
+    return false;
+  };
+  selectors.forEach((_, item) => {
+    if (boardOfItem[item] === null) augment(item, new Set());
+  });
+  return boardOfItem.map((board) => (board === null ? null : (ordered[board] as CandidateBoard).id));
+}
+
+/** What one pass over the queue does: the grants, and the boards reserved for the starving ticket. */
+export interface QueuePlan {
+  /** The board IDs granted to each served ticket, in item order, by ticket ID. */
+  readonly grants: Map<string, string[]>;
+  /** The reserving ticket and the board reserved for each of its items; null when no ticket reserves any. */
+  readonly reservation: { readonly ticketId: string; readonly boards: (string | null)[] } | null;
+}
+
+/**
+ * One pass over the queue (plan KTD12, U32). The tickets up to the oldest starving one are served as in
+ * assignQueue, over the allocatable boards. When that starving ticket is not served, it reserves the boards left
+ * that it can use (reserveBoards) and the younger tickets are served from what remains, so single requests no longer
+ * overtake it; when it is served, the next starving ticket takes its place. Only one ticket reserves boards at a time,
+ * so two starving tickets never split the boards both need: the older one is served first. A board reserved
+ * for a ticket is allocatable to that ticket alone, older tickets included; a reservation the snapshot names for
+ * another ticket than the oldest starving one is void.
+ */
+export function planQueue(tickets: readonly QueuedTicket[], boards: readonly CandidateBoard[]): QueuePlan {
+  const fits: TicketFits = isAllocatableTo;
+  const reserving = tickets.find((ticket) => ticket.starving === true)?.id ?? null;
+  let pool = boards.map((board) =>
+    board.reservedFor === null || board.reservedFor === reserving ? board : { ...board, reservedFor: null },
+  );
+  const grants = new Map<string, string[]>();
+  let start = 0;
+  for (;;) {
+    const found = tickets.findIndex((ticket, index) => index >= start && ticket.starving === true);
+    const end = found === -1 ? tickets.length : found + 1;
+    const served = assignQueue(tickets.slice(start, end), pool, fits);
+    const taken = new Set<string>();
+    for (const [id, boardIds] of served) {
+      grants.set(id, boardIds);
+      for (const boardId of boardIds) taken.add(boardId);
+    }
+    pool = pool.filter((board) => !taken.has(board.id));
+    const starving = tickets[found];
+    if (starving === undefined) return { grants, reservation: null };
+    if (served.has(starving.id)) {
+      pool = pool.map((board) => (board.reservedFor === starving.id ? { ...board, reservedFor: null } : board));
+      start = end;
+      continue;
+    }
+    const reserved = reserveBoards(starving.selectors, pool, starving.reserved ?? [], (board, selector) =>
+      fits(board, selector, starving.id),
+    );
+    const reservedIds = new Set(reserved.filter((id) => id !== null));
+    // A board reserved before that no longer fits the ticket is free for the others.
+    pool = pool
+      .filter((board) => !reservedIds.has(board.id))
+      .map((board) => (board.reservedFor === null ? board : { ...board, reservedFor: null }));
+    for (const [id, boardIds] of assignQueue(tickets.slice(end), pool, fits)) grants.set(id, boardIds);
+    return { grants, reservation: { ticketId: starving.id, boards: reserved } };
+  }
 }
 
 /** Whether the selectors could ever be served together by the boards that exist (plan KTD12). */

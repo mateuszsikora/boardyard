@@ -3,7 +3,7 @@
 // docs/features/leases-technical.md.
 
 import { type BoardStatus, type Owner, type Selector, SIM_FAMILY, type TicketState } from "@boardyard/shared";
-import { and, asc, desc, eq, gt, inArray, isNull, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, max, sql } from "drizzle-orm";
 import { IDEMPOTENCY_KEY_TTL_MS, type Queryable } from "../db/repository.ts";
 import {
   board,
@@ -24,7 +24,10 @@ export type LeaseItemRow = { position: number; boardId: string; selector: Select
 /** Ticket states that hold a place in the queue. */
 export const QUEUED_STATES = ["waiting", "starving", "allocating"] as const satisfies readonly TicketState[];
 
-/** Every board with its settings, interfaces, current lease and last lease end, as the allocator reads them. */
+/**
+ * Every board with its settings, interfaces, current lease, last lease end and the ticket it is reserved for, as the
+ * allocator reads them.
+ */
 export function loadBoards(q: Queryable): CandidateBoard[] {
   const rows = q
     .select({
@@ -70,6 +73,7 @@ export function loadBoards(q: Queryable): CandidateBoard[] {
     // max() over a timestamp column comes back as the raw integer.
     if (row.boardId !== null && row.endedAt !== null) lastEnded.set(row.boardId, Number(row.endedAt));
   }
+  const reserved = reservedBoards(q);
   return rows.map((row) => ({
     id: row.id,
     family: row.family,
@@ -83,7 +87,32 @@ export function loadBoards(q: Queryable): CandidateBoard[] {
     excluded: row.excluded ?? false,
     lease: leases.get(row.id) ?? null,
     lastLeaseEndedAt: lastEnded.get(row.id) ?? null,
+    reservedFor: reserved.get(row.id) ?? null,
   }));
+}
+
+/** The boards reserved for a starving ticket (plan U32): the ticket ID by board ID. */
+export function reservedBoards(q: Queryable): Map<string, string> {
+  const reserved = new Map<string, string>();
+  for (const row of q
+    .select({ boardId: ticketItem.reservedBoardId, ticketId: ticketItem.ticketId })
+    .from(ticketItem)
+    .where(isNotNull(ticketItem.reservedBoardId))
+    .all()) {
+    if (row.boardId !== null) reserved.set(row.boardId, row.ticketId);
+  }
+  return reserved;
+}
+
+/** The board reserved for each item of a ticket, by position; null for an item without one. */
+export function ticketReservations(q: Queryable, ticketId: string): (string | null)[] {
+  return q
+    .select({ boardId: ticketItem.reservedBoardId })
+    .from(ticketItem)
+    .where(eq(ticketItem.ticketId, ticketId))
+    .orderBy(asc(ticketItem.position))
+    .all()
+    .map((row) => row.boardId);
 }
 
 export function getBoardStatus(q: Queryable, boardId: string): BoardStatus | undefined {

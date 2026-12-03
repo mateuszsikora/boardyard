@@ -82,7 +82,7 @@ Every message goes to stderr as `boardyard admin: <message>`, followed by `hint:
 | An answer that is not JSON, an error answer without the error body, or a 2xx answer that does not parse | 1 | `The server answered <status> with a body that is not JSON.`, `The server answered <status> without an error body.`, `The server's answer to <METHOD> <path> did not parse.` |
 | Unknown command | 2 | `Unknown command: boardyard admin <words>`, hint `boardyard admin --help lists the commands.` |
 | Unknown option | 2 | `Unknown option <option>.` |
-| Unknown setting | 2 | `Unknown setting <name>; the settings are maxDuration, ticketTtl, leaseLimitPerToken.` |
+| Unknown setting | 2 | `Unknown setting <name>; the settings are maxDuration, ticketTtl, leaseLimitPerToken, starvationTimeout.` |
 | A value that is not a positive whole number | 2 | `<name> must be a positive whole number; got <value>.` |
 | `--seconds` or `--mode` without a value | 2 | `--seconds needs a value.`, `--mode needs a value.` |
 | An option of another command | 2 | `--<name> is not an option of this command.` |

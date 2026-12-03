@@ -1,6 +1,7 @@
-// The lease engine (plan U9): lease requests, allocation, the FIFO queue, idle and maxDuration expiry, ticket
-// heartbeats, ownership, the per-token limit, end reasons, and the post-end sequence, all as scheduler commands
-// (plan KTD2). Documented in docs/features/leases-technical.md.
+// The lease engine (plan U9): lease requests, allocation, the FIFO queue with boards reserved for a starving multi-item
+// ticket (plan U32), idle and maxDuration expiry, ticket heartbeats, ownership, the per-token limit, end reasons,
+// and the post-end sequence, all as scheduler commands (plan KTD2). Documented in
+// docs/features/leases-technical.md.
 
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -22,12 +23,12 @@ import {
   type Ticket,
   type TicketState,
 } from "@boardyard/shared";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { type Clock, systemClock } from "../clock.ts";
 import type { Queryable, Repository } from "../db/repository.ts";
 import { board, boardSettings, lease, leaseItem, ticket, ticketItem } from "../db/schema.ts";
 import { TunnelActivity } from "./activity.ts";
-import { assignBoards, assignQueue, isAllocatable, isSatisfiable, noMatchingBoardError } from "./allocator.ts";
+import { assignBoards, isAllocatable, isSatisfiable, noMatchingBoardError, planQueue } from "./allocator.ts";
 import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
 import { type CommandContext, Scheduler } from "./scheduler.ts";
 import { type LeaseSettings, readLeaseSettings } from "./settings.ts";
@@ -49,6 +50,7 @@ import {
   queuePosition,
   rememberIdempotencyKey,
   type TicketRow,
+  ticketReservations,
   ticketSelectors,
 } from "./store.ts";
 import { Timers } from "./timers.ts";
@@ -336,6 +338,16 @@ export class LeaseEngine {
           unsatisfiableSince: null,
         };
         ctx.commit(() => this.#addTicketRuntime(row.id, runtime));
+        if (row.state === "waiting" && ticketSelectors(ctx.tx, row.id).length > 1) {
+          // From the creation, but no later than a full starvationTimeout from now: after a power loss the wall
+          // clock lags until NTP synchronizes, and nothing else would move this deadline back.
+          const timeoutMs = settings.starvationTimeout * 1000;
+          const at = Math.min(
+            ctx.mono + (row.createdAt.getTime() + timeoutMs - ctx.now.getTime()),
+            ctx.mono + timeoutMs,
+          );
+          ctx.commit(() => this.#armStarvation(row.id, at));
+        }
       }
       for (const boardId of boardsNeedingCleanup(ctx.tx)) {
         this.#setBoardStatus(ctx, boardId, "cleaning", null);
@@ -667,7 +679,8 @@ export class LeaseEngine {
       }
       const leases = listLeases(ctx.tx, owner, true);
       for (const row of leases) this.#endLease(ctx, row, "revoked_by_user", { detail: by });
-      if (leases.length > 0) this.#afterBoardsChanged(ctx);
+      // A starving ticket's end frees the boards reserved for it.
+      if (leases.length > 0 || tickets.some((row) => row.state === "starving")) this.#afterBoardsChanged(ctx);
       return { leaseIds: leases.map((row) => row.id), ticketIds: tickets.map((row) => row.id) };
     });
   }
@@ -1197,25 +1210,32 @@ export class LeaseEngine {
   }
 
   /**
-   * Offers the free boards to the queued tickets in queue order (`assignQueue`): a ticket is granted when its items
+   * Offers the free boards to the queued tickets in queue order (`planQueue`): a ticket is granted when its items
    * and those of every older ticket granted in this pass fit the free boards together, so a freed board goes to the
-   * oldest ticket it can serve (plan AE2), preferences never leave a younger ticket waiting (plan KTD12), and a
-   * younger ticket can still take boards an older multi-item ticket cannot use yet (starvation protection is plan
-   * U32).
+   * oldest ticket it can serve (plan AE2) and preferences never leave a younger ticket waiting (plan KTD12). The
+   * oldest starving ticket that is not granted reserves the free boards it can use, which no other ticket or
+   * request gets (plan U32); the reservations are written to `ticket_item.reserved_board_id`.
    */
   #grantQueue(ctx: CommandContext): void {
     if (this.#grantsHeld) return;
-    const rows = queuedTickets(ctx.tx).filter((row) => row.state === "waiting");
+    const rows = queuedTickets(ctx.tx).filter((row) => row.state === "waiting" || row.state === "starving");
+    // Reservations belong to queued tickets and leave with them (#endTicket), so an empty queue has none to clear.
     if (rows.length === 0) return;
-    const tickets = rows.map((row) => ({ row, selectors: ticketSelectors(ctx.tx, row.id) }));
-    const assignments = assignQueue(
-      tickets.map(({ row, selectors }) => ({ id: row.id, selectors })),
+    const tickets = rows.map((row) => ({
+      row,
+      selectors: ticketSelectors(ctx.tx, row.id),
+      starving: row.state === "starving",
+      reserved: row.state === "starving" ? ticketReservations(ctx.tx, row.id) : [],
+    }));
+    const plan = planQueue(
+      tickets.map(({ row, selectors, starving, reserved }) => ({ id: row.id, selectors, starving, reserved })),
       loadBoards(ctx.tx),
-      isAllocatable,
     );
+    // Reservations go first: a granted ticket's are cleared before its boards are leased.
+    this.#writeReservations(ctx, plan.reservation);
     let settings: LeaseSettings | undefined;
     for (const { row, selectors } of tickets) {
-      const assignment = assignments.get(row.id);
+      const assignment = plan.grants.get(row.id);
       if (assignment === undefined) continue;
       settings ??= this.#settings(ctx.tx);
       const leaseId = this.#createLease(ctx, settings, {
@@ -1230,6 +1250,41 @@ export class LeaseEngine {
       ctx.emit({ type: "ticket.granted", ticketId: row.id, leaseId, data: { ticketId: row.id, leaseId } });
       ctx.commit(() => this.#dropTicketRuntime(row.id));
     }
+  }
+
+  /**
+   * Makes `ticket_item.reserved_board_id` say what `reservation` decided (plan U32): reservations of any other
+   * ticket, and those that changed, are cleared first (the column is unique), then the new ones are written with
+   * `reserved_at` now.
+   */
+  #writeReservations(ctx: CommandContext, reservation: { ticketId: string; boards: (string | null)[] } | null): void {
+    const current = ctx.tx
+      .select({
+        id: ticketItem.id,
+        ticketId: ticketItem.ticketId,
+        position: ticketItem.position,
+        boardId: ticketItem.reservedBoardId,
+      })
+      .from(ticketItem)
+      .where(isNotNull(ticketItem.reservedBoardId))
+      .all();
+    const kept = new Set<number>();
+    for (const row of current) {
+      if (reservation?.ticketId === row.ticketId && reservation.boards[row.position] === row.boardId) {
+        kept.add(row.position);
+        continue;
+      }
+      ctx.tx.update(ticketItem).set({ reservedBoardId: null, reservedAt: null }).where(eq(ticketItem.id, row.id)).run();
+    }
+    if (reservation === null) return;
+    reservation.boards.forEach((boardId, position) => {
+      if (boardId === null || kept.has(position)) return;
+      ctx.tx
+        .update(ticketItem)
+        .set({ reservedBoardId: boardId, reservedAt: ctx.now })
+        .where(and(eq(ticketItem.ticketId, reservation.ticketId), eq(ticketItem.position, position)))
+        .run();
+    });
   }
 
   /** Starts or stops each queued ticket's unsatisfiable countdown (plan KTD12). */
@@ -1291,7 +1346,30 @@ export class LeaseEngine {
       unsatisfiableSince: null,
     };
     ctx.commit(() => this.#addTicketRuntime(id, runtime));
+    if (selectors.length > 1) {
+      const at = ctx.mono + settings.starvationTimeout * 1000;
+      ctx.commit(() => this.#armStarvation(id, at));
+    }
     return id;
+  }
+
+  /** Arms the moment a waiting multi-item ticket starts starving (plan U32). */
+  #armStarvation(ticketId: string, at: number): void {
+    this.#timers.set(`starve:${ticketId}`, at, () => this.#onStarvation(ticketId));
+  }
+
+  /**
+   * A multi-item ticket has waited `starvationTimeout`: it becomes `starving`, with `starving_since`, and the
+   * queue is offered again, so the free boards it can use are reserved for it if it is the oldest starving ticket.
+   */
+  #onStarvation(ticketId: string): void {
+    if (this.#stopped || !this.#tickets.has(ticketId)) return;
+    this.#scheduler.run("ticketStarving", (ctx) => {
+      const row = getTicket(ctx.tx, ticketId);
+      if (row === undefined || row.state !== "waiting") return;
+      ctx.tx.update(ticket).set({ state: "starving", starvingSince: ctx.now }).where(eq(ticket.id, ticketId)).run();
+      this.#afterBoardsChanged(ctx);
+    });
   }
 
   #addTicketRuntime(ticketId: string, runtime: TicketRuntime): void {
@@ -1305,6 +1383,7 @@ export class LeaseEngine {
     this.#tickets.delete(ticketId);
     this.#timers.clear(`ttl:${ticketId}`);
     this.#timers.clear(`unsat:${ticketId}`);
+    this.#timers.clear(`starve:${ticketId}`);
   }
 
   #onHeartbeatTimer(ticketId: string): void {
@@ -1319,6 +1398,7 @@ export class LeaseEngine {
       if (row === undefined || !isQueued(row.state)) return;
       this.#endTicket(ctx, row, "expired", "ticket_expired", null);
       ctx.emit({ type: "ticket.expired", ticketId, data: { ticketId } });
+      if (row.state === "starving") this.#afterBoardsChanged(ctx);
     });
   }
 
@@ -1338,6 +1418,7 @@ export class LeaseEngine {
       const error = noMatchingBoardError(selectors, boards).toBody().error;
       this.#endTicket(ctx, row, "unsatisfiable", "no_matching_board", null);
       ctx.emit({ type: "ticket.ended", ticketId, data: { ticketId, error } });
+      if (row.state === "starving") this.#afterBoardsChanged(ctx);
     });
   }
 
@@ -1349,15 +1430,22 @@ export class LeaseEngine {
       if (!isQueued(row.state)) throw ticketEndedError(row);
       this.#endTicket(ctx, row, "cancelled", "ticket_cancelled", by);
       ctx.emit({ type: "ticket.cancelled", ticketId, data: { ticketId, by } });
+      if (row.state === "starving") this.#afterBoardsChanged(ctx);
     });
     return this.#ticketView(ticketId);
   }
 
+  /** Ends a queued ticket without a lease; the boards reserved for it (plan U32) are released. */
   #endTicket(ctx: CommandContext, row: TicketRow, state: TicketState, code: ErrorCode, reason: string | null): void {
     ctx.tx
       .update(ticket)
       .set({ state, endedAt: ctx.now, endErrorCode: code, endReason: reason })
       .where(eq(ticket.id, row.id))
+      .run();
+    ctx.tx
+      .update(ticketItem)
+      .set({ reservedBoardId: null, reservedAt: null })
+      .where(eq(ticketItem.ticketId, row.id))
       .run();
     ctx.commit(() => this.#dropTicketRuntime(row.id));
   }

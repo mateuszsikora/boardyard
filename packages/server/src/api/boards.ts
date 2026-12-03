@@ -27,7 +27,7 @@ import { board, boardHealth, boardInterface, boardSettings, lease, leaseItem, si
 import type { DriverCapabilities } from "../drivers/contract.ts";
 import { isMatchable } from "../leases/allocator.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
-import { loadBoards, queuedTickets, ticketSelectors } from "../leases/store.ts";
+import { loadBoards, queuedTickets, reservedBoards, ticketSelectors } from "../leases/store.ts";
 import { unavailableReason } from "../leases/unavailable.ts";
 import { hasPerPortPower } from "../power/backend.ts";
 import { defineRoute, json } from "./route.ts";
@@ -243,6 +243,7 @@ export function boardViews(
   }
 
   const tickets = queuedTickets(q).map((queued) => ticketSelectors(q, queued.id));
+  const reserved = reservedBoards(q);
   const wanted = ids === undefined ? undefined : new Set(ids);
   const queueLength = new Map(
     (wanted === undefined ? loadBoards(q) : loadBoards(q).filter((candidate) => wanted.has(candidate.id))).map(
@@ -270,6 +271,7 @@ export function boardViews(
               detail: boardRow.statusDetail,
               leaseMode: holder?.mode ?? null,
               recoverable: boardRow.recoverable,
+              reserved: reserved.has(boardRow.id),
             }),
       fingerprint: { kind: boardRow.fingerprintKind, value: boardRow.fingerprintValue },
       slot: basics.slot,

@@ -6,10 +6,13 @@ import {
   type CandidateBoard,
   comparePreference,
   isAllocatable,
+  isAllocatableTo,
   isEligible,
   isMatchable,
   isSatisfiable,
   noMatchingBoardError,
+  planQueue,
+  reserveBoards,
 } from "../../src/leases/allocator.ts";
 
 function candidate(id: string, overrides: Partial<CandidateBoard> = {}): CandidateBoard {
@@ -26,6 +29,7 @@ function candidate(id: string, overrides: Partial<CandidateBoard> = {}): Candida
     needsCleanup: false,
     lease: null,
     lastLeaseEndedAt: null,
+    reservedFor: null,
     ...overrides,
   };
 }
@@ -191,6 +195,84 @@ describe("assignQueue", () => {
       { id: "single", selectors: [C6] },
     ];
     expect([...assignQueue(queue, boards, isAllocatable).keys()]).toEqual(["single"]);
+  });
+});
+
+describe("boards reserved for a starving ticket (plan U32)", () => {
+  const TWO = [C6, C6];
+
+  it("makes a reserved board allocatable to its ticket alone", () => {
+    const board = candidate("c6-000001", { reservedFor: "ticket_a" });
+    expect(isAllocatable(board, C6)).toBe(false);
+    expect(isAllocatableTo(board, C6, "ticket_a")).toBe(true);
+    expect(isAllocatableTo(board, C6, "ticket_b")).toBe(false);
+    expect(isMatchable(board, C6)).toBe(true);
+  });
+
+  it("reserves boards for as many items as the free boards allow, keeping the boards already reserved", () => {
+    const boards = [candidate("c6-000001"), candidate("c6-000002", { reservedFor: "t" })];
+    expect(reserveBoards(TWO, [boards[0] as CandidateBoard], [null, null], isAllocatable)).toEqual(["c6-000001", null]);
+    const fits = (board: CandidateBoard, selector: Selector) => isAllocatableTo(board, selector, "t");
+    // c6-000001 is preferred (never leased) but c6-000002 is reserved already, and stays reserved.
+    expect(reserveBoards([C6], boards, ["c6-000002"], fits)).toEqual(["c6-000002"]);
+  });
+
+  it("moves a reserved board to another item rather than drop it, when a new board fits only the first item", () => {
+    const tagged = { chip: "esp32c6", tags: ["psram"] };
+    const boards = [candidate("c6-000001", { tags: ["psram"] }), candidate("c6-000002", { tags: ["psram"] })];
+    // Item 0 (any C6) has c6-000001; item 1 needs psram too: both get a board.
+    expect(reserveBoards([C6, tagged], boards, ["c6-000001", null], isAllocatable)).toEqual([
+      expect.any(String),
+      expect.any(String),
+    ]);
+    const plain = [candidate("c6-000001", { tags: ["psram"] }), candidate("c6-000003")];
+    expect(reserveBoards([C6, tagged], plain, ["c6-000001", null], isAllocatable)).toEqual(["c6-000003", "c6-000001"]);
+  });
+
+  it("reserves the free board for the oldest starving ticket before younger single tickets", () => {
+    const boards = [candidate("c6-000001"), candidate("c6-000002", { lease: { id: "l", mode: "normal" } })];
+    const plan = planQueue(
+      [
+        { id: "multi", selectors: TWO, starving: true },
+        { id: "single", selectors: [C6] },
+      ],
+      boards,
+    );
+    expect(plan.grants.size).toBe(0);
+    expect(plan.reservation).toEqual({ ticketId: "multi", boards: ["c6-000001", null] });
+  });
+
+  it("lets an older single ticket take a free board before a younger starving ticket reserves it", () => {
+    const boards = [candidate("c6-000001"), candidate("c6-000002", { lease: { id: "l", mode: "normal" } })];
+    const plan = planQueue(
+      [
+        { id: "single", selectors: [C6] },
+        { id: "multi", selectors: TWO, starving: true },
+      ],
+      boards,
+    );
+    expect(Object.fromEntries(plan.grants)).toEqual({ single: ["c6-000001"] });
+    expect(plan.reservation).toEqual({ ticketId: "multi", boards: [null, null] });
+  });
+
+  it("grants the starving ticket with its reserved boards, then lets the next starving ticket reserve boards", () => {
+    const boards = [candidate("c6-000001", { reservedFor: "older" }), candidate("c6-000002"), candidate("c6-000003")];
+    const plan = planQueue(
+      [
+        { id: "older", selectors: TWO, starving: true, reserved: ["c6-000001", null] },
+        { id: "younger", selectors: TWO, starving: true },
+      ],
+      boards,
+    );
+    expect(plan.grants.get("older")?.sort()).toEqual(["c6-000001", "c6-000002"]);
+    expect(plan.reservation).toEqual({ ticketId: "younger", boards: ["c6-000003", null] });
+  });
+
+  it("voids a reservation the snapshot names for a ticket other than the oldest starving one", () => {
+    const boards = [candidate("c6-000001", { reservedFor: "gone" })];
+    const plan = planQueue([{ id: "single", selectors: [C6] }], boards);
+    expect(Object.fromEntries(plan.grants)).toEqual({ single: ["c6-000001"] });
+    expect(plan.reservation).toBeNull();
   });
 });
 

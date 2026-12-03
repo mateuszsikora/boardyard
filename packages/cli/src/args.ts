@@ -1,13 +1,15 @@
 // Command-line parsing shared by the `by` commands (plan U17): node:util's parseArgs with the global flags, durations
 // such as `10s` or `5m`, the selector flags of `acquire` and `run`, and the capture flags of `flash`, `reset` and
-// `run`, each checked with the schema of @boardyard/shared that the server checks them with. Documented in
-// docs/features/cli-technical.md.
+// `run`, the `--item` selectors of a multi-board `acquire`, each checked with the schema of @boardyard/shared that
+// the server checks them with. Documented in docs/features/cli-technical.md.
 
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import {
   BoardyardError,
   CAPTURE_RULES,
   captureShape,
+  LeaseRequestSchema,
+  MAX_LEASE_ITEMS,
   refineCaptureOptions,
   type Selector,
   SelectorSchema,
@@ -133,6 +135,20 @@ Lease:
                             (default 10m); --wait 0 does not queue and exits 4 at once.
 `;
 
+/** The options of `acquire`: the selector and lease options, and `--item` for a lease of several boards. */
+export const ACQUIRE_OPTIONS = {
+  ...SELECTOR_OPTIONS,
+  item: { type: "string", multiple: true },
+} as const satisfies ParseArgsOptionsConfig;
+
+export const ITEM_HELP = `Several boards in one lease (instead of the selector flags):
+  --item SELECTOR           One board of the lease; repeat for each board. SELECTOR is key=value
+                            pairs separated by commas: chip, family, tag (repeat for several),
+                            interface, board, and allow-efuse-writable (no value). For example
+                            --item chip=esp32c6 --item chip=esp32c6,tag=psram. The boards are
+                            granted all at once or not at all; at most ${MAX_LEASE_ITEMS}.
+`;
+
 const SELECTOR_FLAG_NAMES = {
   boardId: "--board",
   chip: "--chip",
@@ -141,6 +157,18 @@ const SELECTOR_FLAG_NAMES = {
   interface: "--interface",
   allowEfuseWritable: "--allow-efuse-writable",
 };
+
+/** The selector fields by their `--item` key. */
+const ITEM_KEYS = {
+  board: "boardId",
+  chip: "chip",
+  family: "family",
+  tag: "tags",
+  interface: "interface",
+  "allow-efuse-writable": "allowEfuseWritable",
+} as const;
+
+const ITEM_FIELD_NAMES = Object.fromEntries(Object.entries(ITEM_KEYS).map(([key, field]) => [field, key]));
 
 type SelectorValues = {
   chip?: string | undefined;
@@ -152,15 +180,24 @@ type SelectorValues = {
   "idle-timeout"?: string | undefined;
   label?: string | undefined;
   wait?: string | undefined;
+  item?: string[] | undefined;
 };
 
 /** How long `acquire` and `run` wait in the queue without `--wait`, or with `--wait` alone (docs/spec.md). */
 export const DEFAULT_WAIT_SECONDS = 600;
 
-/** What `acquire` and `run` request, and how long they wait in the queue (0: not at all). */
-export type LeaseWish = { selector: Selector; idleTimeout?: number; label?: string; waitSeconds: number };
+/**
+ * What `acquire`, `run` and `exec` request (one selector per board; several only from `acquire --item`), and how
+ * long they wait in the queue (0: not at all).
+ */
+export type LeaseWish = { items: Selector[]; idleTimeout?: number; label?: string; waitSeconds: number };
 
-export function leaseWish(values: SelectorValues): LeaseWish {
+/** Whether `raw` names a board by ID together with an attribute, which no selector allows. */
+const mixesBoardId = (raw: Record<string, unknown>) =>
+  raw.boardId !== undefined && Object.keys(raw).some((key) => key !== "boardId" && key !== "allowEfuseWritable");
+
+/** The selector of the flags `--chip`, `--family`, `--tag`, `--interface`, `--board`, `--allow-efuse-writable`. */
+function flagSelector(values: SelectorValues): Selector {
   const raw: Record<string, unknown> = {};
   if (values.board !== undefined) raw.boardId = values.board;
   if (values.family !== undefined) raw.family = values.family;
@@ -168,14 +205,75 @@ export function leaseWish(values: SelectorValues): LeaseWish {
   if (values.tag !== undefined) raw.tags = values.tag;
   if (values.interface !== undefined) raw.interface = values.interface;
   if (values["allow-efuse-writable"] === true) raw.allowEfuseWritable = true;
-  if (raw.boardId !== undefined && Object.keys(raw).some((key) => key !== "boardId" && key !== "allowEfuseWritable")) {
+  if (mixesBoardId(raw)) {
     throw usage(
       "--board selects one board by its ID and cannot be combined with --chip, --family, --tag or --interface.",
     );
   }
   const selector = SelectorSchema.safeParse(raw);
   if (!selector.success) throw usage(`Not a selector: ${describeIssues(selector.error, SELECTOR_FLAG_NAMES)}.`);
-  const wish: LeaseWish = { selector: selector.data, waitSeconds: DEFAULT_WAIT_SECONDS };
+  return selector.data;
+}
+
+/** The selector of one `--item`: comma-separated `key=value` pairs, `allow-efuse-writable` without a value. */
+export function itemSelector(text: string): Selector {
+  const raw: Record<string, unknown> = {};
+  const where = `(in --item ${JSON.stringify(text)})`;
+  for (const part of text.split(",")) {
+    const at = part.indexOf("=");
+    const key = (at === -1 ? part : part.slice(0, at)).trim();
+    const value = at === -1 ? undefined : part.slice(at + 1).trim();
+    if (!(key in ITEM_KEYS)) {
+      throw usage(
+        `--item takes chip, family, tag, interface, board and allow-efuse-writable, not ${JSON.stringify(key)} ${where}.`,
+      );
+    }
+    const field = ITEM_KEYS[key as keyof typeof ITEM_KEYS];
+    if (field === "allowEfuseWritable") {
+      if (value !== undefined) throw usage(`allow-efuse-writable takes no value ${where}.`);
+      raw.allowEfuseWritable = true;
+      continue;
+    }
+    if (value === undefined || value === "") throw usage(`${key} needs a value, e.g. ${key}=… ${where}.`);
+    if (field === "tags") {
+      raw.tags = [...((raw.tags as string[] | undefined) ?? []), value];
+      continue;
+    }
+    if (raw[field] !== undefined) throw usage(`${key} is given twice ${where}; only tag can repeat.`);
+    raw[field] = value;
+  }
+  if (mixesBoardId(raw)) {
+    throw usage(
+      `board selects one board by its ID and cannot be combined with chip, family, tag or interface ${where}.`,
+    );
+  }
+  const selector = SelectorSchema.safeParse(raw);
+  if (!selector.success) {
+    throw usage(`Not a selector ${where}: ${describeIssues(selector.error, ITEM_FIELD_NAMES)}.`);
+  }
+  return selector.data;
+}
+
+/** The selectors of the `--item` flags, checked together as the server checks a request's `items`. */
+function itemSelectors(values: SelectorValues, texts: readonly string[]): Selector[] {
+  const flags = ["chip", "family", "tag", "interface", "board", "allow-efuse-writable"] as const;
+  const mixed = flags.find((flag) => values[flag] !== undefined);
+  if (mixed !== undefined) {
+    throw usage(`--item cannot be combined with --${mixed}; put the selector of each board in its --item.`);
+  }
+  if (texts.length > MAX_LEASE_ITEMS) {
+    throw usage(`A lease holds at most ${MAX_LEASE_ITEMS} boards, not ${texts.length} --item.`);
+  }
+  const items = texts.map(itemSelector);
+  const request = LeaseRequestSchema.safeParse({ items });
+  if (!request.success) throw usage(`Not a lease request: ${describeIssues(request.error, { items: "--item" })}.`);
+  return items;
+}
+
+export function leaseWish(values: SelectorValues): LeaseWish {
+  const items =
+    values.item !== undefined && values.item.length > 0 ? itemSelectors(values, values.item) : [flagSelector(values)];
+  const wish: LeaseWish = { items, waitSeconds: DEFAULT_WAIT_SECONDS };
   if (values["idle-timeout"] !== undefined)
     wish.idleTimeout = wholeSecondsFlag("--idle-timeout", values["idle-timeout"]);
   if (values.label !== undefined) wish.label = values.label;

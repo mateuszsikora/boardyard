@@ -23,19 +23,30 @@ const UNREACHABLE_UART_MESSAGE =
   "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the board. " +
   "Only a board without auto-reset needs BOOT held while it resets.";
 
-/** What else about a board decides its reason: its `status_detail`, its holder's lease mode, and `recoverable`. */
+/**
+ * What else about a board decides its reason: its `status_detail`, its holder's lease mode, `recoverable`, and
+ * whether it is reserved for a starving ticket (plan U32).
+ */
 export interface UnavailableContext {
   readonly detail?: string | null;
   readonly leaseMode?: LeaseMode | null;
   readonly recoverable?: boolean;
+  readonly reserved?: boolean;
 }
+
+/** Statuses in which a board reserved for a starving ticket waits for it. */
+const RESERVABLE: ReadonlySet<BoardStatus> = new Set(["free", "powered_off", "unidentified"]);
 
 /**
  * The reason for a board in `status`, or null when it can be granted (`free`, `powered_off`, and `unidentified`,
  * which generic-serial selectors can get). `detail` `flash_worn` on an `error` board and a `hold` lease on a
- * leased board give their own codes; an `unreachable` board that is `recoverable` gets the UART bridge's message.
+ * leased board give their own codes; an `unreachable` board that is `recoverable` gets the UART bridge's message;
+ * a board that could be granted but is reserved for a starving ticket is `reserved`.
  */
 export function unavailableReason(status: BoardStatus, context: UnavailableContext = {}): UnavailableReason | null {
+  if (context.reserved === true && RESERVABLE.has(status)) {
+    return { code: "reserved", message: "The board is reserved for a multi-item request that has waited too long." };
+  }
   if (status === "error" && context.detail === "flash_worn") {
     return { code: "flash_worn", message: "The board's flash looks worn out; it is out of the pool." };
   }

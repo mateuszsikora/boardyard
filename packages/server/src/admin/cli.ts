@@ -59,7 +59,8 @@ Commands, sent to the running server over <data dir>/admin.sock:
                                  Blink a free board's LED (N from 1 to 600, the firmware's 60 by default), or stop.
   lease release <lease id>       End a lease as the owner (reason revoked_by_user).
   settings                       Show the lease settings.
-  settings set <name> <value>    Change one: maxDuration, ticketTtl (seconds), leaseLimitPerToken.
+  settings set <name> <value>    Change one: maxDuration, ticketTtl, starvationTimeout (seconds),
+                                 leaseLimitPerToken.
   reset-password                 Set the owner's password (asked twice, or one line on stdin) and sign out
                                  every browser session; works while the server is stopped too.
 
@@ -69,7 +70,7 @@ Options:
 The data directory is BOARDYARD_DATA_DIR (default /data).
 `;
 
-const SETTING_NAMES = ["maxDuration", "ticketTtl", "leaseLimitPerToken"] as const;
+const SETTING_NAMES = ["maxDuration", "ticketTtl", "leaseLimitPerToken", "starvationTimeout"] as const;
 
 /**
  * A failure of the admin client itself, with the code of the shared table that fits it (`invalid_request` for a

@@ -11,6 +11,8 @@ export const LEASE_SETTINGS = {
   ticketTtl: { key: "ticketTtl", default: 60 },
   /** Leases plus waiting tickets one token may hold at once: 4. */
   leaseLimitPerToken: { key: "leaseLimitPerToken", default: 4 },
+  /** A multi-item ticket waiting this long starts starving, and free boards it can use are reserved for it: 5 min. */
+  starvationTimeout: { key: "starvationTimeout", default: 300 },
 } as const;
 
 export type LeaseSettings = { [K in keyof typeof LEASE_SETTINGS]: number };
@@ -35,5 +37,6 @@ export function readLeaseSettings(
     maxDuration: read(LEASE_SETTINGS.maxDuration),
     ticketTtl: read(LEASE_SETTINGS.ticketTtl),
     leaseLimitPerToken: read(LEASE_SETTINGS.leaseLimitPerToken),
+    starvationTimeout: read(LEASE_SETTINGS.starvationTimeout),
   };
 }

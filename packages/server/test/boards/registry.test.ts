@@ -463,6 +463,25 @@ describe("re-enumeration during a lease", () => {
     expect(f.only().status).toBe("offline");
   });
 
+  it("ends a two-board lease as a whole when one of its boards is unplugged, naming that board", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    f.fake.answer("1-2.1.4", { chip: "esp32c6", mac: "7c:df:a1:00:00:02" });
+    await f.plug(cp2102());
+    await f.plug(cp2102({ usbPath: "1-2.1.4", serial: "0002", tty: "ttyUSB1" }));
+    const outcome = f.engine.requestLease(AGENT, { items: [{ chip: "esp32c6" }, { chip: "esp32c6" }] });
+    if (outcome.kind !== "lease") throw new Error("expected a lease");
+    const gone = f.boards().find((row) => row.lastSlotId === "1-2.1:4")?.id as string;
+    const kept = f.boards().find((row) => row.id !== gone)?.id as string;
+    await f.unplug("1-2.1.4");
+    expect(f.engine.getLease(outcome.lease.id)?.ended).toMatchObject({ reason: "board_removed", boardId: gone });
+    expect(f.ofType("lease.ended")).toHaveLength(1);
+    const status = (id: string) => f.boards().find((row) => row.id === id)?.status;
+    expect(status(gone)).toBe("offline");
+    expect(status(kept)).toBe("cleaning");
+    expect(f.cleanup.started.map((request) => request.boardId)).toEqual([kept]);
+  });
+
   it("ends the lease board_replaced when a different fingerprint appears in the slot of the leased board", async () => {
     const f = await leasedNative();
     const otherMac = "7c:df:a1:00:00:99";

@@ -43,7 +43,23 @@ Then claim the lease by calling any lease route with that `leaseId`, such as `GE
 
 To leave the queue, `DELETE /api/v1/tickets/<id>`. If the ticket was granted in the meantime, the answer is the granted ticket with its `leaseId`: release that lease if you no longer want it.
 
-A ticket ends without a lease when it gets no heartbeat in time (state `expired`), when it was cancelled (`cancelled`), or when no board that could serve it was left for 60 seconds (`unsatisfiable`). `GET /api/v1/tickets/<id>` still shows it, with `ended.error` saying why; a heartbeat or a cancel on it answers that error: `410` `ticket_expired`, `410` `ticket_cancelled` (`reason` says by whom: `client`, `owner`, `token_revoked` or `token_expired`), or `409` `no_matching_board` with `The ticket ended: no board could serve it for 60 s.` A second cancel of your own ticket answers `ticket_cancelled` with `reason` `client`, which means your first cancel had already worked.
+A waiting ticket's `state` is `waiting`, or `starving` for a ticket of several boards that has waited `starvationTimeout` ([several boards in one lease](#several-boards-in-one-lease)). A ticket ends without a lease when it gets no heartbeat in time (state `expired`), when it was cancelled (`cancelled`), or when no board that could serve it was left for 60 seconds (`unsatisfiable`). `GET /api/v1/tickets/<id>` still shows it, with `ended.error` saying why; a heartbeat or a cancel on it answers that error: `410` `ticket_expired`, `410` `ticket_cancelled` (`reason` says by whom: `client`, `owner`, `token_revoked` or `token_expired`), or `409` `no_matching_board` with `The ticket ended: no board could serve it for 60 s.` A second cancel of your own ticket answers `ticket_cancelled` with `reason` `client`, which means your first cancel had already worked.
+
+## Several boards in one lease
+
+`items` asks for up to 8 boards at once, for example two ESP32-C6 boards for a test between them:
+
+```bash
+curl -X POST http://boardyard.local/api/v1/leases -H "Authorization: Bearer $BOARDYARD_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"items": [{"chip": "esp32c6"}, {"chip": "esp32c6", "tags": ["psram"]}]}'
+```
+
+Each item gets its own board, all at once or not at all: when only some are free you get a ticket, and no board is taken until all of them can be. The farm finds an assignment whenever one exists, also when the items overlap (an item for any C6 and one for a C6 with `psram`). A request the farm could never serve at once, such as three C6 boards on a farm with two, is `409` `no_matching_board` with `The farm has too few boards to serve all 3 items at once.`
+
+The lease has one ID, one `idleTimeout` and one end. Its `items` are in the order you asked for them, each with its board, and activity on any board, through its tunnel or a lease route, keeps the whole lease alive. Flash, reset, power and the tunnel take `board` to name one of the boards. When one board fails, the whole lease ends and `ended.boardId` names that board: `board_error`, or `board_removed` when it was unplugged.
+
+A ticket for several boards could wait forever while single-board requests take each board as it frees up. After `starvationTimeout` (5 minutes by default, set by the owner) the ticket's `state` becomes `starving`: from then on, a free board it can use is reserved for it. A reserved board stays `free`, but `GET /api/v1/boards` shows it with `unavailableReason` `reserved` (`The board is reserved for a multi-item request that has waited too long.`), and requests for one board queue behind the ticket instead of taking it. Only the oldest starving ticket reserves boards; the next one starts reserving when it is granted or leaves the queue. A starving ticket still needs its heartbeat: when it expires or is cancelled, the boards reserved for it go to the next ticket at once.
 
 ## Keep and end a lease
 
@@ -62,10 +78,12 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `expired_idle` | Nothing named it for `idleTimeout` seconds. |
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
 | `revoked_by_user` | The farm owner ended it, or your token ended: `end.detail` is `token_revoked` when the owner revoked the token and `token_expired` when it expired. |
-| `board_error` | A board failed, including when a leased simulator could not start or its process exited. |
+| `board_error` | A board failed, including when a leased simulator could not start or its process exited; `ended.boardId` names it. |
+| `board_removed` | One of its boards was unplugged; `ended.boardId` names it. |
+| `board_replaced` | Another board appeared in the slot of one of its boards while it was away; `ended.boardId` names the board that was replaced. |
 | `server_restart` | One of its boards was not plugged in when the server started again; `ended.detail` is `board_missing` and `ended.boardId` names the board. |
 
-The contract also defines `board_removed`, `board_replaced` and `expired_until`.
+The contract also defines `expired_until`.
 
 ### When the server restarts
 

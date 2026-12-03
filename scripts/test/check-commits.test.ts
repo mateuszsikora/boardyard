@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { type Commit, checkHeader, checkMessage, checkTitle } from "../check-commits.ts";
+import {
+  type Commit,
+  checkHeader,
+  checkMessage,
+  checkTitle,
+  isAgentTrailer,
+  isGeneratedLine,
+} from "../check-commits.ts";
 import { cleanEnv, REPO } from "./helpers.ts";
 
 const SCRIPT = join(REPO, "scripts", "check-commits.ts");
@@ -105,6 +112,88 @@ describe("checkMessage", () => {
       'a breaking change ("!") needs a "BREAKING CHANGE: " footer',
     ]);
   });
+
+  const CLAUDE = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>";
+  const GENERATED = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
+  const trailer = (line: string) =>
+    `an agent attribution trailer is not allowed (CONTRIBUTING.md#attribution): "${line}"`;
+
+  test("rejects the Claude trailer with the Anthropic email", () => {
+    assert.deepEqual(checkMessage(`feat(server): add x\n\nWhy.\n\n${CLAUDE}\n`), [trailer(CLAUDE)]);
+  });
+
+  test("rejects a trailer naming a model with another email, and an Anthropic email under any name", () => {
+    for (const line of [
+      "Co-Authored-By: GPT-5 <bot@example.com>",
+      "Co-Authored-By: Gemini 3 Pro <gemini@example.com>",
+      "Co-Authored-By: OpenAI Codex <codex@openai.example>",
+      "Co-Authored-By: github-copilot[bot] <copilot@users.noreply.github.com>",
+      "Co-Authored-By: Cursor Agent <cursoragent@cursor.example>",
+      "Co-Authored-By: Assistant <noreply@anthropic.com>",
+      "Co-Authored-By: Claude <noreply@anthropic.com> (via Conductor)",
+      "Co-Authored-By: Claude Opus <noreply@anthropic.com",
+      "Co-Authored-By: Claude Opus 5.5 noreply@anthropic.com",
+      "Co-Authored-By:Claude",
+    ]) {
+      assert.deepEqual(checkMessage(`fix: x\n\n${line}\n`), [trailer(line)], line);
+    }
+  });
+
+  test("matches the trailer token, the name and the email case-insensitively", () => {
+    for (const line of [
+      "Co-authored-by: Claude <noreply@anthropic.com>",
+      "co-authored-by: claude sonnet 5.5 <someone@example.com>",
+      "CO-AUTHORED-BY: Somebody <NoReply@Anthropic.com>",
+    ]) {
+      assert.deepEqual(checkMessage(`fix: x\n\n${line}\n`), [trailer(line)], line);
+    }
+  });
+
+  test('rejects a "Generated with" line anywhere in the message', () => {
+    const problem = `a "Generated with" line is not allowed (CONTRIBUTING.md#attribution): "${GENERATED}"`;
+    assert.deepEqual(checkMessage(`fix: x\n\nWhy.\n\n${GENERATED}\n`), [problem]);
+    assert.deepEqual(checkMessage(`fix: x\n\n${GENERATED}\n\nWhy.\n\nCloses #9\n`), [problem]);
+    for (const line of ["Generated with Codex", "generated with claude code", "1. Generated with Claude Code"]) {
+      assert.deepEqual(
+        checkMessage(`fix: x\n\nWhy.\n\n${line}\n`),
+        [`a "Generated with" line is not allowed (CONTRIBUTING.md#attribution): "${line}"`],
+        line,
+      );
+    }
+  });
+
+  test('accepts a "Generated with" line that names no agent', () => {
+    assert.deepEqual(checkMessage("build: bump x\n\n- Generated with pnpm, the lockfile changes.\n"), []);
+    assert.equal(isGeneratedLine("Generated with esptool 5.7.0 from the idle firmware."), false);
+    assert.equal(isGeneratedLine("The snapshot is generated with Claude in mind."), false);
+    assert.equal(isGeneratedLine("Generated with gptimer at 1 MHz, the trace is below."), false);
+    assert.equal(isGeneratedLine("Generated with GPT-5"), true);
+    assert.equal(isGeneratedLine("Generated with ClaudeCode"), true);
+  });
+
+  test("accepts a human co-author and prose that merely mentions an agent", () => {
+    const msg =
+      "fix: x\n\nThe image is generated with docker buildx; Claude Code\nwrote none of it.\n\nCo-Authored-By: Jane Doe <jane@example.com>\n";
+    assert.deepEqual(checkMessage(msg), []);
+    assert.equal(isAgentTrailer("Co-Authored-By: Jane Doe <jane@example.com>"), false);
+    assert.equal(isAgentTrailer("Closes #9"), false);
+    assert.equal(isAgentTrailer("Co-Authored-By: Jan Kowalski <jan@gptw.example>"), false);
+    assert.equal(isAgentTrailer("Co-Authored-By: Claudette Roy <claudette@example.com>"), false);
+    assert.equal(isAgentTrailer("Co-Authored-By: ChatGPT <bot@example.com>"), true);
+    for (const name of ["ClaudeBot", "GeminiCLI", "ChatGPTBot", "CLAUDE"]) {
+      assert.equal(isAgentTrailer(`Co-Authored-By: ${name} <bot@example.com>`), true, name);
+    }
+    assert.equal(isAgentTrailer("Co-Authored-By: Agent <cursoragent@cursor.example>"), true);
+  });
+
+  test("reports one problem per line, also next to Refs #N and a human co-author", () => {
+    const msg = `test(server): x\n\nBody.\n\nRefs #47\n${CLAUDE}\nCo-Authored-By: Jane Doe <jane@example.com>\n${GENERATED}\n`;
+    assert.deepEqual(checkMessage(msg), [
+      trailer(CLAUDE),
+      `a "Generated with" line is not allowed (CONTRIBUTING.md#attribution): "${GENERATED}"`,
+    ]);
+    assert.deepEqual(checkMessage(`test(server): x\n\nBody.\n\nRefs #47\n\n${CLAUDE}\n`), [trailer(CLAUDE)]);
+  });
 });
 
 describe("checkTitle", () => {
@@ -181,7 +270,21 @@ describe("check-commits.ts end to end", () => {
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /✗ [0-9a-f]{12} "Add d\.": not in the form/);
     assert.match(r.out, /✗ title "feat: Add everything": the subject must start with a lowercase word/);
-    assert.match(r.out, /CONTRIBUTING\.md#commits/);
+    assert.match(r.out, /CONTRIBUTING\.md#commits, CONTRIBUTING\.md#pull-requests and CONTRIBUTING\.md#attribution/);
+  });
+
+  test("fails on a commit with an agent attribution trailer", () => {
+    git("reset", "-q", "--hard", "HEAD~1");
+    commitFile(
+      "e",
+      "test(server): x\n\nBody.\n\nRefs #47\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n",
+    );
+    const r = runScript();
+    assert.equal(r.code, 1, r.out);
+    assert.match(
+      r.out,
+      /✗ [0-9a-f]{12} "test\(server\): x": an agent attribution trailer is not allowed \(CONTRIBUTING\.md#attribution\): "Co-Authored-By: Claude Opus 5\.5 <noreply@anthropic\.com>"/,
+    );
   });
 
   test("checks only base..head", () => {

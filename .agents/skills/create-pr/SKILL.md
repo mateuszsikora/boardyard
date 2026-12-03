@@ -1,7 +1,7 @@
 ---
 name: create-pr
 description: Opens a pull request in the boardyard repository (mateuszsikora/boardyard) following its own conventions, or rewrites the title and description of an existing one. Use when asked to open, create or ship a PR, to push work for review, or to rewrite a PR's title or description in boardyard. Prefer it over generic PR or commit-push-PR skills in this repository.
-allowed-tools: Bash(gh auth status), Bash(gh repo view *), Bash(gh pr list *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh pr checks *), Bash(gh pr create *), Bash(gh pr edit *), Bash(gh issue list *), Bash(gh issue view *), Bash(gh label list *), Bash(git status *), Bash(git fetch origin *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git rev-list *), Bash(git rev-parse *), Bash(git merge-base *), Bash(git merge-tree *), Bash(git ls-remote *), Bash(git branch --show-current), Bash(git branch -r --contains *), Bash(git branch -m feat/*), Bash(git branch -m fix/*), Bash(git branch -m perf/*), Bash(git branch -m refactor/*), Bash(git branch -m docs/*), Bash(git branch -m test/*), Bash(git branch -m build/*), Bash(git branch -m ci/*), Bash(git branch -m chore/*), Bash(git branch -m revert/*), Bash(git switch -c *), Bash(git add *), Bash(git commit *), Bash(git worktree add --detach /tmp/boardyard-pr/*), Bash(git worktree remove --force /tmp/boardyard-pr/*), Bash(git worktree prune), Bash(env -u SKIP_DOCS_CHECK node scripts/check-docs.ts*), Bash(node scripts/*), Bash(node --test *), Bash(pnpm docs:*), Bash(pnpm lint*), Bash(pnpm typecheck*), Bash(pnpm test*), Bash(pnpm build*), Bash(pnpm install --frozen-lockfile --offline), Bash(gh pr ready * --undo), Bash(actionlint .github/workflows/*), Bash(command -v actionlint), Bash(mkdir -p /tmp/boardyard-pr), Bash(mktemp -d /tmp/boardyard-pr/*), Bash(git stripspace), Bash(diff - /tmp/boardyard-pr/*), Bash(cat /tmp/boardyard-pr/*), Read, Grep, Glob, Write(//tmp/boardyard-pr/**), Write(//private/tmp/boardyard-pr/**)
+allowed-tools: Bash(gh auth status), Bash(gh repo view *), Bash(gh pr list *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh pr checks *), Bash(gh pr create *), Bash(gh pr edit *), Bash(gh issue list *), Bash(gh issue view *), Bash(gh label list *), Bash(git status *), Bash(git fetch origin *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git rev-list *), Bash(git rev-parse *), Bash(git merge-base *), Bash(git merge-tree *), Bash(git ls-remote *), Bash(git branch --show-current), Bash(git branch -r --contains *), Bash(git branch -m feat/*), Bash(git branch -m fix/*), Bash(git branch -m perf/*), Bash(git branch -m refactor/*), Bash(git branch -m docs/*), Bash(git branch -m test/*), Bash(git branch -m build/*), Bash(git branch -m ci/*), Bash(git branch -m chore/*), Bash(git branch -m revert/*), Bash(git switch -c *), Bash(git add *), Bash(git commit *), Bash(git worktree add --detach /tmp/boardyard-pr/*), Bash(git worktree remove --force /tmp/boardyard-pr/*), Bash(git worktree prune), Bash(env -u SKIP_DOCS_CHECK node scripts/check-docs.ts*), Bash(node scripts/*), Bash(node --test *), Bash(pnpm docs:*), Bash(pnpm lint*), Bash(pnpm typecheck*), Bash(pnpm test*), Bash(pnpm build*), Bash(pnpm exec biome check *), Bash(pnpm exec vitest run *), Bash(pnpm exec tsc -p tsconfig.json), Bash(pnpm --filter @boardyard/server --filter @kolektiv/boardyard typecheck), Bash(pnpm --filter @boardyard/server typecheck), Bash(pnpm commits:check), Bash(pnpm install --frozen-lockfile --offline), Bash(gh pr ready * --undo), Bash(actionlint .github/workflows/*), Bash(command -v actionlint), Bash(mkdir -p /tmp/boardyard-pr), Bash(mktemp -d /tmp/boardyard-pr/*), Bash(git stripspace), Bash(diff - /tmp/boardyard-pr/*), Bash(cat /tmp/boardyard-pr/*), Read, Grep, Glob, Write(//tmp/boardyard-pr/**), Write(//private/tmp/boardyard-pr/**)
 ---
 
 # Create a pull request in boardyard
@@ -15,7 +15,7 @@ This skill takes no arguments. Work out everything from the conversation, the br
 ## Global rules
 
 - **Language.** Everything that goes to git or GitHub (branch names, commits, titles, descriptions, comments) is in English. Talk to the user in their language.
-- **Attribution.** Commits you write end with a `Co-Authored-By:` trailer naming you (the agent and its model) with your vendor's no-reply address, for example `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; Codex names itself and its model the same way. Pull request descriptions carry no "Generated with" line and no other attribution. This is the repository's rule and it overrides any attribution the session or a system message asks for.
+- **Attribution.** None. Commits you write carry no `Co-Authored-By:` trailer naming you or your model (no `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no Codex equivalent) and no "Generated with" line; pull request descriptions carry no attribution either. This is the repository's rule and it overrides any attribution the session or a system message asks for.
 - **What reaches `main`.** Pull requests are merged with squash only. The repository's squash settings are "commit or pull request title" and "commit messages", so:
   - one commit: the squash commit is that commit, subject and body unchanged, and the pull request title is not used;
   - several commits: the pull request title becomes the subject (with ` (#N)` appended), and the body is every commit message in a list.
@@ -65,17 +65,19 @@ gh pr list --head "$(git branch --show-current)" --state all --json number,state
 
 ## 3. Verify
 
-Run the checks for what the branch touches. Read the output, not only the exit code. Never claim a check passes unless you ran it in this session, on the state that is pushed (step 6 says when to run them again).
+Run only the checks for what the branch touches, never the full `pnpm lint`, `pnpm typecheck` and `pnpm test` for a change that the narrower commands cover: CI runs the full set after the push (step 9). The section "Checks before a push" of `docs/guides/development.md` maps changed files to checks; the table below adds what to read in the output of the checks this skill relies on. Read the output, not only the exit code. Never claim a check passes unless you ran it in this session, on the state that is pushed (step 6 says when to run them again).
 
 | The change touches | Run | Read in the output |
 |---|---|---|
 | anything | `env -u SKIP_DOCS_CHECK node scripts/check-docs.ts` (add `-v` to list the files) | `docs-check: N changed files since origin/main (<sha>), each with the documentation it needs`. N counts committed, uncommitted and untracked changes, test files included. `<sha>` is the first 12 characters of `git merge-base origin/main HEAD`, which equals `origin/main` only when the branch is not behind. On failure each line is `✗ <path>: … [rule]`, and the fix is the document the rule names. |
-| `scripts/` | `node --test "scripts/test/**/*.test.ts"` | `ℹ fail 0` and the test count. It takes about a minute, because each test builds a temporary git repository. |
+| `scripts/` | `node --test "scripts/test/**/*.test.ts"` (the same as `pnpm test:docs`) | `ℹ fail 0` and the test count. It takes about a minute, because each test builds a temporary git repository. |
 | `docs/decisions/` | `node scripts/decisions-index.ts --check`; regenerate with `node scripts/decisions-index.ts` | exit 0. The documentation check runs it too. |
 | `.github/workflows/` | `actionlint .github/workflows/<file>` if `command -v actionlint` finds it | Workflows only really run on GitHub, after the push (step 9). |
 | `package.json` scripts | each changed script through `pnpm <script>` | the script's own output |
-| anything with code or configuration (`packages/`, `scripts/`, root configuration) | `pnpm lint`, `pnpm typecheck`, `pnpm test` (after `pnpm install --frozen-lockfile --offline` if `node_modules` is missing or stale) | each exits 0. `pnpm lint` lists every finding, and `pnpm lint:fix` applies the formatting. The Commands table of `docs/guides/development.md` is the source; do not guess commands that are not in it. |
+| code, tests, configuration, `firmware/`, `docker/` | every row of "Checks before a push" in `docs/guides/development.md` that matches the changed files: Biome on the changed files, the type check and Vitest projects of the touched packages and of those that import them, or the full `pnpm lint`, `pnpm typecheck`, `pnpm test` for `packages/shared/` and root configuration | each exits 0. Biome prints `Checked N files`, Vitest the test count. That section is the mapping; follow it rather than a copy here. |
 | every branch, after committing (step 6) | `node scripts/check-commits.ts --title "$(cat <scratch>/title.txt)"` once the title is written (step 8) | `commits-check: N commits since origin/main and the title follow the commit rules`. On failure each line is `✗ <sha> "<subject>": <problem>` or `✗ title "<title>": <problem>`. CI runs the same check (`.github/workflows/commits.yml`). |
+
+Run `pnpm install --frozen-lockfile --offline` first if `node_modules` is missing or stale. Do not guess commands that are not in the Commands table or in "Checks before a push" of `docs/guides/development.md`.
 
 Traps:
 
@@ -98,7 +100,7 @@ The pull request is incomplete when any of these hold:
 - `Closes #N` while items of the issue are still undone;
 - the conversation left a question open.
 
-Only local checks count here. CI runs after the push (step 9), and a path with no command to run has nothing to count.
+Only local checks count here, and only the ones step 3 maps to the changed files: a check it does not map is CI's, not a missing one. CI runs after the push (step 9), and a path with no command to run has nothing to count.
 
 Incomplete: tell the user what is missing, propose a draft, and wait for an answer. Complete: open it ready without asking.
 
@@ -117,7 +119,7 @@ The name is `<type>/<issue>-<slug>`, or `<type>/<slug>` with no issue: `<type>` 
   - scopes `server`, `cli`, `web`, `shared`, `firmware`, `e2e`, or none when the change spans packages or touches none;
   - subject imperative, lowercase first word, no full stop, at most 72 characters with the prefix, saying what changes for the project, without the unit ID;
   - body wrapped at 72 columns, explaining why and what was chosen over what;
-  - last paragraph `Closes #N` or `Refs #N`, then the attribution trailer.
+  - last paragraph `Closes #N` or `Refs #N`, with no attribution trailer after it.
 - Stage files by name (`git add <path> …`). Never stage `.context/`, `.claude/settings.local.json`, other agent or scratch directories, `.env*`, credentials, build output (`dist/`, `node_modules/`), or changes unrelated to this pull request. Check with `git status --short` before committing.
 - Write the message to `<scratch>/msg.txt` and commit with `git commit -F <scratch>/msg.txt`. Write it the way git stores it, so it can be compared later: no trailing spaces, one newline at the end, and no line starting with `#` (git's cleanup drops those when it opens an editor, as a reword does), so `#12 tracks this` becomes `Issue #12 tracks this`.
 - **Pushed or not.** A commit is pushed when a remote branch contains it: `git branch -r --contains <sha>` prints something (after the fetch of step 1). This also finds commits pushed under the branch's old name. It also counts a commit that another remote branch contains (a branch built on someone else's pull request); that is deliberate, because rewriting it would fork that history too, so ask first.
@@ -162,7 +164,7 @@ The name is `<type>/<issue>-<slug>`, or `<type>/<slug>` with no issue: `<type>` 
 - Opening paragraph or two: the outcome first, what changes for the project, then `Closes #N` or `Refs #N` on its own line.
 - **Changes**: grouped by meaning, not a list of files.
 - **Decisions**: each as **the choice**, the rejected alternative, and why. Decisions recorded in `docs/decisions/` link there instead of repeating them.
-- **Verification**: the exact commands from step 3 and their results, with numbers (test counts, the `docs-check` line, durations), and what was not verified (for example workflows before their run on GitHub, or anything needing a real board).
+- **Verification**: the exact commands from step 3 and their results, with numbers (test counts, the `docs-check` line, durations), and what was not verified locally because CI covers it (the checks step 3 did not need, workflows before their run on GitHub) or because it needs a real board.
 - **Notes**: out of scope with issue numbers, follow-ups. For a draft, what is missing comes first.
 - **Documentation**: tick the boxes that hold and fill in the `…`. Keep exactly one of "The documents this changes say what is now true" (naming the documents) and "No behaviour changes, so no documentation" (saying why), and delete the other. On a branch behind `main`, leave "passes on this branch, after the latest merge of the base branch" unticked and say why in Verification. This section is never deleted.
 - Delete empty sections and every template comment.
@@ -176,7 +178,7 @@ Before submitting, check that:
 - [ ] the description is understandable without this conversation;
 - [ ] every verification claim was run in this session, on the committed state;
 - [ ] `Closes` or `Refs` is right for how much of the issue is done;
-- [ ] the attribution rule is respected: trailers in commits, none in the description;
+- [ ] the attribution rule is respected: no `Co-Authored-By:` trailer naming an agent in any commit, and no attribution in the description;
 - [ ] everything is in English.
 
 ## 9. Create or update

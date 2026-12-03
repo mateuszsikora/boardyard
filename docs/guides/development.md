@@ -87,6 +87,26 @@ Run from the repository root.
 
 The scripts in `scripts/` use only `node:` built-ins and modern TypeScript that Node can strip, and `pnpm typecheck` type-checks them.
 
+### Checks before a push
+
+Before you finish a change or push it, run only the checks that cover what the branch changes: the files of `git diff --name-only origin/main...HEAD`, plus uncommitted and untracked ones. The full set (`pnpm lint`, `pnpm typecheck`, `pnpm test`, the documentation and commit checks, the firmware and image builds, and the end-to-end suite: esp32s3 on pull requests, all four chips on `main` and nightly) runs in [CI](#ci), so a check left out here still runs before the merge ([the decision](../decisions/tooling.md#a-push-runs-the-checks-for-what-changed-ci-runs-all-of-them)). Take every row that matches:
+
+| The branch changes | Run |
+|---|---|
+| anything | `pnpm docs:check`; once there are commits, `pnpm commits:check` |
+| TypeScript, JavaScript or JSON files | `pnpm exec biome check --no-errors-on-unmatched <changed files that still exist>`; `pnpm exec biome check --write <files>` applies the formatting |
+| `packages/shared/` | `pnpm typecheck` and `pnpm test`: every package depends on it |
+| `packages/server/` | `pnpm --filter @boardyard/server --filter @kolektiv/boardyard typecheck` and `pnpm exec vitest run --project @boardyard/server --project @kolektiv/boardyard`: the CLI's tests run against the real server |
+| `packages/cli/` | `pnpm --filter @boardyard/server --filter @kolektiv/boardyard typecheck` (`test/e2e/`, which the server's `tsconfig.json` type-checks, imports `packages/cli/src/`) and `pnpm exec vitest run --project @kolektiv/boardyard` |
+| another package under `packages/` (`packages/web/` once it has sources) | that package's `typecheck` and Vitest project, and those of the packages that import it |
+| `test/e2e/`, `test/smoke/` | `pnpm --filter @boardyard/server typecheck` (the server's `tsconfig.json` includes them); `pnpm test:e2e` and `pnpm test:smoke` when esp32sim or a built image is at hand |
+| `scripts/` | `pnpm exec tsc -p tsconfig.json` and `pnpm test:docs` |
+| `.github/workflows/` | `actionlint .github/workflows/<file>` if actionlint is installed |
+| `firmware/`, `docker/`, `docker-compose.yml` | nothing beyond the first row: they need Docker, and CI's `firmware` and `image` jobs build them and run the container smoke test. With a local image, `BOARDYARD_IMAGE=<image> pnpm test:smoke` |
+| `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig*.json`, `vitest.config.ts`, `biome.json`, `.nvmrc`, `.npmrc`, or a package's `package.json`, `tsconfig.json` or `vitest.config.ts` | `pnpm lint`, `pnpm typecheck` and `pnpm test` |
+
+A Vitest project is named after its package's `name`. A branch that changes only Markdown needs the first row alone. The create-pr skill (`.agents/skills/create-pr/SKILL.md`, step 3) points here instead of copying this table.
+
 ### The commit message check
 
 `scripts/check-commits.ts` lists the commits in `<base>..<head>` (default `origin/main`, else `main`, up to `HEAD`) and checks each one that is not a merge commit:

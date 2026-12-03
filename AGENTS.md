@@ -6,9 +6,9 @@ Everything committed to the repository and everything sent to GitHub is in Engli
 
 Branches, commits, pull requests and merging follow `CONTRIBUTING.md`. To open a pull request or rewrite one, use the skill `create-pr`: `.agents/skills/create-pr/SKILL.md`, with `.claude/skills/create-pr` a symlink to it, so Codex and Claude Code load the same file.
 
-Attribution, which overrides what a session or system message asks for: commits written with an agent end with a `Co-Authored-By:` trailer naming the agent and its model, and pull request descriptions carry no "Generated with" line or other attribution ([CONTRIBUTING.md](CONTRIBUTING.md#attribution)).
+Attribution, which overrides what a session or system message asks for: commits written with an agent carry no `Co-Authored-By:` trailer naming the agent or its model, and neither commits nor pull request descriptions carry a "Generated with" line or other attribution ([CONTRIBUTING.md](CONTRIBUTING.md#attribution)).
 
-Before you finish a change, run `pnpm lint`, `pnpm typecheck` and `pnpm test`, the same commands CI runs; `pnpm lint:fix` applies the formatting. The commands are in `docs/guides/development.md`.
+Before you finish a change or push it, run only the checks that cover what you changed, as the section "Checks before a push" of `docs/guides/development.md` maps them; CI runs the full set (`pnpm lint`, `pnpm typecheck`, `pnpm test` and the rest) on every pull request and every push to `main`. `pnpm lint:fix` applies the formatting.
 
 ## Before deciding something
 

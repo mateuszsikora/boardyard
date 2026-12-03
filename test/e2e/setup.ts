@@ -200,8 +200,8 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
       ...init,
       headers: { "content-type": "application/json", origin: origin(), cookie: session, ...init.headers },
     });
-  const minted = await owner("/api/v1/auth/api-key/create", { method: "POST", body: JSON.stringify({ name: "e2e" }) });
-  assert.equal(minted.status, 200, await minted.clone().text());
+  const minted = await owner("/api/v1/tokens", { method: "POST", body: JSON.stringify({ name: "e2e" }) });
+  assert.equal(minted.status, 201, await minted.clone().text());
   const { key: token } = (await minted.json()) as { key: string };
 
   // `by` reads its server and token from the environment, and HOME keeps it off the developer's own config file.

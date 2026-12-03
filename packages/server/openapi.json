@@ -253,6 +253,235 @@
         ],
         "additionalProperties": false
       },
+      "TokenList": {
+        "type": "object",
+        "properties": {
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            },
+            "description": "Every token, oldest first."
+          }
+        },
+        "required": [
+          "tokens"
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Token ID, opaque."
+          },
+          "name": {
+            "type": "string",
+            "description": "Client name; the leases and tickets of the token belong to it."
+          },
+          "start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first characters of the token (`by_` and three more), to tell tokens apart."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The token's last accepted request; null before its first."
+          },
+          "lastIp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client address of that request, as the server saw it."
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the token stops working and its leases end; null: never."
+          },
+          "activeLeases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "description": "The token's leases that have not ended, oldest first."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "start",
+          "createdAt",
+          "lastUsedAt",
+          "lastIp",
+          "expiresAt",
+          "activeLeases"
+        ]
+      },
+      "TokenCreated": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "key": {
+            "type": "string",
+            "description": "The token, `by_` and 64 letters. Shown this once: the farm keeps only its hash."
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Addresses of this server the agent may use, most likely to work first; configCommand uses the first."
+          },
+          "configCommand": {
+            "type": "string",
+            "description": "A shell command that writes server and token to ~/.config/boardyard/config.toml with mode 0600."
+          }
+        },
+        "required": [
+          "token",
+          "key",
+          "servers",
+          "configCommand"
+        ]
+      },
+      "TokenCreateRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
+            "description": "Client name of the token, e.g. laptop-claude; unique on the farm, it owns the token's leases."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the token stops working, in the future; it never does when absent."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "TokenRevoked": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Token ID, opaque."
+              },
+              "name": {
+                "type": "string",
+                "description": "Client name; the leases and tickets of the token belong to it."
+              },
+              "start": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The first characters of the token (`by_` and three more), to tell tokens apart."
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "lastUsedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "The token's last accepted request; null before its first."
+              },
+              "lastIp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The client address of that request, as the server saw it."
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the token stops working and its leases end; null: never."
+              },
+              "activeLeases": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "description": "Lease ID, opaque."
+                },
+                "description": "The token's leases that have not ended, oldest first."
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "start",
+              "createdAt",
+              "lastUsedAt",
+              "lastIp",
+              "expiresAt",
+              "activeLeases"
+            ],
+            "description": "The token as it was; it no longer exists."
+          },
+          "endedLeases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "description": "Leases ended revoked_by_user, detail token_revoked."
+          },
+          "cancelledTickets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Ticket ID, opaque."
+            },
+            "description": "Queued tickets cancelled (ticket.cancelled by token_revoked)."
+          }
+        },
+        "required": [
+          "token",
+          "endedLeases",
+          "cancelledTickets"
+        ]
+      },
       "BoardList": {
         "type": "object",
         "properties": {
@@ -3866,6 +4095,114 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResetPasswordResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens": {
+      "get": {
+        "operationId": "listTokens",
+        "summary": "Every agent token with its last use and active leases, never the token itself",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Every agent token, oldest first, with its last use and active leases.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createToken",
+        "summary": "Create an agent token; the token and the command that saves it are in this answer only",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new token: key and configCommand are shown in this answer only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenCreated"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/{id}": {
+      "delete": {
+        "operationId": "revokeToken",
+        "summary": "Revoke an agent token: end its leases and tickets and close its WebSockets",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Token ID, opaque."
+            },
+            "required": true,
+            "description": "Token ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The token is gone; its leases ended and its tickets were cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenRevoked"
                 }
               }
             }

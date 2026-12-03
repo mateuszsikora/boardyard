@@ -5,12 +5,12 @@
 
 import { BoardyardError, FirstRunRequestSchema, FirstRunResponseSchema, FirstRunStatusSchema } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { APIError, createAuthMiddleware } from "better-auth/api";
-import { count, eq } from "drizzle-orm";
+import { APIError } from "better-auth/api";
+import { count } from "drizzle-orm";
 import { defineRoute, json } from "../api/route.ts";
 import type { AppEnv, Services } from "../app.ts";
 import type { Database } from "../db/client.ts";
-import { apikey, user } from "../db/schema.ts";
+import { user } from "../db/schema.ts";
 import { withSecureCookies } from "./request-guard.ts";
 import { authError } from "./routes.ts";
 
@@ -41,24 +41,6 @@ export function singleOwnerHook(db: Database) {
   return async () => {
     if (ownerExists(db)) throw new APIError("FORBIDDEN", { message: OWNER_EXISTS, code: "OWNER_EXISTS" });
   };
-}
-
-/**
- * Better Auth's before hook on its endpoints: a new API key needs a name no other key has, because a token's name
- * owns its leases (the `owner` of a token principal). The unique index on `apikey.name` backs it up.
- */
-export function uniqueTokenNameHook(db: Database) {
-  return createAuthMiddleware(async (ctx) => {
-    if (ctx.path !== "/api-key/create") return;
-    const name = (ctx.body as { name?: unknown } | undefined)?.name;
-    if (typeof name !== "string") return;
-    if (db.select({ id: apikey.id }).from(apikey).where(eq(apikey.name, name)).get() !== undefined) {
-      throw new APIError("BAD_REQUEST", {
-        message: `A token named ${name} exists already; token names are unique.`,
-        code: "TOKEN_NAME_TAKEN",
-      });
-    }
-  });
 }
 
 const getFirstRun = defineRoute("getFirstRun", {

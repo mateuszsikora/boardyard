@@ -1,0 +1,369 @@
+// Agent token management (docs/spec.md, "API tokens"; plan U23, R20, KTD13): the owner creates, lists and revokes
+// tokens, and a token that is revoked or expires takes its leases, tickets and WebSockets with it. Better Auth's API
+// key plugin creates and verifies the keys; the plugin deletes an expired key on the next verification of any key,
+// so expiry is driven by this service's own schedule of expiry times, not by the rows. Documented in
+// docs/features/auth-technical.md.
+
+import { networkInterfaces, hostname as osHostname } from "node:os";
+import { BoardyardError, type Owner, type Token, type TokenCreated, type TokenRevoked } from "@boardyard/shared";
+import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import type { Clock, TimeoutHandle } from "../clock.ts";
+import type { Database } from "../db/client.ts";
+import type { Queryable } from "../db/repository.ts";
+import { apikey, lease, user } from "../db/schema.ts";
+import type { LeaseEngine } from "../leases/engine.ts";
+import { type Auth, TOKEN_MAX_LIFETIME_DAYS } from "./better-auth.ts";
+import { DEFAULT_HOST_NAME, normalizeAddress } from "./request-guard.ts";
+import { authError } from "./routes.ts";
+import type { WsRegistry } from "./ws-registry.ts";
+
+/** The longest the expiry schedule sleeps, so a wall clock that jumps (NTP after boot, plan KTD3) is noticed soon. */
+export const EXPIRY_CHECK_MS = 60_000;
+
+/** Where `by` reads its server and token (packages/cli/src/config.ts, CONFIG_PATH). */
+export const CLI_CONFIG_FILE = "~/.config/boardyard/config.toml";
+
+/** Interfaces that do not face the LAN: container bridges and their virtual ends. */
+const VIRTUAL_INTERFACE = /^(docker|br-|veth|virbr|cni|flannel|podman)/;
+
+/** How many revoked or expired token IDs `revoke` still recognizes, for the answer to a repeated revocation. */
+export const REMEMBERED_ENDS = 1000;
+
+/** Why a token ended: the detail of its leases' end and the `by` of its tickets' cancellation. */
+export type TokenEnd = "token_revoked" | "token_expired";
+
+const iso = (date: Date | null) => (date === null ? null : date.toISOString());
+
+/**
+ * The lease engine's owner check (`LeaseEngine.setOwnerCheck`) on a server with real accounts: a token owner may get
+ * a lease or a ticket only while a key with its name exists, so a request authenticated just before its token was
+ * revoked or expired creates nothing after the token ended. Throws `unauthorized` like a refused token.
+ */
+export function tokenOwnerCheck(q: Queryable, owner: Owner): void {
+  if (owner.kind !== "token") return;
+  if (q.select({ id: apikey.id }).from(apikey).where(eq(apikey.name, owner.name)).get() !== undefined) return;
+  throw new BoardyardError("unauthorized", {
+    message: "The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.",
+    hint: "Send Authorization: Bearer <token> with a token the farm owner created for you.",
+  });
+}
+
+/** Where the server is reached, for the addresses a new token's command names. */
+export type ServerOrigin = {
+  /** The port the server listens on. */
+  port: number;
+  /** The request's `Host` and whether a trusted proxy reported TLS; absent on the admin socket. */
+  request?: { host: string | undefined; tls: boolean };
+  /** `os.hostname()` by default. */
+  hostname?: () => string;
+  /** IPv4 addresses of the LAN interfaces; those of `os.networkInterfaces()` by default. */
+  addresses?: () => readonly string[];
+};
+
+function lanAddresses(): string[] {
+  return Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
+    VIRTUAL_INTERFACE.test(name)
+      ? []
+      : (entries ?? [])
+          .filter((each) => each.family === "IPv4" && !each.internal && !each.address.startsWith("169.254."))
+          .map((each) => each.address),
+  );
+}
+
+const isLoopback = (host: string) =>
+  host === "localhost" || host === "::1" || host === "[::1]" || /^127\./.test(normalizeAddress(host));
+
+/**
+ * The addresses an agent may use to reach this server, most likely to work first (plan U23): the origin the
+ * request came to, unless it is a loopback name; `http://<host name>.local`; `http://<address>` for each IPv4
+ * address of a LAN interface. Each carries the port unless it is 80. Never empty: without any, the loopback one.
+ */
+export function serverAddresses(origin: ServerOrigin): string[] {
+  const port = origin.port === 80 ? "" : `:${origin.port}`;
+  const found: string[] = [];
+  const requestHost = origin.request?.host;
+  if (requestHost !== undefined) {
+    try {
+      const url = new URL(`${origin.request?.tls === true ? "https" : "http"}://${requestHost}`);
+      if (!isLoopback(url.hostname)) found.push(url.origin);
+    } catch {
+      // Not a host: the guard refuses such requests; the admin socket sends none.
+    }
+  }
+  const short = (origin.hostname ?? osHostname)().toLowerCase().split(".")[0] ?? "";
+  if (short !== "" && short !== "localhost") found.push(`http://${short}.local${port}`);
+  for (const address of (origin.addresses ?? lanAddresses)()) found.push(`http://${address}${port}`);
+  if (found.length === 0) found.push(`http://127.0.0.1${port}`);
+  return [...new Set(found)];
+}
+
+/**
+ * The shell command that saves `server` and `key` in `by`'s configuration file, created with mode 0600 (a umask in
+ * a subshell, so the token is never readable by others, and `chmod` for a file that existed). The values are safe
+ * between single quotes: an origin and a `by_` key hold no quote.
+ */
+export function configCommand(server: string, key: string): string {
+  return (
+    `mkdir -p ~/.config/boardyard && (umask 077 && printf 'server = "%s"\\ntoken = "%s"\\n' '${server}' '${key}'` +
+    ` > ${CLI_CONFIG_FILE}) && chmod 600 ${CLI_CONFIG_FILE}`
+  );
+}
+
+export type TokenServiceOptions = {
+  db: Database;
+  auth: Auth;
+  engine: LeaseEngine;
+  sockets: WsRegistry;
+  clock: Clock;
+  /** Reports failures of the expiry schedule, which has no caller to throw to. */
+  onError: (error: unknown) => void;
+};
+
+type ApiKeyRow = typeof apikey.$inferSelect;
+
+/**
+ * The owner's tokens. `start()` arms the expiry schedule (call it once the lease engine runs); `stop()` disarms it.
+ * Revocation and expiry delete the key, end its leases `revoked_by_user` (detail `token_revoked` or
+ * `token_expired`), cancel its queued tickets, and close its WebSockets with 4401.
+ */
+export class TokenService {
+  readonly #options: TokenServiceOptions;
+  /**
+   * Every key with an expiry, by ID: the plugin may delete an expired row before the schedule reaches it. `due` is
+   * when the schedule next tries to end it: its expiry, or a minute after a failed try.
+   */
+  readonly #expiries = new Map<string, { name: string; at: Date; due: number }>();
+  /** The last REMEMBERED_ENDS tokens that ended, by ID, so a repeated revocation is told apart from an unknown ID. */
+  readonly #ended = new Map<string, TokenEnd>();
+  #timer: TimeoutHandle | undefined;
+  #running = false;
+
+  constructor(options: TokenServiceOptions) {
+    this.#options = options;
+  }
+
+  /** Loads the expiry times, ends the tokens that expired while the server was down, and arms the schedule. */
+  start(): void {
+    const { db } = this.#options;
+    this.#running = true;
+    for (const row of db.select().from(apikey).where(isNotNull(apikey.expiresAt)).all()) {
+      if (row.expiresAt !== null) this.#schedule(row.id, row.name ?? row.id, row.expiresAt);
+    }
+    this.#expireDue();
+  }
+
+  stop(): void {
+    this.#running = false;
+    this.#disarm();
+  }
+
+  /** Every token, oldest first, with its active leases. */
+  list(): Token[] {
+    const { db } = this.#options;
+    const leases = new Map<string, string[]>();
+    for (const row of db
+      .select({ id: lease.id, name: lease.ownerName })
+      .from(lease)
+      .where(and(eq(lease.ownerKind, "token"), isNull(lease.endedAt)))
+      .orderBy(asc(lease.createdAt), asc(lease.id))
+      .all()) {
+      leases.set(row.name, [...(leases.get(row.name) ?? []), row.id]);
+    }
+    return db
+      .select()
+      .from(apikey)
+      .orderBy(asc(apikey.createdAt), asc(apikey.id))
+      .all()
+      .map((row) => this.#view(row, leases.get(row.name ?? row.id) ?? []));
+  }
+
+  /**
+   * Creates the token `name` for the owner account. Throws `invalid_request` for a name another token has or an
+   * expiry that is not in the future or more than TOKEN_MAX_LIFETIME_DAYS ahead, `not_found` without an owner.
+   */
+  async create(
+    input: { name: string; expiresAt?: string | undefined },
+    servers: readonly string[],
+  ): Promise<TokenCreated> {
+    const { db, auth, clock } = this.#options;
+    const owner = db.select({ id: user.id }).from(user).get();
+    if (owner === undefined) {
+      throw new BoardyardError("not_found", {
+        message: "No owner account exists yet.",
+        hint: "Create it with POST /api/v1/first-run (docs/features/auth-user.md, First run); tokens belong to it.",
+      });
+    }
+    if (this.#named(input.name) !== undefined) throw nameTaken(input.name);
+    const now = clock.now();
+    const expiresAt = input.expiresAt === undefined ? null : new Date(input.expiresAt);
+    if (expiresAt !== null) checkExpiry(expiresAt, now);
+    let created: { id: string; key: string };
+    try {
+      created = await auth.api.createApiKey({
+        body: {
+          name: input.name,
+          userId: owner.id,
+          ...(expiresAt === null ? {} : { expiresIn: Math.ceil((expiresAt.getTime() - now.getTime()) / 1000) }),
+        },
+      });
+    } catch (error) {
+      // Another request created the name first: the unique index refused this one.
+      if (this.#named(input.name) !== undefined) throw nameTaken(input.name);
+      throw authError(error);
+    }
+    if (expiresAt !== null) {
+      // The plugin counts its expiry from its own clock; the answer and the schedule use the time asked for.
+      db.update(apikey).set({ expiresAt }).where(eq(apikey.id, created.id)).run();
+      this.#schedule(created.id, input.name, expiresAt);
+      this.#arm();
+    }
+    const row = db.select().from(apikey).where(eq(apikey.id, created.id)).get();
+    if (row === undefined) throw new BoardyardError("internal_error", { message: "The new token was not stored." });
+    const server = servers[0] ?? `http://${DEFAULT_HOST_NAME}`;
+    return {
+      token: this.#view(row, []),
+      key: created.key,
+      servers: [...servers],
+      configCommand: configCommand(server, created.key),
+    };
+  }
+
+  /**
+   * Revokes token `id`. A token that no longer exists is `not_found`: with reason `token_revoked` when it was
+   * revoked (the done answer of a repeated revocation) and `token_expired` when it expired, while the server
+   * remembers it; with no reason for an ID it never knew. Nothing changes when ending it fails, so it can be retried.
+   */
+  revoke(id: string): TokenRevoked {
+    const row = this.#options.db.select().from(apikey).where(eq(apikey.id, id)).get();
+    if (row === undefined) {
+      const ended = this.#ended.get(id);
+      if (ended !== undefined) {
+        throw new BoardyardError("not_found", {
+          message: ended === "token_revoked" ? `Token ${id} has already been revoked.` : `Token ${id} has expired.`,
+          reason: ended,
+          hint: "Its leases and tickets have ended; GET /api/v1/tokens lists the tokens left.",
+        });
+      }
+      throw new BoardyardError("not_found", {
+        message: `No token ${id}.`,
+        hint: "GET /api/v1/tokens lists the tokens; a revoked token no longer exists.",
+      });
+    }
+    const token = this.#view(row, this.#activeLeases(row.name ?? row.id));
+    const ended = this.#end(row.id, row.name ?? row.id, "token_revoked");
+    return { token, endedLeases: ended.leaseIds, cancelledTickets: ended.ticketIds };
+  }
+
+  /** The key named `name`, if any. */
+  #named(name: string): ApiKeyRow | undefined {
+    return this.#options.db.select().from(apikey).where(eq(apikey.name, name)).get();
+  }
+
+  /** The IDs of the active leases of token name `name`, oldest first. */
+  #activeLeases(name: string): string[] {
+    return this.#options.db
+      .select({ id: lease.id })
+      .from(lease)
+      .where(and(eq(lease.ownerKind, "token"), eq(lease.ownerName, name), isNull(lease.endedAt)))
+      .orderBy(asc(lease.createdAt), asc(lease.id))
+      .all()
+      .map((each) => each.id);
+  }
+
+  #view(row: ApiKeyRow, activeLeases: string[]): Token {
+    return {
+      id: row.id,
+      name: row.name ?? row.id,
+      start: row.start,
+      createdAt: row.createdAt.toISOString(),
+      lastUsedAt: iso(row.lastRequest),
+      lastIp: row.lastIp,
+      expiresAt: iso(row.expiresAt),
+      activeLeases,
+    };
+  }
+
+  /**
+   * Ends token `id` named `name`. One lease engine command deletes its key (no request with it is accepted from
+   * then on, and the engine's owner check refuses a request that was authenticated before) and ends what its name
+   * holds; the tunnels get `lease.ended` before they close. Its other WebSockets close with the auth-ended frame
+   * afterwards, also when the command failed, which leaves the key and the leases as they were. An expired token
+   * whose name a new token already took leaves the leases alone: they are the new token's.
+   */
+  #end(id: string, name: string, by: TokenEnd): { leaseIds: string[]; ticketIds: string[] } {
+    const { db, engine, sockets } = this.#options;
+    const deleteKey = (q: Queryable) => q.delete(apikey).where(eq(apikey.id, id)).run();
+    try {
+      let ended = { leaseIds: [] as string[], ticketIds: [] as string[] };
+      const successor = by === "token_expired" ? this.#named(name) : undefined;
+      if (successor !== undefined && successor.id !== id) deleteKey(db);
+      else ended = engine.endOwner({ kind: "token", name }, by, deleteKey);
+      this.#expiries.delete(id);
+      this.#ended.delete(id);
+      this.#ended.set(id, by);
+      if (this.#ended.size > REMEMBERED_ENDS) this.#ended.delete(this.#ended.keys().next().value as string);
+      return ended;
+    } finally {
+      sockets.close({ kind: "token", id });
+    }
+  }
+
+  #schedule(id: string, name: string, at: Date): void {
+    this.#expiries.set(id, { name, at, due: at.getTime() });
+  }
+
+  /** Ends every token whose expiry has passed, then arms the schedule for the next one; a failure retries in a minute. */
+  #expireDue(): void {
+    const now = this.#options.clock.now().getTime();
+    for (const [id, entry] of [...this.#expiries]) {
+      if (entry.due > now) continue;
+      try {
+        this.#end(id, entry.name, "token_expired");
+      } catch (error) {
+        entry.due = now + EXPIRY_CHECK_MS;
+        this.#options.onError(error);
+      }
+    }
+    this.#arm();
+  }
+
+  #arm(): void {
+    this.#disarm();
+    if (!this.#running || this.#expiries.size === 0) return;
+    const { clock } = this.#options;
+    const next = Math.min(...[...this.#expiries.values()].map((each) => each.due));
+    const wait = Math.min(Math.max(0, next - clock.now().getTime()), EXPIRY_CHECK_MS);
+    this.#timer = clock.setTimeout(() => {
+      this.#timer = undefined;
+      this.#expireDue();
+    }, wait);
+  }
+
+  #disarm(): void {
+    if (this.#timer !== undefined) this.#options.clock.clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+}
+
+function nameTaken(name: string): BoardyardError {
+  return new BoardyardError("invalid_request", {
+    message: `A token named ${name} exists already; token names are unique.`,
+    hint: "Choose another name, or revoke the old token first (DELETE /api/v1/tokens/<id>).",
+    details: { field: "name" },
+  });
+}
+
+function checkExpiry(expiresAt: Date, now: Date): void {
+  if (expiresAt <= now) {
+    throw new BoardyardError("invalid_request", {
+      message: `expiresAt must be in the future; the server's time is ${now.toISOString()}.`,
+      details: { field: "expiresAt" },
+    });
+  }
+  if (expiresAt.getTime() - now.getTime() > TOKEN_MAX_LIFETIME_DAYS * 86_400_000) {
+    throw new BoardyardError("invalid_request", {
+      message: `expiresAt may be at most ${TOKEN_MAX_LIFETIME_DAYS} days ahead; leave it out for a token that does not expire.`,
+      details: { field: "expiresAt" },
+    });
+  }
+}

@@ -1,12 +1,12 @@
 # Accounts and authentication decisions
 
-Decisions taken while replacing open mode with Better Auth (plan U22): which Better Auth routes the server serves, first run, token names, the Host, Origin and client address checks, the sign-in limit, cookies, open WebSockets, and the password reset. What the server does is in [the auth technical document](../features/auth-technical.md); the settings plan KTD13 fixes are in [the plan](../plan.md).
+Decisions taken while replacing open mode with Better Auth (plan U22): which Better Auth routes the server serves, first run, token names, the Host, Origin and client address checks, the sign-in limit, cookies, open WebSockets, and the password reset; and while adding token management (plan U23): the token routes, revocation, expiry, and the command that saves a new token. What the server does is in [the auth technical document](../features/auth-technical.md); the settings plan KTD13 fixes are in [the plan](../plan.md).
 
 ## The server serves only the Better Auth routes the registry lists, under /api/v1/auth
 
 Status: decided (#23)
 
-Better Auth's base path is `/api/v1/auth`, and each of its routes the farm uses is a registry entry with its scope, registered one by one with its handler: sign-in (public), sign-out, get-session and API key creation (owner). Every other route Better Auth has, sign-up, the session list, password change and the API key list, update and delete among them, is `not_found` from the fail-closed scope check, so a Better Auth route is reachable only once someone gave it a scope. Under `/api/v1` the rule that every non-public route is under the API base path still holds.
+Better Auth's base path is `/api/v1/auth`, and each of its routes the farm uses is a registry entry with its scope, registered one by one with its handler: sign-in (public), sign-out and get-session (owner); API key creation was one too until plan U23 replaced it ([below](#tokens-are-managed-by-routes-of-our-own-and-better-auths-api-key-routes-are-not-served)). Every other route Better Auth has, sign-up, the session list, password change and the API key routes among them, is `not_found` from the fail-closed scope check, so a Better Auth route is reachable only once someone gave it a scope. Under `/api/v1` the rule that every non-public route is under the API base path still holds.
 
 **Rejected:** mounting Better Auth's whole handler at `/api/auth/*`, because every plugin route would then be reachable with whatever check Better Auth applies, outside the registry, and the scope middleware could not tell an agent token from the owner on them. **Rejected:** wrapping each Better Auth function in a route of our own, because the web UI's Better Auth client expects Better Auth's paths and bodies, and the wrappers would duplicate its validation.
 
@@ -22,7 +22,7 @@ Status: decided (#23)
 
 Status: decided (#23)
 
-A token principal's `owner` is `{ kind: "token", name: <the API key's name> }`, as the lease, ticket and event tables already store it, and the name is what the UI and `boardyard admin status` show. Two tokens with one name would share leases and a lease limit, against the spec's "a lease belongs to a token", so names are required and unique: Better Auth's before hook refuses `/api-key/create` with a name another key has (`400`, `A token named <name> exists already; token names are unique.`), and the unique index `apikey_name` backs it up.
+A token principal's `owner` is `{ kind: "token", name: <the API key's name> }`, as the lease, ticket and event tables already store it, and the name is what the UI and `boardyard admin status` show. Two tokens with one name would share leases and a lease limit, against the spec's "a lease belongs to a token", so names are required and unique: `POST /api/v1/tokens` refuses a name another key has (`400`, `A token named <name> exists already; token names are unique.`), and the unique index `apikey_name` backs it up. (Until plan U23, a Better Auth before hook on `/api-key/create` made the same check.)
 
 **Rejected:** the key's ID as the owner name, because every view would then show an opaque ID where the owner gave the client a name, and the owner tables would need a join to read it. **Rejected:** allowing duplicates and keying owners by ID while showing names, because the `owner` shape in the API and the database would have to change for every owner kind.
 
@@ -80,7 +80,7 @@ The WebSocket registry closes a session's sockets as soon as sign-out or the pas
 
 Status: decided (#23)
 
-The four Better Auth routes are plain Hono routes whose bodies Better Auth validates; they are registry entries with scopes like any other, but `openapi.json` describes only the routes whose schemas live in `@boardyard/shared`. The OpenAPI test lists them by name next to the WebSocket routes, so a route left out by mistake still fails it.
+The Better Auth routes (three since plan U23) are plain Hono routes whose bodies Better Auth validates; they are registry entries with scopes like any other, but `openapi.json` describes only the routes whose schemas live in `@boardyard/shared`. The OpenAPI test lists them by name next to the WebSocket routes, so a route left out by mistake still fails it.
 
 **Rejected:** describing them with hand-written schemas, because those would drift from Better Auth's with each upgrade.
 
@@ -94,8 +94,50 @@ Open mode is gone: the server always requires a session or a token, and `loadCon
 
 ## Until the token routes exist, a leaked token is deleted from the database by hand
 
-Status: decided (#23)
+Status: superseded (#23, #24)
+
+Replaced by [revocation through the token routes](#revoking-a-token-deletes-its-key-and-ends-what-its-name-holds-at-once).
 
 Plan U22 creates tokens and plan U23 lists and revokes them, so a farm running U22 alone would have no way to cut off a leaked token. The user document gives one: a `DELETE FROM apikey WHERE name = …` with Python's `sqlite3` module in the container (the image has no `sqlite3` command). It touches the auth tables alone, like the password reset, the one direct write plan KTD23 allows; the server sees it at once, because it reads `apikey` on every verification, and the credential sweep closes the token's sockets within a minute. On the Raspberry Pi a deleted token was refused at once and its `/events` socket closed with `4401` after 22 s. The container smoke test runs the documented command in the image, so an image without Python's `sqlite3` fails it. Plan U23's revocation replaces the procedure and ends the token's leases too.
 
 **Rejected:** a `boardyard admin token delete` command now, because plan U23 designs token management for the UI and the API, and a command shaped before it would be redone. **Rejected:** leaving the gap, because a token without `expiresIn` never stops working.
+
+## Tokens are managed by routes of our own, and Better Auth's API key routes are not served
+
+Status: decided (#24)
+
+`GET /api/v1/tokens`, `POST /api/v1/tokens` and `DELETE /api/v1/tokens/:id` (owner scope) list, create and revoke tokens; `src/auth/tokens.ts` creates the key with the plugin's server-side `createApiKey` for the owner's user ID, and reads and deletes rows itself. Better Auth's `POST /api/v1/auth/api-key/create`, served by plan U22 as the interim way to create a token, left the registry, so one route creates tokens and it is the one that answers the command to save the token and checks names and expiry. The admin socket has owner scope too, so `boardyard admin` can reach the routes; it gets no request origin among the server addresses.
+
+**Rejected:** keeping `/api-key/create` beside our route, because two ways to create a token would differ in what they check and answer. **Rejected:** Better Auth's list, update and delete routes, because they answer the plugin's rows (with fields the UI must not rely on), know nothing of leases, and would have to be wrapped to end them anyway.
+
+## Revoking a token deletes its key and ends what its name holds at once
+
+Status: decided (#24)
+
+Revocation deletes the `apikey` row and ends what the token's name holds in one lease engine command (`endOwner`), so a failure leaves both as they were and the owner can send the revocation again: queued tickets are cancelled first (`ticket.cancelled` by `token_revoked`), so a board its leases free never goes to its own ticket, and active leases end `revoked_by_user` with detail `token_revoked`. The token's WebSockets are closed last with 4401, after the tunnels got `lease.ended` from the lease end, so `by attach` reports the end reason rather than a lost connection. Deleting frees the name: the agent's new token can have the old name, and holds nothing of the old token's, because its leases have ended. A request authenticated before the revocation and handled after it (its body still arriving) is refused by an owner check inside `requestLease`'s command, and a WebSocket opened in that window is closed when it is tracked. A repeated revocation answers `not_found` with reason `token_revoked` for a token the server saw revoked (it remembers the last 1000), which is the registry's done answer.
+
+**Rejected:** disabling the key (`enabled = 0`) and keeping the row, because the name would stay taken and the list would fill with dead tokens; the leases the token held keep its name in their history anyway. **Rejected:** letting the credential sweep close the sockets, because it takes up to a minute and revocation is the owner's answer to a leaked token. **Rejected:** `resend: "never"` for the revocation, because a repeat is harmless; the done answer lets a client report the success it missed.
+
+## Token expiry runs on the server's own schedule of expiry times
+
+Status: decided (#24)
+
+The API key plugin refuses an expired key and deletes it, and it also deletes every expired key whenever any key is verified or created, so a sweep over `apikey` rows would often find nothing to end. `TokenService` keeps the ID, name and expiry of every key that has one (loaded at startup, added on creation) and arms a timeout on the server's clock for the earliest, at most `EXPIRY_CHECK_MS` (60 s) ahead, so a wall clock that jumps after boot (plan KTD3) is noticed within a minute. A token whose expiry passed is ended like a revoked one, with `token_expired` as the detail and the `by` of its tickets; tokens that expired while the server was down are ended at startup, before the first request, when the wall clock is right then, and within a minute of NTP setting it otherwise (the plugin accepts them until then, comparing with the same clock). A failure ending an expired token is logged and tried again a minute later. When another key has taken the expired token's name by then, its leases are the new token's and are left alone.
+
+**Rejected:** a per-request check in the Bearer resolver, because a token that is never used again would keep its leases until they idle out. **Rejected:** an expiry column of our own with the plugin's expiry left empty, because it needs a migration and every verification would have to check it besides the plugin.
+
+## A new token's command writes the CLI's configuration file, with the addresses the server finds for itself
+
+Status: decided (#24)
+
+The create answer has `servers`, the addresses an agent may use, and `configCommand`, a shell line that writes `server` and `token` to `~/.config/boardyard/config.toml` with mode 0600 (a `umask 077` subshell, so the token is never readable by others, and `chmod 600` for a file that existed, which `by` would refuse otherwise). The first address is the one the command uses: the origin the owner's browser reached the farm by (scheme from the trusted proxy's TLS flag), unless it is a loopback name; then `http://<host name>.local` and `http://<LAN IPv4 address>`, with the port unless it is 80. Container bridges (`docker*`, `br-*`, `veth*` and the like) and link-local addresses are left out. The CLI thus never relies on its `boardyard.local` default, which only works on a farm whose host name is `boardyard`.
+
+**Rejected:** a `by config set` command in the answer, because the CLI has none yet and the agent may not have `by` installed when the owner hands over the token. **Rejected:** the host name alone, because mDNS does not resolve everywhere (containers, some VPNs), and the browser's origin is the one address known to work from somewhere.
+
+## Token names are short identifiers, and an expiry may be any future time up to ten years ahead
+
+Status: decided (#24)
+
+A new token's name is 1 to 32 characters (the plugin's own limit) of letters, digits, `.`, `_` and `-`, starting with a letter or digit, because it is the owner name of its leases, shown in tables and log lines and typed in commands. `expiresAt` is an absolute time, as the UI's date picker gives it, and must be in the future and at most 3653 days ahead (`TOKEN_MAX_LIFETIME_DAYS`); the plugin's own bounds (1 to 365 days) are widened to match, so a token for a single CI run may expire within the hour. Tokens created before the rule keep their names.
+
+**Rejected:** the plugin's 1-day minimum, because a short-lived token for one job is the safest kind. **Rejected:** `expiresIn` in seconds, because the owner thinks in dates and the answer reports a date anyway.

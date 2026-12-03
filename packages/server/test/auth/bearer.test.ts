@@ -75,8 +75,8 @@ describe("agent tokens", () => {
     const owner = server.repo.db.select().from(apikey).all();
     expect(owner).toEqual([]);
     const create = (options: Parameters<typeof call>[2]) =>
-      call(server, "/api/v1/auth/api-key/create", { method: "POST", origin: "same", ...options });
-    // No credentials at all, even naming the owner's user ID in the body.
+      call(server, "/api/v1/tokens", { method: "POST", origin: "same", ...options });
+    // No credentials at all, even naming the owner's user ID in the body (which the route refuses anyway).
     const userId = (
       server.repo.db
         .select()
@@ -100,7 +100,7 @@ describe("agent tokens", () => {
     const { server } = await authServer();
     const cookie = await firstRun(server);
     await createToken(server, cookie, "laptop-claude");
-    const again = await call(server, "/api/v1/auth/api-key/create", {
+    const again = await call(server, "/api/v1/tokens", {
       method: "POST",
       origin: "same",
       cookie,

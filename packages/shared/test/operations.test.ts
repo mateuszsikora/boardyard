@@ -56,7 +56,6 @@ describe("operation registry", () => {
     expect(by("never")).toEqual([
       "completeFirstRun",
       "signIn",
-      "createApiKey",
       "resetBoard",
       "powerBoard",
       "flashBoard",
@@ -65,6 +64,7 @@ describe("operation registry", () => {
       "rebaselineBoard",
       "cleanBoard",
       "flashTestBoard",
+      "createToken",
       "resetPassword",
     ]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
@@ -73,7 +73,12 @@ describe("operation registry", () => {
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
     const withDone = OPERATIONS.filter((o: OperationSpec) => o.doneAnswer !== undefined).map((o) => o.id);
-    expect(withDone).toEqual(["releaseLease", "cancelTicket", "forceReleaseLease"]);
+    expect(withDone).toEqual(["releaseLease", "cancelTicket", "forceReleaseLease", "revokeToken"]);
+    const revoke = getOperation("revokeToken");
+    expect(isDoneAnswer(revoke, { code: "not_found", reason: "token_revoked" })).toBe(true);
+    // Expired, or never known: not this revocation's success.
+    expect(isDoneAnswer(revoke, { code: "not_found", reason: "token_expired" })).toBe(false);
+    expect(isDoneAnswer(revoke, { code: "not_found" })).toBe(false);
     const forced = getOperation("forceReleaseLease");
     expect(isDoneAnswer(forced, { code: "lease_ended", reason: "revoked_by_user" })).toBe(true);
     expect(isDoneAnswer(forced, { code: "lease_ended", reason: "released" })).toBe(false);
@@ -108,7 +113,6 @@ describe("operation registry", () => {
     expect(OPERATIONS.filter((o) => o.scope === "owner").map((o) => o.id)).toEqual([
       "signOut",
       "getSession",
-      "createApiKey",
       "getStatus",
       "forceReleaseLease",
       "getSettings",
@@ -125,6 +129,9 @@ describe("operation registry", () => {
       "cleanBoard",
       "flashTestBoard",
       "identifyBoard",
+      "listTokens",
+      "createToken",
+      "revokeToken",
       "resetPassword",
     ]);
   });
@@ -213,7 +220,7 @@ describe("findOperation", () => {
   });
 
   it("returns undefined for an unregistered route, so the server can deny it", () => {
-    expect(findOperation("GET", `${API_BASE_PATH}/tokens`)).toBeUndefined();
+    expect(findOperation("GET", `${API_BASE_PATH}/accounts`)).toBeUndefined();
     expect(findOperation("PUT", `${API_BASE_PATH}/leases/l_123`)).toBeUndefined();
     expect(findOperation("GET", `${API_BASE_PATH}/leases//log`)).toBeUndefined();
   });

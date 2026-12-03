@@ -26,11 +26,14 @@ export class WsRegistry {
   readonly #sockets = new Map<string, { credential: Credential; sockets: Set<ClosableSocket> }>();
   #timer: TimeoutHandle | undefined;
   #clock: Clock | undefined;
+  #check: CredentialCheck | undefined;
   #running = false;
 
   /**
    * Tracks `socket` under the principal's credential and returns the function that stops tracking it (call it from
    * the socket's close handler). A principal without a credential (the admin socket, a test's) is not tracked.
+   * Once `start` gave the registry its check, a credential that ended between the upgrade's authentication and
+   * this call (a token revoked meanwhile) is checked again here, and its sockets closed at once.
    */
   track(principal: Principal, socket: ClosableSocket): () => void {
     const credential = principal.credential;
@@ -43,6 +46,11 @@ export class WsRegistry {
     }
     entry.sockets.add(socket);
     const tracked = entry;
+    const holds = this.#check?.(credential);
+    if (holds === false) this.close(credential);
+    else if (holds instanceof Promise) {
+      holds.then((ok) => (ok ? undefined : this.close(credential))).catch(() => {});
+    }
     return () => {
       tracked.sockets.delete(socket);
       if (tracked.sockets.size === 0 && this.#sockets.get(key) === tracked) this.#sockets.delete(key);
@@ -87,6 +95,7 @@ export class WsRegistry {
   start(clock: Clock, check: CredentialCheck, onError: (error: unknown) => void): void {
     this.stop();
     this.#clock = clock;
+    this.#check = check;
     this.#running = true;
     const arm = () => {
       this.#timer = clock.setTimeout(() => {

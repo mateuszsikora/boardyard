@@ -15,7 +15,7 @@ import type { Database } from "../db/client.ts";
 import { account, apikey, session, user, verification } from "../db/schema.ts";
 import type { Logger } from "../log.ts";
 import { verifyBearer } from "./bearer.ts";
-import { singleOwnerHook, uniqueTokenNameHook } from "./first-run.ts";
+import { singleOwnerHook } from "./first-run.ts";
 import { OWNER, type Principal, type PrincipalResolver, SESSION_SCOPES } from "./principal.ts";
 import { CLIENT_IP_HEADER, sameOrigin } from "./request-guard.ts";
 import type { CredentialCheck } from "./ws-registry.ts";
@@ -25,6 +25,9 @@ export const TOKEN_PREFIX = "by_";
 
 /** Name prefix of Better Auth's cookies: `boardyard.session_token`. */
 export const COOKIE_PREFIX = "boardyard";
+
+/** The furthest ahead a token's expiry may be, in days (about ten years); a token may also never expire. */
+export const TOKEN_MAX_LIFETIME_DAYS = 3653;
 
 /** How long a browser session lasts without use, in seconds; using it extends it once a day. */
 export const SESSION_EXPIRES_IN_S = 30 * 24 * 60 * 60;
@@ -54,7 +57,6 @@ export function createAuth(options: { db: Database; secret: string; logger: Logg
     },
     session: { expiresIn: SESSION_EXPIRES_IN_S },
     databaseHooks: { user: { create: { before: singleOwnerHook(db) } } },
-    hooks: { before: uniqueTokenNameHook(db) },
     plugins: [
       apiKey({
         defaultPrefix: TOKEN_PREFIX,
@@ -64,6 +66,9 @@ export function createAuth(options: { db: Database; secret: string; logger: Logg
         rateLimit: { enabled: false },
         enableSessionForAPIKeys: false,
         enableMetadata: false,
+        // Tokens are created by src/auth/tokens.ts, which checks the expiry; the plugin's default (keyExpiration in
+        // @better-auth/api-key 1.7.29, dist/index.mjs) allows 1 to 365 days. Check it again when bumping the plugin.
+        keyExpiration: { minExpiresIn: 0, maxExpiresIn: TOKEN_MAX_LIFETIME_DAYS },
       }),
     ],
     // The sign-in limit is src/auth/rate-limit.ts, keyed by the socket's address.

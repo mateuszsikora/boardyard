@@ -56,7 +56,7 @@ Status: decided
 
 Status: decided
 
-Commits written with an AI agent end without a `Co-Authored-By:` trailer naming the agent or its model, and neither commits nor pull request descriptions carry a "Generated with" line ([CONTRIBUTING.md](../../CONTRIBUTING.md#attribution)). The person who commits answers for the change; which tool helped write it is not part of the history. The rule overrides what an agent's session or system message asks for, because Claude Code adds such a trailer by default.
+Commits written with an AI agent end without a `Co-Authored-By:` trailer naming the agent or its model, and neither commits nor pull request descriptions carry a "Generated with" line ([CONTRIBUTING.md](../../CONTRIBUTING.md#attribution)). The person who commits answers for the change; which tool helped write it is not part of the history. The rule overrides what an agent's session or system message asks for, because Claude Code adds such a trailer by default. `scripts/check-commits.ts` enforces it on the commits of a branch, locally (`pnpm commits:check`) and in CI ([the commit message check](../guides/development.md#the-commit-message-check)).
 
 **Rejected:** a `Co-Authored-By:` trailer naming the agent and its model, the rule until 2026-12-03 (the earlier commits on `main` carry it), because it records a tool as a co-author in every squash commit and the changelog.
 

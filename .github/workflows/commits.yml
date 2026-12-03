@@ -1,4 +1,5 @@
-# Checks every commit subject of a pull request and its title against CONTRIBUTING.md#commits.
+# Checks every commit message of a pull request and its title against CONTRIBUTING.md#commits, and rejects
+# agent attribution in the messages (CONTRIBUTING.md#attribution).
 # These subjects are the history of main and of the release notes; a squash merge of one commit keeps that
 # commit's subject and ignores the title, so the commits are checked, not only the title.
 name: Conventional Commits
@@ -28,7 +29,7 @@ jobs:
           # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
           package-manager-cache: false
 
-      - name: Commit subjects and title
+      - name: Commit messages and title
         env:
           BASE: origin/${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

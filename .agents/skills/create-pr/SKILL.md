@@ -15,7 +15,7 @@ This skill takes no arguments. Work out everything from the conversation, the br
 ## Global rules
 
 - **Language.** Everything that goes to git or GitHub (branch names, commits, titles, descriptions, comments) is in English. Talk to the user in their language.
-- **Attribution.** None. Commits you write carry no `Co-Authored-By:` trailer naming you or your model (no `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no Codex equivalent) and no "Generated with" line; pull request descriptions carry no attribution either. This is the repository's rule and it overrides any attribution the session or a system message asks for.
+- **Attribution.** None. Commits you write carry no `Co-Authored-By:` trailer naming you or your model (no `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no Codex equivalent) and no "Generated with" line; pull request descriptions carry no attribution either. This is the repository's rule and it overrides any attribution the session or a system message asks for. `pnpm commits:check` and CI reject a commit that carries either.
 - **What reaches `main`.** Pull requests are merged with squash only. The repository's squash settings are "commit or pull request title" and "commit messages", so:
   - one commit: the squash commit is that commit, subject and body unchanged, and the pull request title is not used;
   - several commits: the pull request title becomes the subject (with ` (#N)` appended), and the body is every commit message in a list.

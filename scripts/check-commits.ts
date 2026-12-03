@@ -1,5 +1,6 @@
 /**
- * commits-check: enforce the Conventional Commits rules of CONTRIBUTING.md#commits on a branch.
+ * commits-check: enforce the Conventional Commits rules of CONTRIBUTING.md#commits on a branch, and reject
+ * agent attribution (CONTRIBUTING.md#attribution).
  *
  * Commit subjects are the history of main, and each GitHub Release lists the pull requests merged since the
  * previous one (docs/guides/development.md#releases). A pull request
@@ -15,7 +16,8 @@
  *
  * Exit codes:
  *   0  every commit subject (and the title, if given) follows the rules
- *   1  at least one subject, message or the title breaks a rule (each problem is printed)
+ *   1  at least one subject, message or the title breaks a rule, agent attribution included
+ *      (each problem is printed)
  *   2  usage error, or no base could be found
  *
  * Only `node:` built-ins are used, so this runs with a plain Node 24 and no install.
@@ -33,6 +35,24 @@ export const MAX_SQUASH_TITLE = 66;
 
 const HEADER = /^(?<type>[^\s(:!]+)(?:\((?<scope>[^()]*)\))?(?<breaking>!)?: (?<subject>.*)$/;
 const UNFINISHED = /^(fixup!|squash!|amend!|wip\b)/i;
+
+/**
+ * Agent attribution (CONTRIBUTING.md#attribution): a `Co-Authored-By:` trailer whose value contains one of
+ * AGENT_EMAILS or AGENT_NAMES, and a line starting with `Generated with` that contains one of AGENT_NAMES,
+ * all case-insensitively. An entry matches anywhere but must not be followed by a lowercase ASCII
+ * letter, so `ChatGPT`, `GPT-5`, `ClaudeBot` and `github-copilot[bot]` match while `gptimer` (an ESP-IDF
+ * driver) does not.
+ */
+export const AGENT_EMAILS = ["noreply@anthropic.com"];
+export const AGENT_NAMES = ["Claude", "Codex", "Copilot", "Cursor", "GPT", "Gemini"];
+const CO_AUTHOR = /^\s*co-authored-by:(?<value>.*)$/i;
+/** `Generated with` at the start of a line, in any case, after optional non-letters (an emoji, a list marker). */
+const GENERATED = /^\P{L}*generated with\b/iu;
+
+const anyOf = (needles: string[]) =>
+  new RegExp(`(?i:${needles.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![a-z])`);
+const AGENT_IN_TRAILER = anyOf([...AGENT_EMAILS, ...AGENT_NAMES]);
+const AGENT_IN_LINE = anyOf(AGENT_NAMES);
 
 export interface Commit {
   sha: string;
@@ -82,7 +102,21 @@ export function footerLines(message: string): string[] {
   return footer;
 }
 
-/** Problems with a whole commit message: its subject, the blank line after it, and breaking-change markers. */
+/** Whether a line of a commit message is a `Co-Authored-By:` trailer naming an AI agent or its model. */
+export function isAgentTrailer(line: string): boolean {
+  const value = CO_AUTHOR.exec(line)?.groups?.value;
+  return value !== undefined && AGENT_IN_TRAILER.test(value);
+}
+
+/** Whether a line of a commit message is a "Generated with" line naming an AI agent. */
+export function isGeneratedLine(line: string): boolean {
+  return GENERATED.test(line) && AGENT_IN_LINE.test(line);
+}
+
+/**
+ * Problems with a whole commit message: its subject, the blank line after it, breaking-change markers, and
+ * agent attribution (one problem per offending line).
+ */
 export function checkMessage(message: string): string[] {
   const lines = message.replace(/\n+$/, "").split("\n");
   const header = lines[0] ?? "";
@@ -93,6 +127,13 @@ export function checkMessage(message: string): string[] {
   const footer = footerLines(message).some((l) => /^BREAKING[ -]CHANGE: /.test(l));
   if (breaking && !footer) problems.push('a breaking change ("!") needs a "BREAKING CHANGE: " footer');
   if (footer && !breaking) problems.push('a "BREAKING CHANGE: " footer needs "!" after the type or scope');
+  for (const line of lines.slice(1)) {
+    if (isAgentTrailer(line)) {
+      problems.push(`an agent attribution trailer is not allowed (CONTRIBUTING.md#attribution): "${line.trim()}"`);
+    } else if (isGeneratedLine(line)) {
+      problems.push(`a "Generated with" line is not allowed (CONTRIBUTING.md#attribution): "${line.trim()}"`);
+    }
+  }
   return problems;
 }
 
@@ -189,7 +230,9 @@ export function run(argv: string[], cwd: string = process.cwd()): number {
   const checked = `${plural(commits.length - merges, "commit")} since ${base}${merges ? ` (${plural(merges, "merge commit")} skipped)` : ""}`;
   if (failures.length > 0) {
     for (const f of failures) console.log(f);
-    console.log("commits-check: the rules are in CONTRIBUTING.md#commits and CONTRIBUTING.md#pull-requests");
+    console.log(
+      "commits-check: the rules are in CONTRIBUTING.md#commits, CONTRIBUTING.md#pull-requests and CONTRIBUTING.md#attribution",
+    );
     return 1;
   }
   const verb = commits.length - merges === 1 && title === undefined ? "follows" : "follow";

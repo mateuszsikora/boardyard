@@ -1,8 +1,8 @@
 // The logical port of a board (plan U8, R12, KTD9): owns the board's serial transport, follows the interface by
 // USB path through re-enumeration and reopens it under its new tty, applies baud and line changes, fans board
 // bytes out to subscribers, records both directions and markers to the session log, and lends the port to a
-// driver operation, dropping agent writes and control changes meanwhile. Documented in
-// docs/features/serial-logs-technical.md.
+// driver operation, dropping agent writes and line changes meanwhile and keeping a baud rate for the reopen.
+// Documented in docs/features/serial-logs-technical.md.
 
 import type { InterfaceType, LogCursor, LogDirection, LogMarkerKind } from "@boardyard/shared";
 import type { Logger } from "../log.ts";
@@ -208,19 +208,20 @@ export class LogicalPort {
   }
 
   /**
-   * Changes the baud rate and keeps it for reopening. Dropped (false) during a driver operation and after `close`;
-   * while the device is gone, it applies when the device returns. The rate the port already has is accepted (true)
-   * without touching the transport: a rate change flushes the tty, and pySerial's RFC2217 client sends the rate
-   * again with every timeout change, which esptool makes while it reads the chip's answers. A reopen opens at the
-   * saved rate, so the transport never needs it again. A rate the transport refused is not one the port has, so
-   * it is applied again. The `baud` marker is recorded only when the rate differs from the one the log last showed
-   * (the rate the port opened at, or the last marker).
+   * Changes the baud rate and keeps it for reopening. Dropped (false) after `close`; during a driver operation and
+   * while the device is gone, it applies when the port reopens, which opens at the saved rate. The rate the port
+   * already has is accepted (true) without touching the transport: a rate change flushes the tty, and pySerial's
+   * RFC2217 client sends the rate again with every timeout change, which esptool makes while it reads the chip's
+   * answers. A reopen opens at the saved rate, so the transport never needs it again. A rate the transport refused
+   * is not one the port has, so it is applied again. The `baud` marker is recorded only when the rate differs from
+   * the one the log last showed (the rate the port opened at, or the last marker).
    */
   setBaud(baud: number): boolean {
-    if (this.#yielded || this.#closed) return false;
+    if (this.#closed) return false;
     if (baud === this.#baud && !this.#baudFailed) return true;
     this.#baudFailed = false;
-    const transport = this.#transport;
+    // A driver operation is about to close the transport, or has: the reopen applies the rate.
+    const transport = this.#yielded ? null : this.#transport;
     if (transport !== null) {
       this.#enqueue(`baud ${baud} on ${transport.path}`, async () => {
         const current = () => this.#baud === baud && transport === this.#transport;
@@ -318,8 +319,9 @@ export class LogicalPort {
 
   /**
    * Lends the port to a driver operation (esptool opens the tty itself): waits for pending writes, closes the
-   * transport, runs `run` with the tty, and reopens. Agent writes and control changes are dropped meanwhile. When
-   * the device re-enumerates during the operation, the port reopens under the new tty, or waits for it. The cursor
+   * transport, runs `run` with the tty, and reopens. Agent writes and line changes are dropped meanwhile; a baud
+   * rate set meanwhile is kept, and the reopen opens at it. When the device re-enumerates during the operation, the
+   * port reopens under the new tty, or waits for it. The cursor
    * is taken after the operation and before the reopen, so a read from it starts with `marker`, when given, and
    * then exactly what the board sent after the operation.
    */

@@ -500,7 +500,7 @@ describe("LogicalPort", () => {
     expect(coalescing()).toEqual([false, false, false, true]);
   });
 
-  it("lends the tty to a driver operation, drops agent writes and control changes meanwhile, and reopens", async () => {
+  it("lends the tty to a driver operation, drops agent writes and line changes meanwhile, and reopens", async () => {
     const { transports, port, read } = await setup();
     transports.emit("/dev/ttyACM0", "app running\n");
     const result = await port.yieldTo(
@@ -509,7 +509,6 @@ describe("LogicalPort", () => {
         expect(port.state).toBe("yielded");
         expect(transports.isOpen("/dev/ttyACM0")).toBe(false);
         expect(port.write(text("agent bytes"))).toBe(false);
-        expect(port.setBaud(9600)).toBe(false);
         expect(port.setLines({ dtr: false, rts: false })).toBe(false);
         return "flashed";
       },
@@ -524,6 +523,34 @@ describe("LogicalPort", () => {
     expect(transports.written("/dev/ttyACM0")).toHaveLength(0);
     expect(raw(await read("raw", result.cursor ?? undefined))).toBe("ESP-ROM:esp32c6\n");
     expect(entries(await read("lines", result.cursor ?? undefined))).toEqual(["[reset normal]", "rx:ESP-ROM:esp32c6"]);
+  });
+
+  it("keeps a baud change made during a driver operation and reopens at it", async () => {
+    // pySerial opens an rfc2217:// port at 9600 and then takes esptool's rate (#87): a client that connects while
+    // the tunnel's reset of a USB-Serial/JTAG board holds the tty must get the rate it asked for.
+    const { transports, port, read } = await setup();
+    let release = () => {};
+    const operation = port.yieldTo(() => new Promise<void>((resolve) => (release = resolve)));
+    // Before the transport is closed, and while the operation holds the tty.
+    expect(port.setBaud(9600)).toBe(true);
+    await vi.waitFor(() => expect(transports.isOpen("/dev/ttyACM0")).toBe(false));
+    expect(port.setBaud(DEFAULT_BAUD)).toBe(true);
+    expect(port.setBaud(921600)).toBe(true);
+    expect(port.baud).toBe(921600);
+    release();
+    await operation;
+    expect(port.state).toBe("open");
+    expect(port.baud).toBe(921600);
+    expect(transports.calls.filter((call) => call.op !== "lines")).toEqual([
+      { path: "/dev/ttyACM0", op: "open", baud: DEFAULT_BAUD },
+      { path: "/dev/ttyACM0", op: "close" },
+      { path: "/dev/ttyACM0", op: "open", baud: 921600 },
+    ]);
+    expect(entries(await read("lines")).filter((entry) => entry.startsWith("[baud"))).toEqual([
+      "[baud 9600]",
+      "[baud 115200]",
+      "[baud 921600]",
+    ]);
   });
 
   it("waits for pending writes before lending the port", async () => {

@@ -80,3 +80,33 @@ it("asks the port for a purge without the tty while the lease is busy, and rejec
     [3, false],
   ]);
 });
+
+it("answers a baud rate as asked while the lease is busy, without setting it, and rate 0 with the port's", () => {
+  const setBaud = vi.fn(() => true);
+  const endpoint: SerialEndpoint = {
+    baud: 115200,
+    device: { interfaceType: "usb-serial-jtag" },
+    purge: async () => true,
+    setBaud,
+    write: () => true,
+    rememberLines: () => true,
+    setLines: () => true,
+    subscribe: () => () => {},
+  };
+  const replies: number[][] = [];
+  let busy = true;
+  const rfc = new Rfc2217({
+    endpoint,
+    send: (bytes) => replies.push([...bytes]),
+    control: (v) => v,
+    acceptsInput: () => !busy,
+  });
+  const sub = (cmd: number, ...payload: number[]) => [255, 250, 44, cmd, ...payload, 255, 240];
+  // pySerial opens an rfc2217:// port at 9600 and compares the answer with what it asked for.
+  rfc.receive(Uint8Array.from(sub(1, 0, 0, 0x25, 0x80)));
+  rfc.receive(Uint8Array.from(sub(1, 0, 0, 0, 0)));
+  busy = false;
+  rfc.receive(Uint8Array.from(sub(1, 0, 0, 0, 0)));
+  expect(setBaud).not.toHaveBeenCalled();
+  expect(replies.slice(-3)).toEqual([sub(101, 0, 0, 0x25, 0x80), sub(101, 0, 1, 0xc2, 0), sub(101, 0, 1, 0xc2, 0)]);
+});

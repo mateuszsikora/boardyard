@@ -5,6 +5,7 @@
 // docs/features/boards-technical.md.
 
 import type { InterfaceType } from "@boardyard/shared";
+import type { LineState } from "../../serial/transport.ts";
 import type { LineStep, ResetKind } from "../contract.ts";
 import type { AfterReset, BeforeReset, EsptoolInvocation } from "./esptool.ts";
 
@@ -74,4 +75,18 @@ export function resetLines(interfaceType: InterfaceType, kind: ResetKind): reado
         { dtr: true, rts: false, ms: 50 },
         { dtr: false, rts: false, ms: 0 },
       ];
+}
+
+/** Both lines released: EN and GPIO0 high, the chip runs, on every ESP auto-reset circuit. */
+export const RUN_LINES: LineState = { dtr: false, rts: false };
+
+/**
+ * The lines the server sets right after it opens an interface (`Driver.openLines`): both released on a UART bridge.
+ * Opening a tty asserts DTR and RTS, which the DevKit's two cross-coupled transistors ignore (both asserted leaves
+ * EN and GPIO0 high), but a board whose bridge pulls EN low on RTS alone (an ESP32-S3 clone with a CH340, #86)
+ * stays in reset until they are released. Null on native USB: USB-Serial/JTAG gets no raw line change (plan KTD9),
+ * and on `usb-cdc` the lines belong to the agent's firmware (Arduino waits for DTR).
+ */
+export function openLines(interfaceType: InterfaceType): LineState | null {
+  return interfaceType === "uart" ? { ...RUN_LINES } : null;
 }

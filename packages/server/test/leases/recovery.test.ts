@@ -803,7 +803,7 @@ describe("a restart of the server", () => {
   const getLease = async (url: string, leaseId: string) =>
     LeaseSchema.parse(await (await fetch(`${url}/api/v1/leases/${leaseId}`)).json());
 
-  it("keeps the lease, matches the board without a probe, and reopens its port without touching DTR or RTS", async () => {
+  it("keeps the lease, matches the board without a probe, and reopens its port with both lines released", async () => {
     const before = new FakeTransports();
     const first = await start(before);
     const { leaseId, boardId } = await leaseBoard(first.server.url);
@@ -815,7 +815,12 @@ describe("a restart of the server", () => {
     const { server } = await start(transports, { dataDir: first.dataDir, driver });
     await eventually(() => transports.isOpen(tty));
     expect(driver.callsOf("probe")).toEqual([]);
-    expect(transports.calls.filter((call) => call.path === tty && call.op === "lines")).toEqual([]);
+    // The lease set no lines, so the port releases the two the open asserted (the driver's openLines on a UART
+    // bridge); both asserted and both released leave a DevKit's EN and GPIO0 high, so neither resets the board.
+    await eventually(() => transports.calls.some((call) => call.path === tty && call.op === "lines"));
+    expect(transports.calls.filter((call) => call.path === tty && call.op === "lines")).toEqual([
+      { path: tty, op: "lines", lines: { dtr: false, rts: false } },
+    ]);
     const lease = await getLease(server.url, leaseId);
     expect(lease).toMatchObject({ state: "active", ended: null });
     expect(new Date(lease.idleExpiresAt as string).getTime()).toBeGreaterThanOrEqual(

@@ -273,6 +273,12 @@ it("resets a UART board with the driver's lines on the open port and holds the a
   const clock = new FakeClock();
   const { connect, driver, port, transports } = await setup(undefined, clock);
   const tty = port.device.tty;
+  await port.settled();
+  // The port released both lines when it opened (the driver's openLines on a UART bridge).
+  expect(transports.calls.flatMap((call) => (call.op === "lines" ? [call.lines] : []))).toEqual([
+    { dtr: false, rts: false },
+  ]);
+  const opened = transports.calls.length;
   const ws = connect("alice");
   await once(ws, "open");
   const control = (v: number) => Buffer.from([255, 250, 44, 5, v, 255, 240]);
@@ -280,7 +286,7 @@ it("resets a UART board with the driver's lines on the open port and holds the a
   ws.on("message", (raw) => {
     if (Buffer.from(raw as Buffer).equals(Buffer.from([255, 250, 44, 105, 9, 255, 240]))) dtrOff++;
   });
-  const lines = () => transports.calls.filter((call) => call.op === "lines");
+  const lines = () => transports.calls.slice(opened).filter((call) => call.op === "lines");
   // esptool's classic reset: DTR off, RTS on (EN low), DTR on (IO0 low), RTS off (EN released), DTR off.
   ws.send(control(9));
   await eventually(() => lines().length === 1);

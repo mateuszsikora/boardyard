@@ -18,7 +18,7 @@ import {
   parseEfuseSummary,
   parseVersion,
 } from "../../../src/drivers/esp/esptool.ts";
-import { resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
+import { openLines, resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
 import { EspResetDetector } from "../../../src/tunnel/esp-reset-detector.ts";
 import { tempDir } from "../../db/helpers.ts";
 
@@ -472,6 +472,15 @@ describe("EspDriver", () => {
     expect(resetLines("usb-serial-jtag", "bootloader")).toBeNull();
     expect(resetLines("usb-cdc", "run")).toBeNull();
     expect(new EspDriver().resetLines("uart", "run")).toEqual(resetLines("uart", "run"));
+  });
+
+  it("releases both lines after opening a UART bridge, and leaves native USB alone", () => {
+    // Both released is "run" on every auto-reset circuit, the DevKit's and one that holds EN low on RTS alone (#86).
+    expect(openLines("uart")).toEqual({ dtr: false, rts: false });
+    expect(new EspResetDetector().change({ dtr: false, rts: false })).toBe("pass");
+    expect(openLines("usb-serial-jtag")).toBeNull();
+    expect(openLines("usb-cdc")).toBeNull();
+    expect(new EspDriver().openLines("uart")).toEqual(openLines("uart"));
   });
 
   it("reads the eFuse dump with espefuse into raw values", async () => {

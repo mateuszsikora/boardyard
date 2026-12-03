@@ -25,6 +25,9 @@ import type { CleanResult, CleanupBoards, CleanupPipeline } from "./pipeline.ts"
 /** How long identify waits for the heartbeat that shows the new state (one heartbeat per second). */
 export const IDENTIFY_TIMEOUT_MS = 5_000;
 
+/** How long the idle firmware blinks after `identify on` without seconds (docs/idle-heartbeat-v1.md). */
+export const IDENTIFY_DEFAULT_SECONDS = 60;
+
 /** Statuses `disable` turns into `disabled` and `enable` turns back. */
 const POOL_STATUSES = new Set(["free", "unidentified"]);
 
@@ -32,7 +35,7 @@ export type BoardActionsOptions = {
   repo: Repository;
   engine: LeaseEngine;
   pipeline: Pick<CleanupPipeline, "request">;
-  healthcheck: Pick<FreeBoardHealthcheck, "withConsole">;
+  healthcheck: Pick<FreeBoardHealthcheck, "withConsole" | "blinking">;
   boards: Pick<CleanupBoards, "console">;
   images: IdleImages;
   clock: Clock;
@@ -158,6 +161,7 @@ export class BoardActions {
         message: `Board ${boardId} sent no heartbeat with identify=${state} within ${IDENTIFY_TIMEOUT_MS / 1000} s.`,
       });
     }
+    healthcheck.blinking(boardId, request.on ? (request.seconds ?? IDENTIFY_DEFAULT_SECONDS) : null);
     return { boardId, identify: state, led, slot: row.lastSlotId };
   }
 

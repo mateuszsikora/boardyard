@@ -163,6 +163,10 @@ it("flashes a .bin at 0x10000 and captures the ROM banner from a reset done on t
   expect(call?.options).toEqual({ reset: false });
   expect(call?.image?.parts.map((part) => part.offset)).toEqual([0x10000]);
   expect(t.lines()).toEqual([
+    // Released when the lease's port opened, and again when it reopened after the driver's flash.
+    { dtr: false, rts: false },
+    { dtr: false, rts: false },
+    // The reset on the open port.
     { dtr: false, rts: true },
     { dtr: false, rts: false },
   ]);
@@ -413,7 +417,8 @@ it("resets into the bootloader with esptool's classic sequence and answers the l
   const result = ResetResultSchema.parse(await response.json());
   expect(result).toMatchObject({ boardId: t.boardId, mode: "bootloader", capture: null });
   const detector = new EspResetDetector();
-  expect(t.lines().map((lines) => detector.change(lines))).toEqual(["hold", "bootloader", "pass"]);
+  // The first change is the port's own release of both lines when it opened.
+  expect(t.lines().map((lines) => detector.change(lines))).toEqual(["pass", "hold", "bootloader", "pass"]);
   const log = LogReadSchema.parse(
     await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log?since=${result.logCursor}`)).json(),
   );

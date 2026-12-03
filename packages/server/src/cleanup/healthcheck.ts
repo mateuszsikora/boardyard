@@ -68,6 +68,12 @@ export class FreeBoardHealthcheck {
   readonly #consoles = new Map<string, { abort: AbortController; done: Promise<unknown>; check: boolean }>();
   /** Monotonic time of each board's last probe check. */
   readonly #probedAt = new Map<string, number>();
+  /**
+   * Until when, on the monotonic clock, each board blinks after `identify on`: its heartbeat check waits until
+   * then, because on a board that restarts when its port opens (a UART that holds EN low while RTS is asserted,
+   * #86) the check would end the blink.
+   */
+  readonly #blinkingUntil = new Map<string, number>();
   readonly #unsubscribe: () => void;
   #timer: TimeoutHandle | undefined;
   #round: Promise<void> | undefined;
@@ -79,7 +85,10 @@ export class FreeBoardHealthcheck {
     this.#probeIntervalMs = options.probeIntervalMs ?? PROBE_CHECK_INTERVAL_MS;
     // A grant takes the board's port: a check or an identify gives it up at once (identify sends `identify off`).
     this.#unsubscribe = options.engine.onLeaseStarted(({ boardIds }) => {
-      for (const boardId of boardIds) this.#consoles.get(boardId)?.abort.abort(new Error("the board was leased"));
+      for (const boardId of boardIds) {
+        this.#blinkingUntil.delete(boardId);
+        this.#consoles.get(boardId)?.abort.abort(new Error("the board was leased"));
+      }
     });
   }
 
@@ -127,8 +136,27 @@ export class FreeBoardHealthcheck {
     if (row === undefined || row.status !== "free" || row.needsCleanup || !this.#options.present(boardId)) return;
     if (this.#consoles.has(boardId)) return;
     const kind = checkKind(row, this.#options.images);
+    if (kind === "heartbeat" && this.#blinks(boardId)) return;
     if (kind === "heartbeat") await this.#heartbeat(boardId);
     else if (kind === "probe") await this.#probe(boardId);
+  }
+
+  /**
+   * Identify turned the board's blink on for `seconds` (`blinking(id, seconds)`), or off (`blinking(id, null)`).
+   * Its heartbeat check is skipped while it blinks: identify has just heard the board. A board that is no longer
+   * free (a lease started as identify returned) is not remembered.
+   */
+  blinking(boardId: string, seconds: number | null): void {
+    if (seconds === null || this.#row(boardId)?.status !== "free") this.#blinkingUntil.delete(boardId);
+    else this.#blinkingUntil.set(boardId, this.#options.clock.monotonic() + seconds * 1000);
+  }
+
+  #blinks(boardId: string): boolean {
+    const until = this.#blinkingUntil.get(boardId);
+    if (until === undefined) return false;
+    if (this.#options.clock.monotonic() < until) return true;
+    this.#blinkingUntil.delete(boardId);
+    return false;
   }
 
   /**
@@ -148,6 +176,8 @@ export class FreeBoardHealthcheck {
    * it before its first step, so esptool never meets a port the healthcheck holds.
    */
   async release(boardId: string): Promise<void> {
+    // A cleanup flashes the board, which ends a blink.
+    this.#blinkingUntil.delete(boardId);
     for (let running = this.#consoles.get(boardId); running !== undefined; running = this.#consoles.get(boardId)) {
       running.abort.abort(new Error("the board is being cleaned"));
       await running.done.catch(() => {});

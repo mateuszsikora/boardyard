@@ -290,6 +290,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           ? simulated.open(settings, handlers)
           : (options.openTransport ?? openSerialportTransport)(settings, handlers),
       preferredInterface: (boardId) => registry.preferredInterface(boardId) ?? simulated.device(boardId),
+      // A simulated board's port is not a tty: opening it asserts no line.
+      openLines: (boardId, device) =>
+        device.tty.startsWith("sim:") ? null : (driverOf(boardId).openLines?.(device.interfaceType) ?? null),
     });
     recordings = serial;
     const leasePort = async (id: string, boardId: string) => {
@@ -455,7 +458,19 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         if (isSim(boardId)) return simulated.open({ path: `sim:${boardId}`, baud: IDLE_BAUD }, handlers);
         const device = registry.preferredInterface(boardId);
         if (device === undefined) throw new Error(`board ${boardId} has no interface present`);
-        return openPort({ path: device.tty, baud: IDLE_BAUD }, handlers);
+        const transport = await openPort({ path: device.tty, baud: IDLE_BAUD }, handlers);
+        // Opening the tty asserted DTR and RTS; an auto-reset circuit that holds EN low on RTS keeps the chip in
+        // reset until the driver's lines release them (on such a board that is one reset).
+        const lines = driverOf(boardId).openLines?.(device.interfaceType) ?? null;
+        if (lines !== null) {
+          try {
+            await transport.setLines(lines);
+          } catch (error) {
+            await transport.close().catch(() => {});
+            throw error;
+          }
+        }
+        return transport;
       },
       async begin(boardId) {
         await serial.released(boardId);

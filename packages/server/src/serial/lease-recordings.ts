@@ -13,7 +13,7 @@ import { openSessionLog, type SessionLogWriter } from "./log-writer.ts";
 import { LogicalPort, type PortDevice } from "./logical-port.ts";
 import { LogRetention } from "./retention.ts";
 import { SqliteSegmentIndex } from "./segment-index.ts";
-import type { TransportOpener } from "./transport.ts";
+import type { LineState, TransportOpener } from "./transport.ts";
 
 const INIT_RETRY_MS = 1000;
 
@@ -35,6 +35,8 @@ type Options = {
   logger: Logger;
   open: TransportOpener;
   preferredInterface: (boardId: string) => PortDevice | undefined;
+  /** The lines a board's port sets after opening `device` while the lease has set none (the driver's `openLines`). */
+  openLines?: (boardId: string, device: PortDevice) => LineState | null;
 };
 
 /** Serializes port ownership changes per board, including release followed immediately by another grant. */
@@ -157,6 +159,7 @@ export class LeaseRecordings {
         open: this.#options.open,
         ...(saved?.baud != null && { baud: saved.baud }),
         ...(saved?.dtr != null && saved.rts != null && { lines: { dtr: saved.dtr, rts: saved.rts } }),
+        openLines: (device) => this.#options.openLines?.(writer.boardId, device) ?? null,
         onSettings: (settings) => db.update(leaseItem).set(settings).where(item).run(),
         logger: this.#options.logger,
         recorder: writer,

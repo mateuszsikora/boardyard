@@ -8,6 +8,10 @@
 !packages/shared/src
 !packages/server/src
 !packages/server/drizzle
+!packages/web/index.html
+!packages/web/vite.config.ts
+!packages/web/public
+!packages/web/src
 !firmware/idle/dist/*.bin
 !docker/esptool-requirements.txt
 !docker/esptool-build-requirements.txt

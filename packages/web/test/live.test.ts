@@ -1,0 +1,358 @@
+import type { Board, BoardList, FarmEvent } from "@boardyard/shared";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTH_ENDED_CODE, applyEvent, eventsUrl, LiveEvents, type LiveSocket } from "../src/api/live.ts";
+import { boardsQuery, queryKeys } from "../src/api/queries.ts";
+
+/** A socket the test opens, sends to and drops by hand. */
+class FakeSocket implements LiveSocket {
+  onopen: LiveSocket["onopen"] = null;
+  onmessage: LiveSocket["onmessage"] = null;
+  onclose: LiveSocket["onclose"] = null;
+  onerror: LiveSocket["onerror"] = null;
+  closed: { code?: number; reason?: string } | undefined;
+
+  open() {
+    this.onopen?.({});
+  }
+  send(event: unknown) {
+    this.onmessage?.({ data: JSON.stringify(event) });
+  }
+  drop(code = 1006, reason = "") {
+    this.onerror?.({});
+    this.onclose?.({ code, reason });
+  }
+  close(code?: number, reason?: string) {
+    this.closed = { code, reason };
+  }
+}
+
+const NOW = "2026-12-03T10:00:00.000Z";
+
+function board(id: string, extra: Partial<Board> = {}): Board {
+  return {
+    id,
+    family: "esp",
+    chip: "esp32c6",
+    status: "free",
+    unavailableReason: null,
+    fingerprint: { kind: "mac", value: `mac-${id}` },
+    slot: "1-2:1",
+    interfaces: [],
+    recoverable: true,
+    capabilities: {
+      serial: true,
+      reset: true,
+      bootloader: true,
+      flash: true,
+      power: false,
+      power_cycle: "emulated",
+      jtag: false,
+      efuse_writable: false,
+    },
+    power: null,
+    tags: [],
+    note: null,
+    flashSize: null,
+    holder: null,
+    queueLength: 0,
+    health: {
+      flashWear: null,
+      lastVerify: null,
+      lastSelfTest: null,
+      lastDeepTest: null,
+      odometer: {
+        scope: "fingerprint",
+        since: NOW,
+        leases: 0,
+        leasedSeconds: 0,
+        poweredSeconds: 0,
+        flashWrites: 0,
+        eraseCycles: 0,
+        cleanups: 0,
+        resets: 0,
+        powerCycles: 0,
+        failures: {},
+      },
+    },
+    ...extra,
+  } as Board;
+}
+
+let eventId = 1;
+function statusEvent(boardId: string, status: Board["status"], previous: Board["status"]): FarmEvent {
+  return {
+    id: String(eventId++),
+    type: "board.status",
+    at: NOW,
+    level: "info",
+    data: { boardId, status, previous, unavailableReason: null },
+  };
+}
+
+/** A query client whose board list comes from `fetchBoards`, watched as a page would, and a live layer on fakes. */
+function setup() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let boards: Board[] = [board("c6-a1b2c3"), board("c6-d4e5f6")];
+  const fetchBoards = vi.fn(async (): Promise<BoardList> => ({ boards: structuredClone(boards) }));
+  queryClient.setQueryDefaults(queryKeys.boards, { queryFn: fetchBoards });
+  const observer = new QueryObserver(queryClient, { ...boardsQuery, queryFn: fetchBoards });
+  const unsubscribe = observer.subscribe(() => {});
+  const sockets: FakeSocket[] = [];
+  const onAuthEnded = vi.fn();
+  const live = new LiveEvents({
+    queryClient,
+    connect: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onAuthEnded,
+  });
+  const cached = () => queryClient.getQueryData<BoardList>(queryKeys.boards);
+  return {
+    queryClient,
+    live,
+    sockets,
+    fetchBoards,
+    cached,
+    onAuthEnded,
+    setBoards: (next: Board[]) => {
+      boards = next;
+    },
+    cleanup: () => {
+      unsubscribe();
+      live.stop();
+      queryClient.clear();
+    },
+  };
+}
+
+let current: ReturnType<typeof setup> | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  current?.cleanup();
+  current = undefined;
+  vi.useRealTimers();
+});
+
+/** Lets the query client's promises and the timers they start settle. */
+async function settle() {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+describe("the live layer", () => {
+  it("writes a board.status event into the cached board list without a refetch", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards, cached } = current;
+    await settle();
+    expect(fetchBoards).toHaveBeenCalledTimes(1);
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    const fetchesAfterOpen = fetchBoards.mock.calls.length;
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "error", "free"));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(cached()?.boards.map((each) => [each.id, each.status])).toEqual([
+      ["c6-a1b2c3", "free"],
+      ["c6-d4e5f6", "error"],
+    ]);
+    expect(fetchBoards).toHaveBeenCalledTimes(fetchesAfterOpen);
+    expect(live.snapshot()).toEqual({ state: "live", downSince: null });
+  });
+
+  it("shows a lease at once and refetches for its holder, which board.status does not carry", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards, cached } = current;
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    const before = fetchBoards.mock.calls.length;
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "leased", "free"));
+    expect(cached()?.boards.find((each) => each.id === "c6-d4e5f6")?.status).toBe("leased");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "cleaning", "leased"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 2);
+  });
+
+  it("refetches for an event that arrives while the list is being fetched, whose answer may predate it", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards, cached, setBoards } = current;
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    // The server answers the next request slowly, with the state from before the event.
+    let answer: (list: BoardList) => void = () => {};
+    fetchBoards.mockImplementationOnce(() => new Promise<BoardList>((resolve) => (answer = resolve)));
+    void current.queryClient.invalidateQueries({ queryKey: queryKeys.boards });
+    await settle();
+    const before = fetchBoards.mock.calls.length;
+    setBoards([board("c6-a1b2c3"), board("c6-d4e5f6", { status: "error" })]);
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "error", "free"));
+    answer({ boards: [board("c6-a1b2c3"), board("c6-d4e5f6")] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
+    expect(cached()?.boards.find((each) => each.id === "c6-d4e5f6")?.status).toBe("error");
+  });
+
+  it("refetches the lists once when its socket opens, so nothing that happened before it is missed", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards } = current;
+    await settle();
+    expect(fetchBoards).toHaveBeenCalledTimes(1);
+    live.start();
+    expect(live.snapshot().state).toBe("connecting");
+    sockets[0]?.open();
+    await settle();
+    expect(fetchBoards).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconnects a dropped socket and refetches the lists once", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards, cached, setBoards } = current;
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    const before = fetchBoards.mock.calls.length;
+
+    sockets[0]?.drop();
+    expect(live.snapshot().state).toBe("reconnecting");
+    // While no socket listens, a board is unplugged; no event will ever tell this tab.
+    setBoards([board("c6-a1b2c3")]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(sockets).toHaveLength(2);
+    expect(fetchBoards).toHaveBeenCalledTimes(before);
+
+    sockets[1]?.open();
+    await settle();
+    expect(live.snapshot()).toEqual({ state: "live", downSince: null });
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
+    expect(cached()?.boards.map((each) => each.id)).toEqual(["c6-a1b2c3"]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("turns stale when it cannot reconnect, and live again when it can", async () => {
+    current = setup();
+    const { live, sockets } = current;
+    const states: string[] = [];
+    live.subscribe(() => states.push(live.snapshot().state));
+    live.start();
+    sockets[0]?.open();
+    sockets[0]?.drop();
+    const downSince = live.snapshot().downSince;
+    expect(downSince).not.toBeNull();
+    // Every attempt fails at once; the waits between them grow.
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      sockets.at(-1)?.drop();
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(live.snapshot()).toEqual({ state: "stale", downSince });
+    const attempts = sockets.length;
+    expect(attempts).toBeGreaterThan(3);
+    expect(attempts).toBeLessThan(10);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    sockets.at(-1)?.open();
+    expect(live.snapshot()).toEqual({ state: "live", downSince: null });
+    expect(states).toEqual(["live", "reconnecting", "stale", "live"]);
+  });
+
+  it("stops and reports the session's end when the server closes the socket for it", async () => {
+    current = setup();
+    const { live, sockets, onAuthEnded } = current;
+    live.start();
+    sockets[0]?.open();
+    sockets[0]?.drop(AUTH_ENDED_CODE, "The session or token that opened this socket has ended.");
+    expect(onAuthEnded).toHaveBeenCalledTimes(1);
+    expect(live.snapshot().state).toBe("stale");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("refetches once for a burst of events it cannot patch, and for an event it cannot read", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards } = current;
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    const before = fetchBoards.mock.calls.length;
+    const socket = sockets[0] as FakeSocket;
+    socket.send({ id: "90", type: "ticket.expired", at: NOW, level: "info", data: { ticketId: "t-1" } });
+    socket.send({ id: "91", type: "board.flash_health", at: NOW, level: "warning", data: { boardId: "c6-a1b2c3" } });
+    socket.send({ id: "92", type: "board.future_thing", at: NOW, level: "info", data: {} });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("closes its socket and stops reconnecting on stop", async () => {
+    current = setup();
+    const { live, sockets } = current;
+    live.start();
+    sockets[0]?.open();
+    live.stop();
+    expect(sockets[0]?.closed?.code).toBe(1000);
+    sockets[0]?.drop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+});
+
+describe("applyEvent", () => {
+  it("adds, replaces and removes boards, and moves a holder's deadlines", () => {
+    const queryClient = new QueryClient();
+    const holder = {
+      owner: { kind: "token", name: "laptop" },
+      leaseId: "l-1",
+      mode: "exclusive",
+      since: NOW,
+      idleExpiresAt: NOW,
+      hardExpiresAt: null,
+      until: null,
+    } as unknown as NonNullable<Board["holder"]>;
+    queryClient.setQueryData<BoardList>(queryKeys.boards, { boards: [board("c6-a1b2c3", { holder })] });
+    const event = (type: string, data: unknown) => ({ id: "1", at: NOW, level: "info", type, data }) as FarmEvent;
+
+    expect(applyEvent(queryClient, event("board.added", { board: board("c6-d4e5f6") }))).toBe("patched");
+    expect(applyEvent(queryClient, event("board.added", { board: board("c6-d4e5f6", { chip: "esp32" }) }))).toBe(
+      "patched",
+    );
+    const later = "2026-12-03T10:05:00.000Z";
+    expect(applyEvent(queryClient, event("lease.renewed", { leaseId: "l-1", idleExpiresAt: later, until: null }))).toBe(
+      "patched",
+    );
+    expect(applyEvent(queryClient, event("board.removed", { boardId: "c6-a1b2c3" }))).toBe("patched");
+    const list = queryClient.getQueryData<BoardList>(queryKeys.boards);
+    expect(list?.boards.map((each) => [each.id, each.chip])).toEqual([["c6-d4e5f6", "esp32"]]);
+
+    // A status of a board the list does not hold: the list is behind, read it again.
+    expect(applyEvent(queryClient, statusEvent("c6-999999", "free", "probing"))).toBe("refetch");
+    expect(applyEvent(queryClient, event("lease.ended", { leaseId: "l-1" }))).toBe("refetch");
+    expect(applyEvent(queryClient, event("lease.operation.started", { leaseId: "l-1" }))).toBe("ignored");
+  });
+
+  it("leaves an uncached board list alone", () => {
+    const queryClient = new QueryClient();
+    expect(applyEvent(queryClient, statusEvent("c6-a1b2c3", "leased", "free"))).toBe("ignored");
+    expect(queryClient.getQueryData(queryKeys.boards)).toBeUndefined();
+  });
+});
+
+describe("eventsUrl", () => {
+  it("opens the socket on the page's host, over TLS when the page came over TLS", () => {
+    expect(eventsUrl({ protocol: "http:", host: "boardyard.local" })).toBe("ws://boardyard.local/api/v1/events");
+    expect(eventsUrl({ protocol: "https:", host: "farm.lan:8443" })).toBe("wss://farm.lan:8443/api/v1/events");
+  });
+});

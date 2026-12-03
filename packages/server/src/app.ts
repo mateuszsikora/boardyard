@@ -1,6 +1,7 @@
-// The HTTP app (plan U4, U22): security headers, the error format, the request guard (Host, client address), the
-// principal seam, the scope check and the Origin check in front of every route, and the routes, each defined from
-// its registry entry. The same app serves TCP and, with the admin principal and no guard, the admin socket.
+// The HTTP app (plan U4, U22, U24): security headers, the error format, the request guard (Host, client address),
+// the principal seam, the scope check and the Origin check in front of every route, the routes, each defined from
+// its registry entry, and on the TCP port the web UI. The same app serves TCP and, with the admin principal, no
+// guard and no web UI, the admin socket.
 // Documented in docs/features/server-technical.md.
 
 import { type LogFormat, type LogRead, OPERATIONS, type OperationSpec, operationResolver } from "@boardyard/shared";
@@ -38,6 +39,7 @@ import type { PowerService } from "./power/service.ts";
 import type { LogRetention } from "./serial/retention.ts";
 import type { SerialEndpoint } from "./tunnel/endpoint.ts";
 import { registerTunnel } from "./tunnel/ws-tunnel.ts";
+import { type WebOptions, webUi } from "./web.ts";
 
 /** What the middleware puts on the context for the handlers. */
 export type AppEnv = {
@@ -100,6 +102,8 @@ export type AppOptions = {
    * socket, whose file mode is its authentication, and in tests of single routes.
    */
   guard?: GuardOptions;
+  /** The built web UI (plan U24), served on every GET outside the API; absent on the admin socket and in tests. */
+  web?: WebOptions;
 };
 
 /**
@@ -137,6 +141,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   app.use("*", principalMiddleware(options.resolve));
   app.use("*", scopeMiddleware(operationResolver(operations)));
   if (options.guard !== undefined) app.use("*", originGuard());
+  if (options.web !== undefined) app.use("*", webUi(options.web));
 
   registerVersionRoutes(app, version);
   registerFirstRunRoutes(app, services);

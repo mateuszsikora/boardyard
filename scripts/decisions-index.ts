@@ -32,6 +32,7 @@ export const DOMAINS: Record<string, string> = {
   firmware: "Idle firmware",
   cleanup: "Cleanup and board health",
   auth: "Accounts and authentication",
+  web: "Web UI",
 };
 
 export const INDEX_PATH = "docs/decisions/README.md";

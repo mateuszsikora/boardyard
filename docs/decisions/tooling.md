@@ -164,7 +164,9 @@ The `image` job of `ci.yml` builds the image for the runner and runs the contain
 
 ## The image has no web UI until the web package is built
 
-Status: postponed (#21)
+Status: superseded (#21, #25)
+
+Replaced by [the web UI built in a stage of its own](web.md#the-image-builds-the-web-ui-in-a-stage-of-its-own-and-keeps-only-its-files).
 
 Plan U20 puts the web build into the image. `packages/web` is still a stub with no sources and no build script (plan U24 creates the UI), so there is nothing to copy, and a build stage for it would run a build that does not exist. The unit that adds the web build adds its stage to `docker/Dockerfile` and its files to `docker/Dockerfile.dockerignore`.
 

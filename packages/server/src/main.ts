@@ -58,6 +58,7 @@ import { LeaseRecordings } from "./serial/lease-recordings.ts";
 import type { LogicalPort } from "./serial/logical-port.ts";
 import { openSerialportTransport } from "./serial/serialport-transport.ts";
 import type { TransportOpener } from "./serial/transport.ts";
+import { DEFAULT_WEB_DIR } from "./web.ts";
 
 /** A reason the server does not start, printed as `boardyard: <message>` before exiting 1. */
 export class StartupError extends Error {
@@ -91,6 +92,8 @@ export type StartOptions = {
    * after it); tests of other features pass `resetOnlyCleanup()`. Board actions still go through the pipeline.
    */
   cleanup?: CleanupHandler;
+  /** The built web UI the TCP port serves (plan U24); DEFAULT_WEB_DIR, packages/web/dist, by default. */
+  webDir?: string;
 };
 
 export type RunningServer = {
@@ -635,6 +638,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         hosts: new AllowedHosts({ extraHosts: config.extraHosts }),
         trustedProxies: config.trustedProxies,
       },
+      web: { dir: options.webDir ?? DEFAULT_WEB_DIR },
     });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
     // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.

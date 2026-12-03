@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["es2024", "dom", "dom.iterable"],
-    "types": [],
+    "types": ["vite/client"],
     "module": "preserve",
     "moduleResolution": "bundler",
     "jsx": "react-jsx"

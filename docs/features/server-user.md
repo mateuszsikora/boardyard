@@ -1,6 +1,6 @@
 # Server
 
-The boardyard server is one process that holds the farm's state in a data directory and serves the API. It needs no configuration file: every setting has a default, and environment variables change them. It has one account, the owner's, created once on a fresh install, and agents use tokens ([authentication](auth-user.md)).
+The boardyard server is one process that holds the farm's state in a data directory and serves the API and the web UI. It needs no configuration file: every setting has a default, and environment variables change them. It has one account, the owner's, created once on a fresh install, and agents use tokens ([authentication](auth-user.md)).
 
 ## Starting the server
 
@@ -17,6 +17,8 @@ boardyard 0.0.0 listening on http://0.0.0.0:8080; admin socket ./data/admin.sock
 ```
 
 On a new data directory, create the owner account first ([first run](auth-user.md#first-run-creating-the-owner-account)).
+
+The same port serves [the web UI](web-ui-user.md): open `http://<host>:<port>/` in a browser. The container image holds the built web UI; a server run from a working copy serves it once `pnpm --filter @boardyard/web build` has written `packages/web/dist`, and until then every page answers `404` with `The web UI is not built: <path>/packages/web/dist has no index.html.`
 
 On Linux it also watches the USB hubs: every hub and serial device already plugged in is logged before the `listening on` line, and every change after it ([boards and slots](boards-user.md#plugging-and-unplugging-boards)). On another operating system it logs `WARNING: device detection is off: it reads Linux sysfs and udev, and this is darwin` (or the platform's name) and sees no devices.
 
@@ -66,6 +68,7 @@ Anything else (the port already in use, a data directory it may not write) is lo
 - [Admin CLI](admin-cli-user.md)
 - [Boards and slots](boards-user.md)
 - [The API](api-user.md)
+- [The web UI](web-ui-user.md)
 
 ## Simulated boards
 

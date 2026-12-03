@@ -1,6 +1,6 @@
 # API
 
-The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `/healthz`. The `by` CLI and the MCP server are built on it; you can also call it with any HTTP client. This milestone (M1) has no authentication, so no request needs a token ([authentication](auth-user.md)).
+The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `/healthz`. The `by` CLI and the MCP server are built on it; you can also call it with any HTTP client. Every route but `/healthz`, `/api/version`, first run and sign-in needs `Authorization: Bearer <token>` (an agent) or the owner's session cookie ([authentication](auth-user.md)).
 
 ## What the server answers today
 
@@ -8,6 +8,8 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 |---|---|
 | `GET /healthz` | `{"status":"ok"}` while the server is up. |
 | `GET /api/version` | The server version and the client versions it supports, for example `{"server":"0.0.0","apis":["v1"],"clients":{"min":"0.0.0","below":"0.1.0-0"}}`: a client from `min` (inclusive) to `below` (exclusive) works with this server. |
+| `GET /api/v1/first-run`, `POST /api/v1/first-run` | Whether the owner account still has to be created, and creating it on a fresh install ([authentication](auth-user.md#first-run-creating-the-owner-account)). |
+| `POST /api/v1/auth/sign-in/email`, `POST /api/v1/auth/sign-out`, `GET /api/v1/auth/get-session`, `POST /api/v1/auth/api-key/create` | The owner's sign-in, sign-out and session, and a new agent token (Better Auth's routes, [authentication](auth-user.md)); not in the OpenAPI document. |
 | `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length and flash health. |
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
@@ -16,18 +18,18 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `WS /api/v1/leases/<id>/tunnel` | Bidirectional RFC2217 serial stream for a board in your lease. See [Serial tunnel](tunnel-user.md). |
 | `GET /api/v1/tickets/<id>`, `POST /api/v1/tickets/<id>/heartbeat`, `DELETE /api/v1/tickets/<id>` | Read a ticket, keep it in the queue, leave the queue. |
 | `GET /api/v1/events`, `WS /api/v1/events` | The farm's events, read after a cursor or pushed live ([below](#events)). |
-| `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
+| `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has but Better Auth's; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
 | `GET /api/v1/status` | The owner's view: active leases of every mode and the number of waiting tickets. |
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
 | `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
 | `POST /api/v1/boards/<id>/retry`, `…/rebaseline`, `…/enable`, `…/disable`, `…/clean`, `…/flash-test`, `…/identify` | The owner's board actions: get a board out of `error`, `tainted` or `unreachable`, take it out of the pool or back, clean it by hand (`{"mode":"full"}`, `"reset"` or `"idle"`), test its flash, or make it blink (`{"on":true,"seconds":30}`). See [cleanup and board health](cleanup-user.md#owner-commands). |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings` and the board actions are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and in M1 they are also open over HTTP. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings` and the board actions are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and over HTTP they need the owner's session. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
 ```bash
-curl http://boardyard.local/api/v1/boards
+curl -H "Authorization: Bearer $BOARDYARD_TOKEN" http://boardyard.local/api/v1/boards
 ```
 
 ## Flash, reset and the serial log
@@ -37,14 +39,14 @@ Each of these routes acts on one board of your lease: pass `board` (a board ID) 
 Flash a single `.bin` at an offset, and record 10 seconds of the board's output from the reset after it:
 
 ```bash
-curl -F image=@build/hello_world.bin -F offset=0x10000 -F capture=10 \
+curl -H "Authorization: Bearer $BOARDYARD_TOKEN" -F image=@build/hello_world.bin -F offset=0x10000 -F capture=10 \
   http://boardyard.local/api/v1/leases/<id>/flash
 ```
 
 Or flash an ESP-IDF build directory: one `files` part per file, named by its path inside the build directory, `flasher_args.json` among them, which says what goes where:
 
 ```bash
-cd build && curl -F files=@flasher_args.json\;filename=flasher_args.json \
+cd build && curl -H "Authorization: Bearer $BOARDYARD_TOKEN" -F files=@flasher_args.json\;filename=flasher_args.json \
   -F files=@bootloader/bootloader.bin\;filename=bootloader/bootloader.bin \
   -F files=@partition_table/partition-table.bin\;filename=partition_table/partition-table.bin \
   -F files=@hello_world.bin\;filename=hello_world.bin \
@@ -56,7 +58,7 @@ The answer lists the regions written, `verified: true`, `logCursor` (the log pos
 Reset a board, normally or into its ROM bootloader (download mode), where esptool can connect to it through the tunnel without resetting it again:
 
 ```bash
-curl -H 'content-type: application/json' -d '{"mode":"bootloader"}' \
+curl -H "Authorization: Bearer $BOARDYARD_TOKEN" -H 'content-type: application/json' -d '{"mode":"bootloader"}' \
   http://boardyard.local/api/v1/leases/<id>/reset
 ```
 
@@ -80,8 +82,10 @@ A token sees the events of its own leases and tickets, and the events that name 
 For example, with [websocat](https://github.com/vi/websocat):
 
 ```bash
-websocat ws://boardyard.local/api/v1/events
+websocat -H "Authorization: Bearer $BOARDYARD_TOKEN" ws://boardyard.local/api/v1/events
 ```
+
+The stream closes with code `4401` when the token expires (or, from plan U23, is revoked), or the owner's session that opened it ends.
 
 ## Errors
 

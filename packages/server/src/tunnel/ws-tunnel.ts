@@ -151,12 +151,15 @@ export function registerTunnel(app: OpenAPIHono<AppEnv>, services: () => Service
           },
           () => ws.close(1001, "Server shutdown."),
         );
+        // Closed with the auth-ended frame when the token or session that opened it ends (plan KTD13).
+        const untrack = services().auth?.sockets.track(principal, ws) ?? (() => {});
         dispose = () => {
           protocol = undefined;
           delete session.failed;
           unsubscribe();
           unlisten();
           unwatch();
+          untrack();
           activity.disconnected(id, boardId);
           dispose = () => {};
         };

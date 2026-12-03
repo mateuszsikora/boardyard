@@ -97,6 +97,7 @@
                   "operation_failed",
                   "interrupted",
                   "cursor_expired",
+                  "rate_limited",
                   "client_outdated",
                   "internal_error",
                   "queue_timeout",
@@ -148,6 +149,109 @@
         "required": [
           "status"
         ]
+      },
+      "FirstRunStatus": {
+        "type": "object",
+        "properties": {
+          "needed": {
+            "type": "boolean",
+            "description": "True while no account exists: the web UI then shows the account creation screen."
+          }
+        },
+        "required": [
+          "needed"
+        ]
+      },
+      "FirstRunResponse": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/Account"
+          }
+        },
+        "required": [
+          "user"
+        ]
+      },
+      "Account": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "name"
+        ]
+      },
+      "FirstRunRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "format": "email",
+            "description": "The owner's email address, used to sign in."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "description": "The owner's password, 8 to 128 characters."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Display name; `Owner` when absent."
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "ResetPasswordResult": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The account whose password was set."
+          },
+          "sessionsEnded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Browser sessions signed out by the reset."
+          }
+        },
+        "required": [
+          "email",
+          "sessionsEnded"
+        ]
+      },
+      "ResetPasswordRequest": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "description": "The owner's password, 8 to 128 characters."
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "additionalProperties": false
       },
       "BoardList": {
         "type": "object",
@@ -1532,6 +1636,7 @@
                           "operation_failed",
                           "interrupted",
                           "cursor_expired",
+                          "rate_limited",
                           "client_outdated",
                           "internal_error",
                           "queue_timeout",
@@ -2385,6 +2490,7 @@
                               "operation_failed",
                               "interrupted",
                               "cursor_expired",
+                              "rate_limited",
                               "client_outdated",
                               "internal_error",
                               "queue_timeout",
@@ -3655,6 +3761,111 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/first-run": {
+      "get": {
+        "operationId": "getFirstRun",
+        "summary": "Whether the owner account still has to be created",
+        "x-boardyard-scope": "public",
+        "responses": {
+          "200": {
+            "description": "Whether the owner account still has to be created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "completeFirstRun",
+        "summary": "Create the owner account on an empty install and sign in",
+        "x-boardyard-scope": "public",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The owner account; the session cookie comes with it, so the browser is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reset-password": {
+      "post": {
+        "operationId": "resetPassword",
+        "summary": "Set the owner's password and sign out every session (boardyard admin only)",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The password was set and every session signed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetPasswordResult"
                 }
               }
             }

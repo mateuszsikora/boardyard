@@ -13,10 +13,9 @@ import {
 import { describe, expect, it } from "vitest";
 import { formatStatus, runAdmin } from "../../src/admin/cli.ts";
 import { ADMIN_SOCKET_MODE, listenAdminSocket, STARTING_MESSAGE } from "../../src/admin/socket.ts";
-import { DEVELOPMENT_PRINCIPAL } from "../../src/auth/open-mode.ts";
 import { StartupError } from "../../src/main.ts";
 import { tempDir } from "../db/helpers.ts";
-import { eventually, insertBoard, startTestServer } from "../helpers.ts";
+import { eventually, insertBoard, startTestServer, TEST_PRINCIPAL } from "../helpers.ts";
 
 /** Runs `boardyard admin <args>` against the data directory and collects its output. */
 async function admin(dataDir: string, ...args: string[]) {
@@ -50,7 +49,7 @@ describe("the admin socket", () => {
   it("applies an admin command through the running scheduler, visible in GET /boards without a restart", async () => {
     const { server, dataDir } = await startTestServer();
     insertBoard(server.repo, { id: "c6-a1b2c3", port: 1 });
-    const outcome = server.engine.requestLease(DEVELOPMENT_PRINCIPAL.owner, { selector: { chip: "esp32c6" } });
+    const outcome = server.engine.requestLease(TEST_PRINCIPAL.owner, { selector: { chip: "esp32c6" } });
     if (outcome.kind !== "lease") throw new Error("expected a lease");
     const leased = await boards(server.url);
     expect(leased[0]).toMatchObject({ id: "c6-a1b2c3", status: "leased", holder: { leaseId: outcome.lease.id } });
@@ -94,7 +93,7 @@ describe("the admin socket", () => {
   it("refuses to release a lease that ended another way, with the lease_ended exit code", async () => {
     const { server, dataDir } = await startTestServer();
     insertBoard(server.repo, { id: "c6-a1b2c3", port: 1 });
-    const owner = DEVELOPMENT_PRINCIPAL.owner;
+    const owner = TEST_PRINCIPAL.owner;
     const outcome = server.engine.requestLease(owner, { selector: { chip: "esp32c6" } });
     if (outcome.kind !== "lease") throw new Error("expected a lease");
     server.engine.releaseLease(owner, outcome.lease.id);
@@ -120,7 +119,7 @@ describe("the admin socket", () => {
     const set = await admin(dataDir, "settings", "set", "leaseLimitPerToken", "1");
     expect(set.code).toBe(EXIT_CODES.ok);
     expect(set.stdout).toBe("maxDuration         7200\nticketTtl           60\nleaseLimitPerToken  1\n");
-    const owner = DEVELOPMENT_PRINCIPAL.owner;
+    const owner = TEST_PRINCIPAL.owner;
     expect(server.engine.requestLease(owner, { selector: { chip: "esp32c6" } }).kind).toBe("lease");
     expect(() => server.engine.requestLease(owner, { selector: { chip: "esp32c6" } })).toThrow(
       expect.objectContaining({ code: "lease_limit" }),

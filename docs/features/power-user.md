@@ -3,7 +3,7 @@
 To reboot a leased ESP board on the UH720, send a power cycle to its lease.
 
 ```sh
-curl -X POST "$BOARDYARD_URL/api/v1/leases/$LEASE_ID/power" \
+curl -X POST "$BOARDYARD_URL/api/v1/leases/$LEASE_ID/power" -H "Authorization: Bearer $BOARDYARD_TOKEN" \
   -H 'Content-Type: application/json' -d '{"action":"cycle"}'
 ```
 

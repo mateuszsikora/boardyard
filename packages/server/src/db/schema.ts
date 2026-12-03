@@ -442,3 +442,123 @@ export const setting = sqliteTable("setting", {
   value: text("value", { mode: "json" }).$type<unknown>().notNull(),
   updatedAt: time("updated_at").notNull(),
 });
+
+// --- Accounts and API keys (Better Auth) ----------------------------------------------------------------
+//
+// The tables of Better Auth 1.7 and its API key plugin (plan U22, KTD13), as `getAuthTables` defines them, with
+// this file's column conventions; the Drizzle adapter maps Better Auth's field names to these keys. One user
+// exists at most: migration 0008 adds a trigger that refuses a second row, under the before-create hook of
+// src/auth/first-run.ts. Documented in docs/features/auth-technical.md.
+
+/** The owner's account; one row at most. */
+export const user = sqliteTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: flag("email_verified").notNull().default(false),
+  image: text("image"),
+  createdAt: time("created_at").notNull(),
+  updatedAt: time("updated_at").notNull(),
+});
+
+/** A browser session of the owner; the cookie carries `token`. Deleting the row signs the browser out. */
+export const session = sqliteTable(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: time("expires_at").notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: time("created_at").notNull(),
+    updatedAt: time("updated_at").notNull(),
+    /** The client address the server saw (src/auth/request-guard.ts), never a header the client sent. */
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("session_user_id").on(t.userId)],
+);
+
+/** How a user signs in; `provider_id = 'credential'` holds the scrypt hash of the password. */
+export const account = sqliteTable(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: time("access_token_expires_at"),
+    refreshTokenExpiresAt: time("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: time("created_at").notNull(),
+    updatedAt: time("updated_at").notNull(),
+  },
+  (t) => [index("account_user_id").on(t.userId)],
+);
+
+/** Better Auth's one-time values (email verification and the like); unused by boardyard, required by Better Auth. */
+export const verification = sqliteTable(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: time("expires_at").notNull(),
+    createdAt: time("created_at").notNull(),
+    updatedAt: time("updated_at").notNull(),
+  },
+  (t) => [index("verification_identifier").on(t.identifier)],
+);
+
+/**
+ * An agent token (Better Auth's API key plugin). Only the SHA-256 of the key is stored. The plugin's per-key rate
+ * limit is off from this first migration (`rate_limit_enabled` defaults to 0, and the plugin is configured with it
+ * off), because its default of 10 requests per day would break every agent (plan KTD13).
+ */
+export const apikey = sqliteTable(
+  "apikey",
+  {
+    id: text("id").primaryKey(),
+    configId: text("config_id").notNull().default("default"),
+    /** The client name the owner gave the token, e.g. `laptop-claude`; the owner name of its leases. Unique. */
+    name: text("name"),
+    start: text("start"),
+    referenceId: text("reference_id").notNull(),
+    prefix: text("prefix"),
+    key: text("key").notNull(),
+    refillInterval: integer("refill_interval"),
+    refillAmount: integer("refill_amount"),
+    lastRefillAt: time("last_refill_at"),
+    enabled: flag("enabled").default(true),
+    rateLimitEnabled: flag("rate_limit_enabled").default(false),
+    rateLimitTimeWindow: integer("rate_limit_time_window"),
+    rateLimitMax: integer("rate_limit_max"),
+    requestCount: integer("request_count").default(0),
+    remaining: integer("remaining"),
+    /** When the key was last used; the plugin writes it on every verification. */
+    lastRequest: time("last_request"),
+    expiresAt: time("expires_at"),
+    createdAt: time("created_at").notNull(),
+    updatedAt: time("updated_at").notNull(),
+    permissions: text("permissions"),
+    metadata: text("metadata"),
+    /**
+     * The client address of the key's last request (plan KTD13: the plugin does not track it), written by
+     * src/auth/bearer.ts only when it changes.
+     */
+    lastIp: text("last_ip"),
+  },
+  (t) => [
+    index("apikey_config_id").on(t.configId),
+    index("apikey_reference_id").on(t.referenceId),
+    uniqueIndex("apikey_key").on(t.key),
+    uniqueIndex("apikey_name").on(t.name),
+  ],
+);

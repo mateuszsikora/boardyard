@@ -39,7 +39,14 @@ export function scopeMiddleware(findOperation: FindOperation) {
     c.set("operation", operation);
     if (operation.scope !== "public") {
       const principal = c.var.principal;
-      if (principal === null) throw new BoardyardError("unauthorized");
+      if (principal === null) {
+        throw c.req.header("authorization") === undefined
+          ? new BoardyardError("unauthorized")
+          : new BoardyardError("unauthorized", {
+              message: "The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.",
+              hint: "Send Authorization: Bearer <token> with a token the farm owner created for you.",
+            });
+      }
       if (!principal.scopes.has(operation.scope)) {
         throw operation.scope === "owner"
           ? new BoardyardError("forbidden")

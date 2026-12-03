@@ -7,7 +7,7 @@ import { LogReadSchema } from "../../packages/shared/src/index.ts";
 import { chipsUnderTest, HEARTBEAT, leasedId, ROM_BANNER, startFarm, uptimes } from "./setup.ts";
 
 // Opens the port as a monitor script would, reads for 8 s, then reads the lease's session log while the lease is
-// still held, and prints both as one JSON object.
+// still held with the agent token, and prints both as one JSON object.
 const CLIENT = `
 import base64, json, os, sys, time, urllib.request
 import serial
@@ -19,7 +19,9 @@ while time.time() < deadline:
     data += port.read(4096)
 port.close()
 url = "%s/api/v1/leases/%s/log?format=lines" % (os.environ["BOARDYARD_SERVER"], os.environ["BY_LEASE"])
-log = json.load(urllib.request.urlopen(url))
+# The script inherits the token \`by\` ran with, as an agent's own scripts would.
+token = os.environ["BOARDYARD_TOKEN"]
+log = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + token})))
 json.dump({"lines": lines, "data": base64.b64encode(data).decode(), "log": log}, sys.stdout)
 `;
 

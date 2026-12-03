@@ -14,11 +14,10 @@ import { OPENAPI_FILE, openApiText } from "../../src/api/openapi.ts";
 import { openApiPath } from "../../src/api/route.ts";
 import { SERVER_VERSION } from "../../src/api/version.ts";
 import { createApp } from "../../src/app.ts";
-import { openModeResolver } from "../../src/auth/open-mode.ts";
-import { MemoryLogger } from "../helpers.ts";
+import { MemoryLogger, testResolver } from "../helpers.ts";
 
 const app = (version?: string) =>
-  createApp({ resolve: openModeResolver, services: null, logger: new MemoryLogger(), ...(version ? { version } : {}) });
+  createApp({ resolve: testResolver, services: null, logger: new MemoryLogger(), ...(version ? { version } : {}) });
 
 describe("GET /api/version", () => {
   it("returns the server version and the supported client range", async () => {
@@ -86,7 +85,7 @@ describe("responses", () => {
 
   it("refuse a required body that is missing or not sent as JSON, as invalid_request", async () => {
     const logger = new MemoryLogger();
-    const settings = createApp({ resolve: openModeResolver, services: null, logger });
+    const settings = createApp({ resolve: testResolver, services: null, logger });
     const cases: RequestInit[] = [
       { method: "PATCH" },
       { method: "PATCH", body: '{"ticketTtl":5}' },
@@ -109,7 +108,7 @@ describe("responses", () => {
   it("answer an unexpected failure with internal_error and log it", async () => {
     const logger = new MemoryLogger();
     // An app without services fails inside the handler, as a bug would.
-    const res = await createApp({ resolve: openModeResolver, services: null, logger }).request("/api/v1/boards");
+    const res = await createApp({ resolve: testResolver, services: null, logger }).request("/api/v1/boards");
     expect(res.status).toBe(500);
     const body = ErrorBodySchema.parse(await res.json());
     expect(body.error).toMatchObject({ code: "internal_error", message: "The server failed unexpectedly." });
@@ -120,13 +119,18 @@ describe("responses", () => {
 /** WebSocket routes, which OpenAPI cannot describe: none of them is in the document. */
 const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents"];
 
+/** Better Auth's routes, which Better Auth's handler serves and documents: none of them is in the document. */
+const BETTER_AUTH_ROUTES = ["signIn", "signOut", "getSession", "createApiKey"];
+
 describe("the OpenAPI document", () => {
-  it("is served at /api/v1/openapi.json with every HTTP route of the registry, WebSocket routes excepted", async () => {
+  it("is served at /api/v1/openapi.json with every HTTP route of the registry but WebSocket and Better Auth routes", async () => {
     const res = await app().request("/api/v1/openapi.json");
     expect(res.status).toBe(200);
     const document = (await res.json()) as { paths: Record<string, Record<string, { operationId: string }>> };
     const ids = Object.values(document.paths).flatMap((methods) => Object.values(methods).map((op) => op.operationId));
-    const http = OPERATIONS.filter((op) => op.transport === "http").map((op) => op.id);
+    const http = OPERATIONS.filter((op) => op.transport === "http" && !BETTER_AUTH_ROUTES.includes(op.id)).map(
+      (op) => op.id,
+    );
     expect(ids.sort()).toEqual(http.sort());
     expect(OPERATIONS.filter((op) => op.transport === "ws").map((op) => op.id)).toEqual(WEBSOCKET_ROUTES);
     for (const id of WEBSOCKET_ROUTES) expect(ids).not.toContain(id);

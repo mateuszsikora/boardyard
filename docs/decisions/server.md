@@ -78,7 +78,9 @@ Status: decided
 
 ## The development principal owns its leases as a token
 
-Status: decided
+Status: superseded (#23)
+
+Replaced by [a token's name owns its leases](auth.md#a-tokens-name-owns-its-leases-so-token-names-are-unique): open mode and its development principal are gone.
 
 In open mode every HTTP caller is one principal whose `owner` is the token `development` (`{ kind: "token", name: "development" }`), although it also has owner scope. Scope decides which routes a principal may call; the `owner` decides whose leases are whose and which limit applies. As a token it is held to `leaseLimitPerToken` like the agents of M2 will be, so the limit plan U4 wires is exercised in M1, and the leases it creates look like agent leases in the board list and `boardyard admin status`. All M1 agents share that one limit; `boardyard admin settings set leaseLimitPerToken` raises it.
 

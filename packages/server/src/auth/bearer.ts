@@ -1,0 +1,38 @@
+// Agent tokens as `Authorization: Bearer <key>` (docs/spec.md, "API"; plan KTD13). The API key plugin reads
+// `x-api-key` by default and would turn a key into a session; boardyard reads the Bearer header itself and calls
+// the plugin's verification, which checks the hash, `enabled` and the expiry, and stamps `last_request`. The
+// client address goes to our own `last_ip` column, which the plugin does not have. Documented in
+// docs/features/auth-technical.md.
+
+import { and, eq, isNull, ne, or } from "drizzle-orm";
+import type { Database } from "../db/client.ts";
+import { apikey } from "../db/schema.ts";
+import type { Auth } from "./better-auth.ts";
+import { type Principal, TOKEN_SCOPES } from "./principal.ts";
+
+/**
+ * The principal of agent token `key`, or null when the plugin does not accept it (unknown, disabled, expired).
+ * A token's leases belong to its name. `last_ip` is written only when `clientIp` differs from it.
+ */
+export async function verifyBearer(
+  auth: Auth,
+  db: Database,
+  key: string,
+  clientIp: string | null,
+): Promise<Principal | null> {
+  const result = await auth.api.verifyApiKey({ body: { key } });
+  if (!result.valid || result.key === null) return null;
+  const { id, name } = result.key;
+  if (clientIp !== null) {
+    db.update(apikey)
+      .set({ lastIp: clientIp })
+      .where(and(eq(apikey.id, id), or(isNull(apikey.lastIp), ne(apikey.lastIp, clientIp))))
+      .run();
+  }
+  return {
+    kind: "token",
+    owner: { kind: "token", name: name ?? id },
+    scopes: TOKEN_SCOPES,
+    credential: { kind: "token", id },
+  };
+}

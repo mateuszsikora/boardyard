@@ -3,11 +3,12 @@
 // parity tests check that the CLI and MCP cover every agent operation. A new route is added here first.
 
 import type { ErrorCode } from "./errors.ts";
+import { AUTH_BASE_PATH } from "./schemas/auth.ts";
 import { API_BASE_PATH } from "./schemas/version.ts";
 
 /**
  * `agent`: an agent token or an owner session. `owner`: an owner session or the admin socket.
- * `public`: no credentials at all.
+ * `public`: no credentials at all (the health check, the version, first run and sign-in).
  */
 export type OperationScope = "public" | "agent" | "owner";
 
@@ -47,6 +48,8 @@ export interface OperationSpec {
 }
 
 const api = (path: string) => `${API_BASE_PATH}${path}`;
+/** A Better Auth route, served by Better Auth's handler under AUTH_BASE_PATH (plan U22). */
+const auth = (path: string) => `${AUTH_BASE_PATH}${path}`;
 
 export const OPERATIONS = [
   {
@@ -68,6 +71,66 @@ export const OPERATIONS = [
     resend: "safe",
     perBoard: false,
     summary: "Liveness check for the container healthcheck",
+  },
+  {
+    id: "getFirstRun",
+    transport: "http",
+    method: "GET",
+    path: api("/first-run"),
+    scope: "public",
+    resend: "safe",
+    perBoard: false,
+    summary: "Whether the owner account still has to be created",
+  },
+  {
+    id: "completeFirstRun",
+    transport: "http",
+    method: "POST",
+    path: api("/first-run"),
+    scope: "public",
+    resend: "never",
+    perBoard: false,
+    summary: "Create the owner account on an empty install and sign in",
+  },
+  {
+    id: "signIn",
+    transport: "http",
+    method: "POST",
+    path: auth("/sign-in/email"),
+    scope: "public",
+    resend: "never",
+    perBoard: false,
+    summary: "Sign the owner in with email and password (Better Auth)",
+  },
+  {
+    id: "signOut",
+    transport: "http",
+    method: "POST",
+    path: auth("/sign-out"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "End the owner's browser session (Better Auth)",
+  },
+  {
+    id: "getSession",
+    transport: "http",
+    method: "GET",
+    path: auth("/get-session"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "The owner's session and account (Better Auth)",
+  },
+  {
+    id: "createApiKey",
+    transport: "http",
+    method: "POST",
+    path: auth("/api-key/create"),
+    scope: "owner",
+    resend: "never",
+    perBoard: false,
+    summary: "Create an agent token; the key is in the answer only (Better Auth)",
   },
   {
     id: "getOpenApi",
@@ -411,6 +474,16 @@ export const OPERATIONS = [
     resend: "safe",
     perBoard: false,
     summary: "Make a free board blink its LED, or stop it",
+  },
+  {
+    id: "resetPassword",
+    transport: "http",
+    method: "POST",
+    path: api("/admin/reset-password"),
+    scope: "owner",
+    resend: "never",
+    perBoard: false,
+    summary: "Set the owner's password and sign out every session (boardyard admin only)",
   },
 ] as const satisfies readonly OperationSpec[];
 

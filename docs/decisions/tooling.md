@@ -130,7 +130,9 @@ Plan U20 asks for prereleases only before 1.0 (`0.x.y-…` image tags, no `X`, `
 
 ## The reference compose file takes BOARDYARD_INSECURE_OPEN from .env and refuses to start without it
 
-Status: decided (#21)
+Status: superseded (#21, #23)
+
+Replaced by [BOARDYARD_INSECURE_OPEN is ignored, not refused](auth.md#boardyard_insecure_open-is-ignored-not-refused): with accounts the compose file needs no variable to start.
 
 `docker-compose.yml` sets `BOARDYARD_INSECURE_OPEN: ${BOARDYARD_INSECURE_OPEN:?…}`, so the owner writes `BOARDYARD_INSECURE_OPEN=1` into `.env` before the first start, and without it `docker compose` stops with a message that says why, before any container starts. The server's own refusal (plan U4) would only show in the log of a container that `restart: unless-stopped` starts again and again.
 

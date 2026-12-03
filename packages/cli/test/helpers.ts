@@ -38,7 +38,7 @@ afterEach(() => {
 /** Resolves `Authorization: Bearer <name>` to the agent token `name`; no header is the token `anonymous`. */
 const bearer: PrincipalResolver = (request): Principal => {
   const name = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "anonymous";
-  return { kind: "development", owner: { kind: "token", name }, scopes: new Set(["agent"]) };
+  return { kind: "token", owner: { kind: "token", name }, scopes: new Set(["agent"]) };
 };
 
 export type FarmBoard = { usbPath: string; tty: string; chip: string; mac: string };

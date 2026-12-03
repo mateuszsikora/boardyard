@@ -1,7 +1,9 @@
-// The container smoke test (plan U20): starts the built image with an empty volume and checks what a farm needs
-// before any board is plugged in: it refuses to start in M1 without BOARDYARD_INSECURE_OPEN=1, serves /healthz and
-// /api/version with the repository's version, carries esptool 5 and the four idle images, and answers
-// `boardyard admin`. Run with `BOARDYARD_IMAGE=<image> pnpm test:smoke`; without BOARDYARD_IMAGE it is skipped.
+// The container smoke test (plan U20, U22): starts the built image with an empty volume and checks what a farm needs
+// before any board is plugged in: it serves /healthz and /api/version with the repository's version, asks for the
+// owner account (first run) and refuses the API without credentials, creates the account and a token and deletes the
+// token the way the user document says, carries esptool 5 and the four idle images, keeps its auth secret in /data,
+// and answers `boardyard admin`. Run with `BOARDYARD_IMAGE=<image> pnpm test:smoke`; without BOARDYARD_IMAGE it is
+// skipped.
 // Described in docs/guides/install.md and docs/guides/development.md.
 
 import assert from "node:assert/strict";
@@ -42,13 +44,6 @@ async function dockerOk(args: readonly string[]): Promise<string> {
   return result.stdout;
 }
 
-test("the image refuses to start without BOARDYARD_INSECURE_OPEN=1", { skip }, async () => {
-  const result = await docker(["run", "--rm", IMAGE]);
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /^boardyard: This boardyard server has no authentication yet/m);
-  assert.match(result.stderr, /Set BOARDYARD_INSECURE_OPEN=1 to run it anyway/);
-});
-
 test("the image starts on an empty volume and serves /healthz and /api/version", { skip }, async (t) => {
   const name = `boardyard-smoke-${randomUUID().slice(0, 8)}`;
   await dockerOk(["volume", "create", name]);
@@ -59,7 +54,7 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   // A published port on the loopback address instead of the host network of docker-compose.yml, so the test needs
   // neither port 80 nor a free port on the machine that runs it.
   await dockerOk([
-    ...["run", "--detach", "--name", name, "--env", "BOARDYARD_INSECURE_OPEN=1"],
+    ...["run", "--detach", "--name", name],
     ...["--volume", `${name}:/data`, "--publish", "127.0.0.1::80", IMAGE],
   ]);
   const mapped = (await dockerOk(["port", name, "80/tcp"])).trim().split("\n")[0] ?? "";
@@ -85,6 +80,13 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   assert.equal(version.status, 200);
   assert.equal(VersionResponseSchema.parse(await version.json()).server, serverPackage.version);
 
+  // A fresh install: the owner account is still to be created, and the API needs a session or a token.
+  const firstRun = await fetch(`${base}/api/v1/first-run`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  assert.deepEqual(await firstRun.json(), { needed: true });
+  const boards = await fetch(`${base}/api/v1/boards`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  assert.equal(boards.status, 401);
+  assert.equal(((await boards.json()) as { error: { code: string } }).error.code, "unauthorized");
+
   const esptool = await dockerOk(["exec", name, "esptool", "version"]);
   assert.match(esptool, /^5\.\d+\.\d+/m);
   await dockerOk(["exec", name, "espefuse", "--help"]);
@@ -93,8 +95,38 @@ test("the image starts on an empty volume and serves /healthz and /api/version",
   const images = (await dockerOk(["exec", name, "ls", "/app/firmware/idle/dist"])).split("\n");
   for (const chip of ESP_CHIPS) assert.ok(images.includes(`boardyard-idle-${chip}.bin`), `no idle image for ${chip}`);
 
+  // The owner account and a token, then the interim way to delete a leaked token (docs/features/auth-user.md,
+  // "Agent tokens"), run exactly as documented: Python's sqlite3 module inside the image.
+  const timeout = () => AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const created = await fetch(`${base}/api/v1/first-run`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ email: "owner@example.com", password: "smoke test password" }),
+    signal: timeout(),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const cookie = (created.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "";
+  const minted = await fetch(`${base}/api/v1/auth/api-key/create`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base, cookie },
+    body: JSON.stringify({ name: "laptop-claude" }),
+    signal: timeout(),
+  });
+  assert.equal(minted.status, 200, await minted.clone().text());
+  const { key } = (await minted.json()) as { key: string };
+  const withToken = () =>
+    fetch(`${base}/api/v1/boards`, { headers: { authorization: `Bearer ${key}` }, signal: timeout() });
+  assert.equal((await withToken()).status, 200);
+  const deleted = await dockerOk([
+    ...["exec", name, "python3", "-c"],
+    "import sqlite3; c = sqlite3.connect('/data/boardyard.db'); print(c.execute('DELETE FROM apikey WHERE name = ?', ('laptop-claude',)).rowcount); c.commit()",
+  ]);
+  assert.equal(deleted.trim(), "1");
+  assert.equal((await withToken()).status, 401);
+
   const status = await dockerOk(["exec", name, "boardyard", "admin", "status"]);
   assert.match(status, new RegExp(`^boardyard ${serverPackage.version.replaceAll(".", "\\.")}: 0 active leases`));
   const data = await dockerOk(["exec", name, "ls", "/data"]);
   assert.match(data, /admin\.sock/);
+  assert.match(data, /auth-secret/);
 });

@@ -1,6 +1,7 @@
-// The shared harness of the end-to-end suite against esp32sim (plan U19): a real server with the esp driver, one
-// simulated board of the chip under test defined through the owner API, the `by` CLI run as a child process, and
-// polling of the public API. What the suite needs installed is in docs/features/sim-boards-technical.md.
+// The shared harness of the end-to-end suite against esp32sim (plan U19): a real server with the esp driver, the
+// owner account and an agent token created the way an owner does it (first run, then a token; plan U22), one
+// simulated board of the chip under test defined through the owner API with the owner's session, the `by` CLI run
+// as a child process with the token, and polling of the API with the token. What the suite needs installed is in docs/features/sim-boards-technical.md.
 
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
@@ -92,15 +93,18 @@ export type Farm = {
   readonly mac: string;
   readonly boardId: string;
   readonly dir: string;
+  /** The agent token `by` and `api()` use. */
+  readonly token: string;
   /** Every line the server logged, across restarts. */
   readonly logs: string[];
   /** The running server; a new one after `restart()`. */
   readonly server: RunningServer;
   url(): string;
-  /** Runs `by` with `args` against the server and resolves with its exit code and output. */
+  /** Runs `by` with `args` against the server, with the agent token, and resolves with its exit code and output. */
   by(args: readonly string[], timeoutMs?: number): Promise<ByResult>;
   /** Starts `by` with `args` in the background; it is killed when the test ends. */
   spawnBy(args: readonly string[]): ByProcess;
+  /** A request to `/api/v1<path>` with the agent token. */
   api(path: string, init?: RequestInit): Promise<Response>;
   board(): Promise<BoardDetail>;
   lease(id: string): Promise<Lease>;
@@ -166,8 +170,10 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
     dataDir: dir,
     host: "127.0.0.1",
     port: 0,
-    insecureOpen: true,
+    extraHosts: [],
+    trustedProxies: [],
     adminSocket: join(dir, "admin.sock"),
+    authSecretFile: join(dir, "auth-secret"),
     idleFirmwareDir: IDLE_FIRMWARE_DIR,
     timesyncDir: join(dir, "timesync"),
   };
@@ -178,15 +184,34 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
     assert.ok(server, "the server is not running");
     return server;
   };
-  // `by` reads its server from the environment, and HOME keeps it off the developer's own config file.
-  const byEnv = () => ({ ...process.env, BOARDYARD_SERVER: current().url, HOME: dir });
+  // The owner's first run, then an agent token, as on a fresh install; the session cookie serves the owner routes.
+  const origin = () => current().url;
+  const created = await fetch(`${origin()}/api/v1/first-run`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: origin() },
+    body: JSON.stringify({ email: "owner@example.com", password: "e2e owner password" }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const cookie = created.headers.getSetCookie().find((each) => each.startsWith("boardyard.session_token="));
+  assert.ok(cookie, "first run set no session cookie");
+  const session = cookie.split(";")[0] as string;
+  const owner = (path: string, init: RequestInit = {}) =>
+    fetch(`${origin()}${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", origin: origin(), cookie: session, ...init.headers },
+    });
+  const minted = await owner("/api/v1/auth/api-key/create", { method: "POST", body: JSON.stringify({ name: "e2e" }) });
+  assert.equal(minted.status, 200, await minted.clone().text());
+  const { key: token } = (await minted.json()) as { key: string };
+
+  // `by` reads its server and token from the environment, and HOME keeps it off the developer's own config file.
+  const byEnv = () => ({ ...process.env, BOARDYARD_SERVER: current().url, BOARDYARD_TOKEN: token, HOME: dir });
   const byArgs = (args: readonly string[]) => ["packages/cli/src/main.ts", ...args];
 
   await mkdir(join(dir, "sim-images"));
   await writeFile(join(dir, "sim-images", "idle.bin"), firmware);
-  const defined = await fetch(`${current().url}/api/v1/sim-boards`, {
+  const defined = await owner("/api/v1/sim-boards", {
     method: "POST",
-    headers: { "content-type": "application/json" },
     body: JSON.stringify({ chip, mac, image: "idle.bin" }),
   });
   assert.equal(defined.status, 201, await defined.clone().text());
@@ -197,6 +222,7 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
     mac,
     boardId,
     dir,
+    token,
     logs,
     get server() {
       return current();
@@ -248,7 +274,11 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
       });
       return process_;
     },
-    api: (path, init) => fetch(`${current().url}/api/v1${path}`, init),
+    api: (path, init = {}) =>
+      fetch(`${current().url}/api/v1${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${token}`, ...init.headers },
+      }),
     board: async () => BoardDetailSchema.parse(await (await farm.api(`/boards/${boardId}`)).json()),
     async lease(id) {
       // From the list, which, unlike `GET /leases/:id`, also returns an ended lease and is not activity on it.

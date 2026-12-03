@@ -1,6 +1,6 @@
 # Admin CLI
 
-`boardyard admin` is the farm owner's command line on the machine the server runs on. It talks to the running server, so what it changes takes effect at once, without a restart. Use it to see what runs on the farm before an update, to end a lease, and to change the lease settings.
+`boardyard admin` is the farm owner's command line on the machine the server runs on. It talks to the running server, so what it changes takes effect at once, without a restart. Use it to see what runs on the farm before an update, to end a lease, to change the lease settings, and to reset the owner's password.
 
 ## Running it
 
@@ -62,7 +62,7 @@ leaseLimitPerToken  4
 |---|---|---|
 | `maxDuration` | `7200` | Seconds a normal lease may last from its grant, however active. Applies to leases granted after the change. |
 | `ticketTtl` | `60` | Seconds a waiting ticket survives without a heartbeat. A ticket's next heartbeat uses the new value; until then, its deadline from the old value stands. |
-| `leaseLimitPerToken` | `4` | Leases plus waiting tickets one token may hold at once; a lease of several boards counts once, and holds do not count. In M1 every agent shares the token `development` ([authentication](auth-user.md#what-every-client-can-do-in-open-mode)), so this is the limit of the whole farm's agents together. |
+| `leaseLimitPerToken` | `4` | Leases plus waiting tickets one token may hold at once; a lease of several boards counts once, and holds do not count. Each agent token has its own count ([authentication](auth-user.md#agent-tokens)); the owner's session has no limit. |
 
 A value must be a positive whole number. The settings are stored in the database in the data directory, so they survive restarts and updates.
 
@@ -93,13 +93,33 @@ Board c6-a1b2c3 stopped blinking.
 
 A failed deep test prints `Board <board id> failed the deep flash test: its flash looks worn out, and it is error.` and exits 6. A board the command cannot act on now is refused with exit 6, for example `boardyard admin: Board c6-a1b2c3 is leased: it is busy. (board_unavailable)` with the hint `Try again once the lease or the running cleanup has ended.`
 
+## Resetting the owner's password
+
+There is no password reset by email. On the machine the server runs on:
+
+```bash
+docker exec -it boardyard boardyard admin reset-password
+```
+
+It asks for the new password twice, without showing it (8 to 128 characters; Ctrl-C or Ctrl-D cancels), sets it, and signs out every browser session; their open event streams close at once:
+
+```text
+New password:
+Repeat it:
+Set a new password for me@example.com; 1 session signed out.
+```
+
+Without a terminal it reads the password from the first line of stdin, once, for example `printf '%s\n' "$NEW" | docker exec -i boardyard boardyard admin reset-password`. It works while the server is stopped too: it then changes the database in the data directory directly and adds `No server was running, so the database was changed directly.` Agent tokens keep working either way.
+
+A password that is too short or too long is refused with `boardyard admin: The password must be 8 to 128 characters long. (invalid_request)` and exit 2; two entries that differ with `The two passwords differ; nothing was changed.` and exit 2. Before the account exists the command answers `boardyard admin: No owner account exists yet. (not_found)` with the hint to create it with `POST /api/v1/first-run`, and exits 1.
+
 ## Exit codes and errors
 
 | Exit | When |
 |---|---|
 | 0 | The command did what it was asked. |
 | 1 | The server is not running or cannot be reached, permission was denied, or the server refused for another reason (for example `No lease <id>.`). |
-| 2 | Unknown command, option or setting, a value that is not a positive whole number, `--seconds` outside 1 to 600, or a `--mode` other than `full`, `reset` and `idle`. |
+| 2 | Unknown command, option or setting, a value that is not a positive whole number, `--seconds` outside 1 to 600, a `--mode` other than `full`, `reset` and `idle`, or a password `reset-password` refuses. |
 | 5 | The lease had already ended, other than by the owner. |
 | 6 | The board cannot do it now (`board_unavailable`, `operation_failed`), or failed the deep flash test. |
 

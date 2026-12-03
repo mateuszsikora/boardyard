@@ -12,14 +12,18 @@ import { createAdaptorServer } from "@hono/node-server";
 import { eq } from "drizzle-orm";
 import { WebSocket, WebSocketServer } from "ws";
 import { runAdmin } from "./admin/cli.ts";
+import { stdinSecretReader } from "./admin/reset-password.ts";
 import { type AdminSocket, listenAdminSocket } from "./admin/socket.ts";
 import { EVENTS_CLOSE } from "./api/events.ts";
 import { clearUploads } from "./api/flash.ts";
 import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
 import { createApp, type Services } from "./app.ts";
-import { OPEN_MODE_REFUSAL, openModeResolver, openModeWarning } from "./auth/open-mode.ts";
-import { adminSocketResolver, type PrincipalResolver } from "./auth/principal.ts";
+import { type Auth, authResolver, createAuth, credentialCheck, loadAuthSecret } from "./auth/better-auth.ts";
+import { adminSocketResolver, nobodyResolver, type PrincipalResolver } from "./auth/principal.ts";
+import { LoginLimiter, type LoginLimitOptions } from "./auth/rate-limit.ts";
+import { AllowedHosts } from "./auth/request-guard.ts";
+import { WsRegistry } from "./auth/ws-registry.ts";
 import { activeLeaseOf, BoardRegistry } from "./boards/registry.ts";
 import { BoardActions } from "./cleanup/board-actions.ts";
 import { countLeases } from "./cleanup/flash-health.ts";
@@ -63,8 +67,13 @@ export type StartOptions = {
   openTransport?: TransportOpener;
   logger?: Logger;
   clock?: Clock;
-  /** Replaces open mode's resolver on the HTTP server; tests inject several principals with it. */
+  /**
+   * Replaces Better Auth's resolver on the TCP port (sessions and agent tokens); tests of other features inject
+   * principals with it. The request guard and the account routes stay.
+   */
   resolve?: PrincipalResolver;
+  /** Replaces the sign-in limit's defaults (LOGIN_LIMIT); tests shorten the delay after a failure. */
+  loginLimit?: Partial<LoginLimitOptions>;
   /** Where USB devices come from; `boardyard serve` passes the Linux source. Without one, no device is seen. */
   devices?: DeviceSource;
   /**
@@ -102,6 +111,10 @@ export type RunningServer = {
   readonly recovery: RestartRecovery;
   /** The live events of `WS /events`. */
   readonly events: EventBus;
+  /** Every open WebSocket by the session or token that opened it (plan KTD13). */
+  readonly sockets: WsRegistry;
+  /** Better Auth: the owner's account, sessions and agent tokens (plan U22). */
+  readonly auth: Auth;
   /**
    * Closes the WebSockets, stops accepting requests, stops the device source and the engine, and closes the
    * database; runs once, however often it is called.
@@ -161,15 +174,14 @@ function listen(server: Server, port: number, host: string): Promise<AddressInfo
 }
 
 /**
- * Starts the server: refuses without BOARDYARD_INSECURE_OPEN=1 (M1 has no authentication), binds the admin socket
- * (the claim on the data directory), opens and migrates the database, starts the lease engine, then the device
+ * Starts the server: binds the admin socket (the claim on the data directory), opens and migrates the database,
+ * sets up accounts (Better Auth with its secret from the data directory), starts the lease engine, then the device
  * source, whose events are logged and handed to the board registry, which reconciles the boards with the first
- * scan; then answers on the admin socket as the owner and serves the app over HTTP. Logs the open-mode warning
- * once it listens.
+ * scan; then answers on the admin socket as the owner and serves the app over HTTP, where every request needs an
+ * allowed Host and every route but the public ones a session or a token.
  */
 export async function startServer(config: Config, options: StartOptions = {}): Promise<RunningServer> {
   const logger = options.logger ?? consoleLogger;
-  if (!config.insecureOpen) throw new StartupError(OPEN_MODE_REFUSAL);
   // First, before the database: a second server on the same data directory must not start a lease engine on it.
   let admin: AdminSocket;
   try {
@@ -193,6 +205,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let http: Server | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
   const sockets = new WebSocketServer({ noServer: true });
+  const credentials = new WsRegistry();
   let closing: Promise<void> | undefined;
   const close = () => {
     closing ??= shutdown();
@@ -200,6 +213,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   };
   const shutdown = async () => {
     // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
+    credentials.stop();
     await operations?.close();
     await power?.close();
     events?.close();
@@ -538,6 +552,14 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     if (options.healthcheck !== false) checks.start();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
 
+    // Accounts and tokens (plan U22, KTD13).
+    const auth = createAuth({ db: repo.db, secret: loadAuthSecret(config.authSecretFile), logger });
+    credentials.start(
+      clock,
+      credentialCheck(repo.db, () => clock.now()),
+      (error) => logger.error("credential sweep:", error),
+    );
+
     const services: Services = {
       dataDir: config.dataDir,
       power,
@@ -551,8 +573,22 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       logCursor: serial.cursor.bind(serial),
       presence: registry,
       boardActions,
+      auth: {
+        auth,
+        limiter: new LoginLimiter(clock, options.loginLimit),
+        sockets: credentials,
+        clock,
+      },
     };
-    const app = createApp({ resolve: options.resolve ?? openModeResolver, services, logger });
+    const app = createApp({
+      resolve: options.resolve ?? authResolver(auth, repo.db),
+      services,
+      logger,
+      guard: {
+        hosts: new AllowedHosts({ extraHosts: config.extraHosts }),
+        trustedProxies: config.trustedProxies,
+      },
+    });
     admin.serve(createApp({ resolve: adminSocketResolver, services, logger }).fetch);
     // WebSocket upgrades (`WS /events`) go through the same app; `upgradeWebSocket` hands them to `sockets`.
     http = createAdaptorServer({
@@ -562,7 +598,6 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     const address = await listen(http, config.port, config.host);
     const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
     const url = `http://${host}:${address.port}`;
-    logger.warn(openModeWarning(url));
     logger.info(`boardyard ${SERVER_VERSION} listening on ${url}; admin socket ${config.adminSocket}`);
     return {
       url,
@@ -578,6 +613,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       healthcheck: checks,
       recovery: restart,
       events,
+      sockets: credentials,
+      auth,
       close,
     };
   } catch (error) {
@@ -595,14 +632,26 @@ const HELP = `Usage: boardyard [serve]           Run the server (configuration f
 export async function main(args: readonly string[]): Promise<number> {
   const [command = "serve", ...rest] = args;
   if (command === "admin") {
-    return runAdmin(rest, {
-      env: process.env,
-      stdout: (text) => process.stdout.write(text),
-      stderr: (text) => process.stderr.write(text),
-    });
+    // stdin is read only by reset-password, and only once it asks.
+    let secrets: ReturnType<typeof stdinSecretReader> | undefined;
+    const reader = () => {
+      secrets ??= stdinSecretReader(process.stdin, process.stderr);
+      return secrets;
+    };
+    try {
+      return await runAdmin(rest, {
+        env: process.env,
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+        readSecret: (prompt) => reader().read(prompt),
+        interactive: process.stdin.isTTY === true,
+      });
+    } finally {
+      secrets?.close();
+    }
   }
   if (command === "openapi") {
-    const text = openApiText(createApp({ resolve: openModeResolver, services: null }));
+    const text = openApiText(createApp({ resolve: nobodyResolver, services: null }));
     if (rest.length === 0) process.stdout.write(text);
     else if (rest[0] === "--out" && rest.length === 2) writeFileSync(rest[1] as string, text);
     else {

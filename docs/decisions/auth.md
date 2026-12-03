@@ -1,0 +1,101 @@
+# Accounts and authentication decisions
+
+Decisions taken while replacing open mode with Better Auth (plan U22): which Better Auth routes the server serves, first run, token names, the Host, Origin and client address checks, the sign-in limit, cookies, open WebSockets, and the password reset. What the server does is in [the auth technical document](../features/auth-technical.md); the settings plan KTD13 fixes are in [the plan](../plan.md).
+
+## The server serves only the Better Auth routes the registry lists, under /api/v1/auth
+
+Status: decided (#23)
+
+Better Auth's base path is `/api/v1/auth`, and each of its routes the farm uses is a registry entry with its scope, registered one by one with its handler: sign-in (public), sign-out, get-session and API key creation (owner). Every other route Better Auth has, sign-up, the session list, password change and the API key list, update and delete among them, is `not_found` from the fail-closed scope check, so a Better Auth route is reachable only once someone gave it a scope. Under `/api/v1` the rule that every non-public route is under the API base path still holds.
+
+**Rejected:** mounting Better Auth's whole handler at `/api/auth/*`, because every plugin route would then be reachable with whatever check Better Auth applies, outside the registry, and the scope middleware could not tell an agent token from the owner on them. **Rejected:** wrapping each Better Auth function in a route of our own, because the web UI's Better Auth client expects Better Auth's paths and bodies, and the wrappers would duplicate its validation.
+
+## First run is a route of our own, and one account is enforced by a hook and a trigger
+
+Status: decided (#23)
+
+`GET /api/v1/first-run` says whether the account is still needed and `POST /api/v1/first-run` creates it by calling Better Auth's sign-up on the server; Better Auth's own sign-up route is not served. The single-account rule has three layers: the route refuses once an account exists, a before-create hook on users refuses any creation once one exists (whichever Better Auth function creates it), and migration `0008_single_owner` adds a SQLite trigger that aborts an insert into a non-empty `user` table. The hook's count and the insert are separate statements with awaits between them, so two first runs at the same moment could both pass the hook; the trigger runs inside the insert, so only one row is ever written, and the losing request is answered `forbidden` like any later one. The route has room for the first-run import of plan U31.
+
+**Rejected:** Better Auth's `POST /sign-up/email` as the first-run route, because it would then be a public route that must stay registered forever and only the hook would close it. **Rejected:** a transaction around the hook, because the Drizzle adapter on better-sqlite3 runs Better Auth's writes outside one, and a trigger needs no cooperation from Better Auth.
+
+## A token's name owns its leases, so token names are unique
+
+Status: decided (#23)
+
+A token principal's `owner` is `{ kind: "token", name: <the API key's name> }`, as the lease, ticket and event tables already store it, and the name is what the UI and `boardyard admin status` show. Two tokens with one name would share leases and a lease limit, against the spec's "a lease belongs to a token", so names are required and unique: Better Auth's before hook refuses `/api-key/create` with a name another key has (`400`, `A token named <name> exists already; token names are unique.`), and the unique index `apikey_name` backs it up.
+
+**Rejected:** the key's ID as the owner name, because every view would then show an opaque ID where the owner gave the client a name, and the owner tables would need a join to read it. **Rejected:** allowing duplicates and keying owners by ID while showing names, because the `owner` shape in the API and the database would have to change for every owner kind.
+
+## Host and Origin are checked by our middleware, and Origin must be the request's own origin
+
+Status: decided (#23)
+
+Every request on the TCP port passes `requestGuard`, which refuses a `Host` outside the farm's names before anything else runs, `/healthz` included (the container healthcheck uses `127.0.0.1`, which is always allowed). After the scope check, `originGuard` requires an `Origin` equal to the request's own origin (scheme, host and port, with the scheme's default port) on public POSTs and on every mutation and WebSocket upgrade made with the session cookie. Better Auth's `baseURL` is a fixed `http://boardyard.local` and its `trustedOrigins` returns the request's `Origin` only when it is the request's own, so Better Auth's own origin check agrees with ours.
+
+**Rejected:** Better Auth's dynamic `baseURL` with `allowedHosts` as the Host check, because its host patterns include the port, the list is fixed at startup while plan KTD13 rebuilds it when interface addresses change, and a `*` pattern would make Better Auth trust every origin. **Rejected:** accepting any allowed host as the `Origin`, because a page served by another program on the same machine (another port) would then pass the CSRF check.
+
+## Proxy headers are dropped unless a trusted proxy sent them, before Better Auth sees the request
+
+Status: decided (#23)
+
+Better Auth reads the client address from request headers only. The request guard therefore hands Better Auth a copy of the headers without `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Real-IP` and `Forwarded`, and with `x-boardyard-client-ip` set to the socket's address (or, from a proxy in `BOARDYARD_TRUSTED_PROXY`, the rightmost forwarded address that is not a trusted proxy), and Better Auth's `ipAddressHeaders` is that header alone. A client value of `x-boardyard-client-ip` is always replaced.
+
+**Rejected:** Better Auth's default `X-Forwarded-For`, because any client could then choose the address its session records and the sign-in limit counts. **Rejected:** Better Auth's `trustedProxies` option alone, because it walks the forwarded chain without knowing which peer sent it, so a client connecting directly could still forge the chain.
+
+## The sign-in limit counts running and failed attempts, and a success frees its slot
+
+Status: decided (#23)
+
+At most five sign-in attempts per client address count within a sliding minute (an IPv6 address counts by its /64 prefix, because privacy extensions give one device many addresses in it): an attempt takes a slot when it starts, keeps it when it fails, and gives it back when it succeeds. A failure is answered after a one-second delay. Counting at the start, not at the failure, means fifty parallel guesses still get five tries; giving successes back means an owner who signs in from several tabs is never locked out. The sixth attempt is refused with the new code `rate_limited` (429, retryable, `Retry-After`) without checking the password, the right one included.
+
+The /64 has a known cost: on a home network every IPv6 device usually gets an address in the same /64 from the router, so the IPv6 limit is shared by the whole LAN. Any device on it can send five wrong passwords a minute and keep the owner from signing in over IPv6, though not over IPv4, which counts each address. On a trusted network that is accepted, as a rotating address getting five fresh tries each time is not. Should it get in the way, the limiter can count two buckets at once: five per address and a higher limit, such as 20, per /64.
+
+**Rejected:** counting every attempt, successes included, because the owner would be locked out by their own sign-ins. **Rejected:** Better Auth's rate limiter, because it keys by the header-derived address and limits every route, and its storage is in memory anyway. **Rejected:** a delay that grows with each failure, because with five attempts a minute the limit already bounds guessing, and a long delay only holds connections open.
+
+## Secure is added per response behind a TLS proxy, and session tokens never reach JavaScript
+
+Status: decided (#23)
+
+Better Auth decides `Secure` once at startup, from its base URL or `NODE_ENV=production`, which would make the cookie unusable over the plain HTTP v1 serves. `useSecureCookies` is therefore off, and the server appends `Secure` to each `Set-Cookie` when a trusted proxy says the browser used HTTPS, including the cookie of a session Better Auth extends while resolving an ordinary request. Better Auth's sign-in and get-session answers carry the session token in their JSON for its bearer plugin; the server removes `token` and `session.token` from them, so script on the page never holds what the `HttpOnly` cookie protects.
+
+**Rejected:** a `BOARDYARD_SECURE_COOKIES` setting, because the owner would have to keep it in step with the proxy, while the proxy's header already says it per request.
+
+## The password reset goes through the admin socket, or the database when no server runs
+
+Status: decided (#23)
+
+`boardyard admin reset-password` sends the password to `POST /api/v1/admin/reset-password` on the admin socket, so the running server signs out every session and closes their WebSockets at once. When no server answers on the socket (missing, or refusing connections), it writes the auth tables of the database directly, the one exception plan KTD23 allows; no WebSocket can be open then. The route has owner scope but answers `forbidden` to every principal other than the admin socket, because a stolen session must not be able to set a new password without the old one.
+
+**Rejected:** always writing the database directly, because sockets of the old sessions would stay open up to a minute, until the credential sweep. **Rejected:** a separate `admin` scope in the registry, because one route needs it and the registry's scopes describe callers over HTTP.
+
+## Open WebSockets are closed at once on sign-out and reset, and by a sweep otherwise
+
+Status: decided (#23)
+
+The WebSocket registry closes a session's sockets as soon as sign-out or the password reset ends it. Disabling, deleting or expiring a key by any other path (plan U23's revocation can call the registry directly), and session expiry, are caught by a sweep every 60 seconds that checks each tracked credential in the database. A credential check per minute per open socket costs one indexed query; checking on every message would cost one per tunnel chunk.
+
+**Rejected:** relying on lease ends alone, because an `/events` socket holds no lease and would outlive its token (plan KTD13).
+
+## Better Auth's routes are not in the OpenAPI document
+
+Status: decided (#23)
+
+The four Better Auth routes are plain Hono routes whose bodies Better Auth validates; they are registry entries with scopes like any other, but `openapi.json` describes only the routes whose schemas live in `@boardyard/shared`. The OpenAPI test lists them by name next to the WebSocket routes, so a route left out by mistake still fails it.
+
+**Rejected:** describing them with hand-written schemas, because those would drift from Better Auth's with each upgrade.
+
+## BOARDYARD_INSECURE_OPEN is ignored, not refused
+
+Status: decided (#23)
+
+Open mode is gone: the server always requires a session or a token, and `loadConfig` no longer reads `BOARDYARD_INSECURE_OPEN`. A farm upgraded from an M1 image may still set it in `.env` or the compose file; refusing to start would break that upgrade for a variable that now changes nothing. The reference compose file no longer mentions it.
+
+**Rejected:** a `ConfigError` for the variable, because it would stop an upgraded farm over a setting with no effect.
+
+## Until the token routes exist, a leaked token is deleted from the database by hand
+
+Status: decided (#23)
+
+Plan U22 creates tokens and plan U23 lists and revokes them, so a farm running U22 alone would have no way to cut off a leaked token. The user document gives one: a `DELETE FROM apikey WHERE name = …` with Python's `sqlite3` module in the container (the image has no `sqlite3` command). It touches the auth tables alone, like the password reset, the one direct write plan KTD23 allows; the server sees it at once, because it reads `apikey` on every verification, and the credential sweep closes the token's sockets within a minute. On the Raspberry Pi a deleted token was refused at once and its `/events` socket closed with `4401` after 22 s. The container smoke test runs the documented command in the image, so an image without Python's `sqlite3` fails it. Plan U23's revocation replaces the procedure and ends the token's leases too.
+
+**Rejected:** a `boardyard admin token delete` command now, because plan U23 designs token management for the UI and the API, and a command shaped before it would be redone. **Rejected:** leaving the gap, because a token without `expiresIn` never stops working.

@@ -27,7 +27,7 @@ by: /home/me/.config/boardyard/config.toml has mode 0644, so other users may rea
 hint: Run: chmod 600 /home/me/.config/boardyard/config.toml
 ```
 
-Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all. In this milestone the server has no authentication ([authentication](auth-user.md)), so a token is optional.
+Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all. The server needs a token for every command: without one, or with one it does not accept, `by` prints the server's `unauthorized` message and exits 1 ([authentication](auth-user.md#agent-tokens)).
 
 Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions; install a `by` inside that range.
 

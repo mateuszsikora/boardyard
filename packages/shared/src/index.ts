@@ -4,6 +4,7 @@
 export * from "./errors.ts";
 export * from "./exit-codes.ts";
 export * from "./operations.ts";
+export * from "./schemas/auth.ts";
 export * from "./schemas/board.ts";
 export * from "./schemas/common.ts";
 export * from "./schemas/event.ts";

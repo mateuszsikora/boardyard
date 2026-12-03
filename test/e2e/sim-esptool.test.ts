@@ -19,11 +19,11 @@ import { chipsUnderTest, idleImage, startFarm } from "./setup.ts";
 for (const chip of chipsUnderTest()) {
   test(chip, async (t) => {
     const farm = await startFarm(t, chip);
-    const { server, boardId, mac, dir } = farm;
+    const { server, boardId, mac, dir, token } = farm;
     const image = idleImage(chip);
     const firmware = await readFile(image);
     assert.equal(await server.sims.driverPort(boardId), undefined);
-    const acquired = await fetch(`${server.url}/api/v1/leases`, {
+    const acquired = await farm.api("/leases", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ selector: { family: "sim", chip }, idleTimeout: 1800 }),
@@ -36,7 +36,10 @@ for (const chip of chipsUnderTest()) {
     assert.ok(port && path);
 
     const bridge = createServer({ pauseOnConnect: true }, (socket) => {
-      const ws = new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${lease.lease.id}/tunnel`);
+      // Node's WebSocket takes headers as a non-standard option, which the token needs.
+      const ws = new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${lease.lease.id}/tunnel`, {
+        headers: { authorization: `Bearer ${token}` },
+      } as unknown as string[]);
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
         socket.on("data", (bytes) => ws.send(bytes));

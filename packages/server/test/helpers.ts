@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BoardStatus } from "@boardyard/shared";
 import { afterEach } from "vitest";
+import type { Principal, PrincipalResolver } from "../src/auth/principal.ts";
 import { loadConfig } from "../src/config.ts";
 import type { Repository } from "../src/db/repository.ts";
 import { board, boardInterface, boardSettings, hub, slot } from "../src/db/schema.ts";
@@ -35,6 +36,18 @@ afterEach(async () => {
   for (const server of running.splice(0)) await server.close();
 });
 
+/**
+ * The caller of every request to a test server that does not test authentication: one agent token named
+ * `development` with owner scope too, so tests of other features reach agent and owner routes without credentials.
+ */
+export const TEST_PRINCIPAL: Principal = Object.freeze<Principal>({
+  kind: "token",
+  owner: { kind: "token", name: "development" },
+  scopes: new Set(["agent", "owner"] as const),
+});
+
+export const testResolver: PrincipalResolver = () => TEST_PRINCIPAL;
+
 /** A timesync directory whose clock has synchronized: it holds the `synchronized` file. */
 export function synchronizedTimesyncDir(): string {
   const dir = tempDir("boardyard-timesync-");
@@ -43,7 +56,8 @@ export function synchronizedTimesyncDir(): string {
 }
 
 /**
- * A server in open mode on 127.0.0.1, on a free port unless `port` names one, in a temporary data directory (or
+ * A server on 127.0.0.1 whose every caller is TEST_PRINCIPAL (`realAuth` keeps Better Auth's sessions and tokens
+ * instead), on a free port unless `port` names one, in a temporary data directory (or
  * `dataDir`, to start it again on the same state), closed after the test. Its cleanup is the reset-only stand-in
  * unless `pipeline` is set or a `cleanup` is given, so tests of other features need no idle firmware and no
  * heartbeat. Its clock counts as synchronized unless `timesyncDir` names another directory.
@@ -54,20 +68,29 @@ export async function startTestServer(
     pipeline?: boolean;
     timesyncDir?: string;
     port?: number;
+    realAuth?: boolean;
+    /** More BOARDYARD_* variables, e.g. BOARDYARD_TRUSTED_PROXY. */
+    env?: Record<string, string>;
   } = {},
 ) {
   const dataDir = options.dataDir ?? tempDir("boardyard-srv-");
   const logger = new MemoryLogger();
   const config = loadConfig({
+    ...options.env,
     BOARDYARD_DATA_DIR: dataDir,
     BOARDYARD_HOST: "127.0.0.1",
     BOARDYARD_PORT: String(options.port ?? 0),
-    BOARDYARD_INSECURE_OPEN: "1",
     BOARDYARD_TIMESYNC_DIR: options.timesyncDir ?? synchronizedTimesyncDir(),
   });
-  const { pipeline, timesyncDir: _timesyncDir, port: _port, ...rest } = options;
+  const { pipeline, timesyncDir: _timesyncDir, port: _port, realAuth, env: _env, ...rest } = options;
   const cleanup = rest.cleanup ?? (pipeline === true ? undefined : resetOnlyCleanup());
-  const server = await startServer(config, { ...rest, ...(cleanup === undefined ? {} : { cleanup }), logger });
+  const resolve = rest.resolve ?? (realAuth === true ? undefined : testResolver);
+  const server = await startServer(config, {
+    ...rest,
+    ...(cleanup === undefined ? {} : { cleanup }),
+    ...(resolve === undefined ? {} : { resolve }),
+    logger,
+  });
   running.push(server);
   return { server, config, logger, dataDir };
 }

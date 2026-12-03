@@ -1,6 +1,6 @@
 // The owner routes of M1 (plan U4, plan KTD23): the farm status to check before an update, force release, and
-// the lease settings. `boardyard admin` calls them over the admin socket; in open mode they are reachable over
-// HTTP too. Documented in docs/features/api-technical.md.
+// the lease settings. `boardyard admin` calls them over the admin socket; over HTTP they need the owner's session,
+// and agent tokens are refused. Documented in docs/features/api-technical.md.
 
 import {
   BoardyardError,

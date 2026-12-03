@@ -1,88 +1,194 @@
 # Authentication: technical
 
-How the server decides who a request comes from and whether it may call a route: the principal seam, open mode, and the scope check against the operation registry (plan U4, plan KTD13, plan R19). Accounts, sessions and API keys (Better Auth) replace open mode in plan U22, behind the same types.
+How the server decides who a request comes from and whether it may call a route: the request guard (Host, client address, Origin), the principal seam with Better Auth behind it (the owner's session, agents' API keys), the scope check against the operation registry, first run, the sign-in limit, the WebSocket registry, and the password reset (plan U4, plan U22, plan KTD13, plan R19, R20, R31).
 
 ## Data flow
 
 | Module | What it holds |
 |---|---|
-| `src/auth/principal.ts` | `Principal`, `Scope`, `PrincipalResolver`, `OWNER`, `ADMIN_SOCKET_PRINCIPAL`, `adminSocketResolver`, and `principalMiddleware`. |
-| `src/auth/open-mode.ts` | `DEVELOPMENT_PRINCIPAL`, `openModeResolver`, `OPEN_MODE_REFUSAL`, and `openModeWarning(address)`. |
+| `src/auth/request-guard.ts` | `requestGuard`, `originGuard`, `AllowedHosts`, `hostnameOf`, `sameOrigin`, `clientAddress`, `normalizeAddress`, `withSecureCookies`, `CLIENT_IP_HEADER` (`x-boardyard-client-ip`), `DEFAULT_HOST_NAME`, `HOSTS_REBUILD_MS`, and the `ClientInfo` type. |
+| `src/auth/principal.ts` | `Principal`, `Credential`, `Scope`, `PrincipalResolver`, `OWNER`, `SESSION_SCOPES`, `TOKEN_SCOPES`, `ADMIN_SOCKET_PRINCIPAL`, `adminSocketResolver`, `nobodyResolver`, and `principalMiddleware`. |
+| `src/auth/better-auth.ts` | `createAuth` (the Better Auth instance), `loadAuthSecret`, `authResolver`, `bearerKey`, `credentialCheck`, `resetOwnerPassword`, `noOwnerError`, `TOKEN_PREFIX` (`by_`), `COOKIE_PREFIX` (`boardyard`), `SESSION_EXPIRES_IN_S`. |
+| `src/auth/bearer.ts` | `verifyBearer`: an agent token to a principal through the API key plugin's verification, and the `last_ip` column. |
+| `src/auth/first-run.ts` | `registerFirstRunRoutes`, `singleOwnerHook`, `uniqueTokenNameHook`, `ownerExists`, `ownerExistsError`, `OWNER_EXISTS`, `DEFAULT_OWNER_NAME`. |
+| `src/auth/routes.ts` | `registerAuthRoutes` (the Better Auth routes the server serves, and `resetPassword`), `authError`, and the `AuthServices` type (`{ auth, limiter, sockets, clock }`). |
+| `src/auth/rate-limit.ts` | `LoginLimiter`, `limitKey`, `LOGIN_LIMIT`, and the `LoginAttempt` type. |
+| `src/auth/ws-registry.ts` | `WsRegistry`, `AUTH_ENDED_CLOSE`, `CREDENTIAL_SWEEP_MS`, and the `CredentialCheck` type. |
 | `src/auth/scope.ts` | `scopeMiddleware`, `checkRoutesRegistered`, `UnregisteredRouteError`, `isApiPath`, and `noRoute`. |
 
-`createApp` in `src/app.ts` ([the server technical document](server-technical.md#the-http-app)) installs, for every request in this order: the security headers, `principalMiddleware(resolve)`, then `scopeMiddleware(operationResolver(operations))`, then the route. A WebSocket upgrade is a GET request and goes through the same two middlewares.
+`createApp` in `src/app.ts` ([the server technical document](server-technical.md#the-http-app)) installs, for every request in this order: the security headers, `requestGuard` (when the app has `guard`), `principalMiddleware(resolve)`, `scopeMiddleware(operationResolver(operations))`, `originGuard` (when the app has `guard`), then the route. A WebSocket upgrade is a GET request and goes through the same middlewares. `startServer` builds the TCP app with `guard` and `authResolver`; the admin socket's app has neither guard nor Better Auth's resolver, because its file mode is its authentication ([the admin CLI technical document](admin-cli-technical.md)).
 
-1. `principalMiddleware` calls the resolver with the raw `Request` and stores the result as `c.var.principal`: a `Principal`, or `null` when the request carries no valid credentials. It runs on every request, public routes included.
-2. `scopeMiddleware` looks the request up with `findOperation(method, path, transport)`, where `transport` is `ws` when the `Upgrade` header is `websocket` (any case) and `http` otherwise. `HEAD` resolves like `GET`.
-   - No entry, and the path is an API path (`/api`, anything under `/api/`, or `/healthz`, `isApiPath`): `not_found`, whatever handler might exist, so the check fails closed. Outside the API the request goes on (the web UI's paths, plan U24); today nothing serves them and the app's not-found handler answers.
-   - An entry: it is stored as `c.var.operation`. A `public` route runs with no principal. Any other route needs a principal (`unauthorized` otherwise) whose `scopes` contain the route's scope (`forbidden` otherwise).
+1. `requestGuard` reads `Host` with `hostnameOf` (lower case, no port, no IPv6 brackets, no trailing dot) and refuses it `forbidden` unless `AllowedHosts.allows` it: a DNS-rebinding guard on every request, `/healthz` included. It then works out the client and stores it as `c.var.client`:
+   - `ip`: the socket's remote address (`::ffff:` stripped). When the socket is a trusted proxy (`BOARDYARD_TRUSTED_PROXY`), `clientAddress` walks `X-Forwarded-For` from the right and takes the first address that is not a trusted proxy.
+   - `tls`: true only when a trusted proxy sends `X-Forwarded-Proto: https`.
+   - `headers`: a copy of the request's headers without `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Real-IP` and `Forwarded`, and with `x-boardyard-client-ip` set to `ip` (whatever the client sent in it is replaced). Better Auth only ever sees these headers; its `ipAddressHeaders` is `["x-boardyard-client-ip"]`, so the session's `ip_address` is the address the server saw.
+2. `principalMiddleware` calls the resolver with the raw `Request` and `c.var.client` and stores the result as `c.var.principal`, or `null` without valid credentials. When the principal carries `setCookies` (a session Better Auth extended while reading it), they are appended to the response.
+3. `scopeMiddleware` looks the request up with `findOperation(method, path, transport)`, where `transport` is `ws` when `Upgrade` is `websocket` (any case). `HEAD` resolves like `GET`.
+   - No entry, and the path is an API path (`/api`, anything under `/api/`, or `/healthz`, `isApiPath`): `not_found`, whatever handler might exist, so the check fails closed. Better Auth's routes live under `/api/v1/auth/`, so the ones the registry does not list (sign-up among them) are `not_found` too. Outside the API the request goes on (the web UI's paths, plan U24); today nothing serves them.
+   - An entry: stored as `c.var.operation`. A `public` route runs with no principal. Any other route needs a principal (`unauthorized` otherwise; with a different message when an `Authorization` header was sent) whose `scopes` contain the route's scope (`forbidden` otherwise).
+4. `originGuard` is the CSRF protection: a public POST (sign-in, first run), and a request of a `session` principal that is a mutation (any method but GET, HEAD and OPTIONS) or a WebSocket upgrade, needs an `Origin` that `sameOrigin` matches with `Host`: same host and port, the port compared with the origin's scheme default (`http://boardyard.local` matches `Host: boardyard.local:80`). `null` and schemes other than `http` and `https` never match. Token requests need no `Origin`: browsers never send a Bearer header on their own.
 
 Handlers read the caller as `c.var.principal` and pass `principal.owner` to the lease engine, which uses it for ownership and the per-token limit ([the leases technical document](leases-technical.md#interfaces)).
 
+### Allowed hosts
+
+`AllowedHosts` holds `os.hostname()`, its first label, `<first label>.local`, `boardyard.local`, `localhost`, `127.0.0.1`, `::1`, every address of `os.networkInterfaces()` (zone IDs and `::ffff:` dropped), and `BOARDYARD_EXTRA_HOSTS`. A host outside the set rebuilds it, at most once per `HOSTS_REBUILD_MS` (1000 ms), so an address the machine gains later (DHCP, a new interface) is accepted without a restart. Ports are not compared here; `originGuard` compares them.
+
 ### Principals
 
-`Principal` is `{ kind, owner, scopes }`:
+`Principal` is `{ kind, owner, scopes, credential?, setCookies? }`:
 
-- `kind`: `development` (open mode) or `admin-socket`. Plan U22 adds `session` and `token`.
-- `owner`: the shared `Owner` that owns the leases and tickets the principal creates. The per-token limit counts owners of kind `token`; the owner (`{ kind: "owner", name: "owner" }`, `OWNER`) has none.
-- `scopes`: a set of `agent` and `owner`. A route's scope comes from the registry: `agent` routes accept an agent token or the owner's session, `owner` routes the owner's session or the admin socket.
-
-| Principal | `kind` | `owner` | `scopes` | Who gets it |
+| `kind` | Who | `owner` | `scopes` | `credential` |
 |---|---|---|---|---|
-| `DEVELOPMENT_PRINCIPAL` | `development` | `{ kind: "token", name: "development" }` | `agent`, `owner` | Every HTTP request in open mode (`openModeResolver`). |
-| `ADMIN_SOCKET_PRINCIPAL` | `admin-socket` | `OWNER` | `owner` | Every request on the admin socket (`adminSocketResolver`, [the admin CLI technical document](admin-cli-technical.md)). |
+| `session` | The owner's browser, by the `boardyard.session_token` cookie | `OWNER` (`{ kind: "owner", name: "owner" }`) | `agent`, `owner` (`SESSION_SCOPES`) | `{ kind: "session", id: <session row ID> }` |
+| `token` | An agent, by `Authorization: Bearer <key>` | `{ kind: "token", name: <the key's name> }` | `agent` (`TOKEN_SCOPES`) | `{ kind: "token", id: <apikey row ID> }` |
+| `admin-socket` | `boardyard admin` (`ADMIN_SOCKET_PRINCIPAL`, `adminSocketResolver`) | `OWNER` | `owner` | none |
 
-The development principal's owner is a token, so the per-token limit applies to it in M1 ([the decision](../decisions/server.md#the-development-principal-owns-its-leases-as-a-token)). The admin socket principal has no agent scope, so agent routes are refused on the socket.
+A token's leases belong to its name, so names are unique (below). The owner has no lease limit; tokens are held to `leaseLimitPerToken`.
 
-`PrincipalResolver` is `(request: Request) => Principal | null | Promise<Principal | null>`: the seam plan U22 replaces. `startServer` takes one as `options.resolve` in place of `openModeResolver`; the tests inject several principals with it.
+`PrincipalResolver` is `(request, client?) => Principal | null | Promise<Principal | null>`. `startServer` takes one as `options.resolve` in place of `authResolver`, which the tests of other features use to inject principals; the request guard and the account routes stay. `nobodyResolver` resolves nobody; `boardyard openapi` builds its app with it.
 
-### Open mode
+### Better Auth
 
-`startServer` refuses to start unless the configuration has `insecureOpen` (`BOARDYARD_INSECURE_OPEN=1`, [the server technical document](server-technical.md#configuration)): it throws a `StartupError` with `OPEN_MODE_REFUSAL` before it opens the database, so a refused start writes nothing to the data directory. Once the HTTP server listens, it logs `openModeWarning(url)` at level `warn`, every start.
+`createAuth({ db, secret, logger })` builds Better Auth 1.7 on the server's Drizzle handle (`drizzleAdapter`, provider `sqlite`, the tables `user`, `session`, `account`, `verification` and `apikey` of `src/db/schema.ts`). The settings plan KTD13 fixes:
+
+| Setting | Value | Why |
+|---|---|---|
+| `basePath` | `/api/v1/auth` (`AUTH_BASE_PATH`) | Every route stays under the API base path and the fail-closed scope check. |
+| `baseURL` | `http://boardyard.local` | The farm answers to many names; trusted origins come from each request instead. |
+| `trustedOrigins` | the request's `Origin` when `sameOrigin` matches it with `Host` | The guard has already checked `Host`. |
+| `emailAndPassword` | enabled, `autoSignIn`, passwords 8 to 128 characters (`PASSWORD_MIN_LENGTH`, `PASSWORD_MAX_LENGTH`) | Single owner, no email. |
+| `session.expiresIn` | 30 days (`SESSION_EXPIRES_IN_S`), extended once a day of use | |
+| `databaseHooks.user.create.before` | `singleOwnerHook` | Registration is blocked on the server. |
+| `hooks.before` | `uniqueTokenNameHook` | A token's name owns its leases. |
+| API key plugin | `rateLimit.enabled: false`, `enableSessionForAPIKeys: false`, `requireName: true`, `defaultPrefix: "by_"`, no metadata | The plugin's default limit (10 requests a day) would break agents; a key never becomes a session, so Better Auth's own routes stay closed to agent tokens. |
+| `rateLimit.enabled` | false | The sign-in limit is `LoginLimiter`, keyed by the socket's address. |
+| `advanced.useSecureCookies` | false | v1 serves plain HTTP; `Secure` is added per response behind TLS (`withSecureCookies`). Better Auth would otherwise mark cookies `Secure` under `NODE_ENV=production`. |
+| `advanced.defaultCookieAttributes` | `httpOnly: true`, `sameSite: "lax"` | Spec, Security. |
+| `advanced.cookiePrefix` | `boardyard` | The cookie is `boardyard.session_token`. |
+| `advanced.ipAddress.ipAddressHeaders` | `["x-boardyard-client-ip"]` | The guard's address, never a client header. |
+| `telemetry.enabled` | false | |
+| `logger` | warnings and errors to the server's logger prefixed `auth: `; `Failed to validate API key` is dropped | An unknown token is answered, not logged. |
+
+`loadAuthSecret(file)` reads `<dataDir>/auth-secret` (`config.authSecretFile`), creating it on the first start with 32 random bytes in base64url and mode `0600`, and refuses a file holding fewer than 32 characters. A new secret signs every browser out; tokens keep working, since they are stored as hashes.
+
+### The Better Auth routes the server serves
+
+`registerAuthRoutes` registers four Better Auth routes, each a registry entry, and hands each request to `auth.handler` with `c.var.client.headers` and the body (`forward`). The answer is rewritten: a status of 400 or more becomes the shared error format (400 and 422 `invalid_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 429 `rate_limited`, anything else `internal_error`, with Better Auth's message), `token` and `session.token` are removed from the JSON body (the cookie carries the session; JavaScript never needs it), `Secure` is appended to each `Set-Cookie` when `c.var.client.tls`, and `cache-control: no-store` is set.
+
+| Registry ID | Route | Scope | Besides forwarding |
+|---|---|---|---|
+| `signIn` | `POST /api/v1/auth/sign-in/email` | public | `LoginLimiter.begin(client ip)` first; a failure waits `failureDelayMs`, a success frees its slot. An `unauthorized` answer gets the hint `Check the email and password; boardyard admin reset-password sets a new password on the server.` |
+| `signOut` | `POST /api/v1/auth/sign-out` | owner | Closes the session's WebSockets (`WsRegistry.close`). |
+| `getSession` | `GET /api/v1/auth/get-session` | owner | |
+| `createApiKey` | `POST /api/v1/auth/api-key/create` | owner | The plugin needs a session for an HTTP request, and refuses `userId` in the body. |
+
+`resetPassword`, `POST /api/v1/admin/reset-password` (owner scope), is ours: it answers `forbidden` to any principal but `admin-socket`, calls `resetOwnerPassword` with the server's clock and closes every session's WebSockets (`closeKind("session")`).
+
+### Agent tokens
+
+`authResolver(auth, db)`:
+
+- With an `Authorization` header, the request is a token request and nothing else: `bearerKey` takes the key of `Bearer <key>` (any case, one key), and `verifyBearer` calls the plugin's `verifyApiKey`, which hashes the key (SHA-256), checks `enabled` and `expires_at` (an expired key is deleted), and stamps `last_request` (with the plugin's limit off, on every request). `verifyBearer` then writes the client address to `apikey.last_ip`, only when it differs from the stored one. Another scheme, a malformed header or a key the plugin refuses resolves to null, whatever cookie comes with it. The plugin's own `x-api-key` header is not read.
+- Without one, a request whose `Cookie` holds `boardyard.session_token` is looked up with `auth.api.getSession`; Better Auth's `Set-Cookie` of an extended session travels as `setCookies`.
+
+`uniqueTokenNameHook` refuses `/api-key/create` with a name another key has (`400`, `A token named <name> exists already; token names are unique.`); the unique index `apikey_name` backs it up.
+
+### First run
+
+`registerFirstRunRoutes`:
+
+- `GET /api/v1/first-run` (public) answers `{ needed }`, true while the `user` table is empty.
+- `POST /api/v1/first-run` (public, needs a same-origin `Origin`) takes `FirstRunRequestSchema` (`email`, `password`, optional `name`, `Owner` by default) and calls `auth.api.signUpEmail` with the guard's headers and `returnHeaders`. It answers 201 `{ user: { id, email, name } }` with the session cookie, so the browser is signed in. Once an owner exists it is `forbidden` with `OWNER_EXISTS`.
+
+Registration is blocked in three layers: Better Auth's sign-up route is not served (not in the registry); `singleOwnerHook` refuses any user creation once one exists (`APIError` 403, code `OWNER_EXISTS`), whichever call creates it; and migration `0008_single_owner.sql` adds the trigger `user_single_owner`, which aborts an insert into a non-empty `user` table with `boardyard: the owner account already exists`, so two first runs that pass the hook together still create one account. The losing request is answered `forbidden` too.
+
+### The sign-in limit
+
+`LoginLimiter` keeps, per client address (`limitKey`: an IPv4 address as it is, an IPv6 address by its /64 prefix such as `2001:db8:1:2::/64`, because a client may change its address within its /64 at will; an IPv4-mapped address is normalized to its IPv4 address first), the monotonic times of attempts that count: attempts still running and failed ones. `begin(address)` refuses with `rate_limited` (429) when `attempts` (5) of them fall within `windowMs` (60 s), with `details.retryAfter` in seconds and the `Retry-After` header; otherwise it records the attempt. `succeeded()` removes it; `failed()` keeps it and resolves after `failureDelayMs` (1000 ms), before the failure is answered. The address is the socket's, so spoofing `X-Forwarded-For` does not reset the count; behind a trusted proxy it is the forwarded client. Addresses whose attempts all left the window are forgotten once more than 10 000 are kept. `startServer` takes `options.loginLimit` to change the defaults (tests shorten the delay).
+
+### Open WebSockets
+
+`WsRegistry` tracks each open `WS /api/v1/events` and tunnel socket under its principal's credential (`track`, from the routes' `onOpen`; the returned function untracks it on close). A principal without a credential (the admin socket, a test principal) is not tracked. `close(credential)` and `closeKind(kind)` close sockets with `AUTH_ENDED_CLOSE`: code `4401`, reason `The session or token that opened this socket has ended.` `startServer` starts a sweep every `CREDENTIAL_SWEEP_MS` (60 s) on the server's clock with `credentialCheck`, which keeps a session whose row exists and has not expired, and an API key whose row exists, is not disabled and has not expired; the sockets of any other credential are closed. Sign-out and the password reset close at once; deletion, disabling or expiry by any other path takes up to a minute. Shutdown stops the sweep.
+
+### Resetting the password
+
+`resetOwnerPassword(db, password, now)` hashes the password with Better Auth's `hashPassword` (scrypt), then, in one transaction, sets it on the owner's `credential` account (creating the row if there is none) and deletes every session of the owner. It answers `{ email, sessionsEnded }`, or throws `not_found` (`No owner account exists yet.`) without an owner. It works on the database alone, so `boardyard admin reset-password` runs it directly when no server answers ([the admin CLI technical document](admin-cli-technical.md#reset-password)).
 
 ### The startup check
 
-`createApp` ends with `checkRoutesRegistered(app.routes, operations)`: every route Hono registered (middleware, method `ALL`, aside) must be in `operations` with the same method and the same path in Hono syntax. Otherwise it throws `UnregisteredRouteError`, whose `routes` lists them as `<METHOD> <path>`, and the server does not start. The check covers routes the app registers; a registry entry without a route (most of plan U11 to U16 today) is allowed.
+`createApp` ends with `checkRoutesRegistered(app.routes, operations)`: every route Hono registered (middleware, method `ALL`, aside) must be in `operations` with the same method and the same path in Hono syntax. Otherwise it throws `UnregisteredRouteError`, whose `routes` lists them as `<METHOD> <path>`, and the server does not start.
 
 ## Interfaces
 
 | Function | What it does |
 |---|---|
-| `principalMiddleware(resolve)` | Hono middleware: `c.var.principal = await resolve(c.req.raw)`. |
-| `scopeMiddleware(findOperation)` | Hono middleware: the scope check above, over any `FindOperation` (`operationResolver(operations)` from `@boardyard/shared`). |
-| `checkRoutesRegistered(routes, operations)` | The startup check. `routes` are `{ method, path }`, as `app.routes` lists them. |
-| `noRoute(method, path)` | The `not_found` error of a path no route serves, used by the scope check and the app's not-found handler. |
-| `openModeWarning(address)` | The warning text for the address the server listens on. |
+| `requestGuard({ hosts, trustedProxies })` | Hono middleware: the Host check and `c.var.client`. |
+| `originGuard()` | Hono middleware: the Origin check, after the scope check. |
+| `principalMiddleware(resolve)` | Hono middleware: `c.var.principal = await resolve(c.req.raw, c.var.client)`, and the principal's `setCookies` on the response, through `withSecureCookies`, so a session Better Auth extends keeps `Secure` behind a TLS proxy. |
+| `scopeMiddleware(findOperation)` | Hono middleware: the scope check above. |
+| `authResolver(auth, db)` | The TCP port's resolver: a Bearer token, else the session cookie. |
+| `verifyBearer(auth, db, key, clientIp)` | A token's principal, or null. |
+| `credentialCheck(db, now)` | Whether a credential still holds, for the sweep. |
+| `resetOwnerPassword(db, password, now)` | The password reset. |
+| `loadAuthSecret(file)` | Better Auth's secret, created on first use. |
+| `checkRoutesRegistered(routes, operations)` | The startup check. |
+| `noRoute(method, path)` | The `not_found` error of a path no route serves. |
 
 ## Configuration
 
-`BOARDYARD_INSECURE_OPEN`: unset (or empty) refuses to start, `1` runs open mode, anything else is a `ConfigError`. Read by `loadConfig` in `src/config.ts`.
+| Variable | `Config` field | Effect |
+|---|---|---|
+| `BOARDYARD_EXTRA_HOSTS` | `extraHosts` | Comma-separated host names or IP addresses added to the allowed hosts; lower-cased, a trailing dot dropped. A port, a scheme or another character is a `ConfigError`. |
+| `BOARDYARD_TRUSTED_PROXY` | `trustedProxies` | Comma-separated IP addresses of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` count. Anything but an IP address is a `ConfigError`. |
+| (`BOARDYARD_DATA_DIR`) | `authSecretFile` | `<dataDir>/auth-secret`. |
+
+`BOARDYARD_INSECURE_OPEN` is no longer read; the server always requires credentials. Read by `loadConfig` in `src/config.ts` ([the server technical document](server-technical.md#configuration)).
 
 ## Failure modes
 
 | Condition | Code | Message |
 |---|---|---|
-| No principal on a non-public route | `unauthorized` (401) | `Authentication is required.` Cannot happen in open mode, whose resolver never returns null. |
-| The principal lacks `owner` scope on an owner route | `forbidden` (403) | `This operation needs owner access.` |
-| The principal lacks `agent` scope on an agent route (the admin socket) | `forbidden` (403) | `This operation needs agent access; the admin socket serves owner operations only.`, hint `Call it over HTTP with an agent token or an owner session.` |
-| An API path with no registry entry | `not_found` (404) | `No route <METHOD> <path>.`, hint `GET /api/v1/openapi.json lists every route of this server.` |
-| Start without `BOARDYARD_INSECURE_OPEN=1` | exit 1 | `boardyard: This boardyard server has no authentication yet (milestone M1, development only): every client that reaches it gets agent and owner access. Set BOARDYARD_INSECURE_OPEN=1 to run it anyway on a development network.` |
+| A `Host` outside the allowed hosts | `forbidden` (403) | `This boardyard server does not answer to the host name <name>.`, hint `Reach it as boardyard.local or by its address, or add the name to BOARDYARD_EXTRA_HOSTS in the server's environment.` |
+| No or an unparsable `Host` | `forbidden` (403) | `The request has no valid Host header.`, same hint |
+| A public POST or a session mutation or upgrade without `Origin` | `forbidden` (403) | `This request needs an Origin header naming this server (CSRF protection).`, hint `Send it from a page this server serves; agents use a token instead of the owner's session.` |
+| The same with another origin | `forbidden` (403) | `The request comes from <origin>, which is not this server (CSRF protection).`, same hint |
+| No principal on a non-public route | `unauthorized` (401) | `Authentication is required.` |
+| The same with an `Authorization` header (unknown, revoked, disabled or expired key, or not Bearer) | `unauthorized` (401) | `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, hint `Send Authorization: Bearer <token> with a token the farm owner created for you.` |
+| The principal lacks `owner` scope (an agent token on an owner route) | `forbidden` (403) | `This operation needs owner access.` |
+| The principal lacks `agent` scope (the admin socket on an agent route) | `forbidden` (403) | `This operation needs agent access; the admin socket serves owner operations only.`, hint `Call it over HTTP with an agent token or an owner session.` |
+| An API path with no registry entry (Better Auth's sign-up, list or change-password routes among them) | `not_found` (404) | `No route <METHOD> <path>.`, hint `GET /api/v1/openapi.json lists every route of this server.` |
+| A first run after the owner exists | `forbidden` (403) | `The owner account already exists; boardyard has one account.`, hint `Sign in with the owner's email and password; boardyard admin reset-password sets a new password.` |
+| A wrong email or password | `unauthorized` (401) | `Invalid email or password` (Better Auth's) |
+| The sixth sign-in attempt from one address within a minute | `rate_limited` (429), `Retry-After` | `Too many sign-in attempts from <address>; try again in <n> s.` |
+| A second token with a name already used | `invalid_request` (400) | `A token named <name> exists already; token names are unique.` |
+| An API key request without a session | `unauthorized` (401) | Better Auth's message |
+| A password reset by anything but the admin socket | `forbidden` (403) | `Only boardyard admin on the server's machine can reset the password.`, hint `Run boardyard admin reset-password where the server runs (docker exec -it boardyard …).` |
+| A password reset with no account | `not_found` (404) | `No owner account exists yet.`, hint `Create it with POST /api/v1/first-run (docs/features/auth-user.md, First run); a password reset needs an account.` |
 | A route missing from the registry | does not start | `Routes missing from the operation registry (OPERATIONS in packages/shared/src/operations.ts): <METHOD> <path>, …. Register each route there with its scope first (plan KTD13).` |
 
-The bodies are the shared error format ([the API technical document](api-technical.md#failure-modes)).
+A refused WebSocket upgrade gets the status and the `X-Boardyard-Error` header ([the API technical document](api-technical.md#failure-modes)). The bodies are the shared error format.
 
 ## Tests
 
 | Test file | What it covers |
 |---|---|
-| `packages/server/test/auth/principal.test.ts` | Open mode resolves every request, with or without an `Authorization` header, to the development principal with both scopes; a request without credentials reaches `/api/v1/boards` on a running server and the startup log has exactly the warning; owner routes are reachable over HTTP in open mode; without `BOARDYARD_INSECURE_OPEN=1` `startServer` throws and `node src/main.ts` exits 1 with the refusal on stderr, and a value other than `1` is refused; `unauthorized` for a resolver that returns null, while `/healthz` still answers; `forbidden` for an agent route on the admin socket principal and for an owner route without owner scope; an API path missing from the registry is `not_found` although a handler exists; the startup check fails for a registered route missing from the registry, ignores middleware, and refuses a method the registry does not have on a known path; two principals injected through one header-based resolver get separate leases and `lease_not_owned` on each other's, and an unknown one `unauthorized`; the per-token limit counted per principal. |
+| `packages/server/test/auth/first-run.test.ts` | On an empty install first run creates the account and signs in (an HttpOnly, SameSite=Lax cookie without Secure; `get-session` works and holds no token; `needed` turns false); after setup a second first run is `forbidden`, Better Auth's sign-up route is `not_found`, `auth.api.signUpEmail` is refused by the hook and a direct insert by the trigger; three racing first runs create one account; a foreign, missing or other-port `Origin` and a `Host` outside the list are refused, `/healthz` included; a name from `BOARDYARD_EXTRA_HOSTS` with its port works; an `/events` upgrade with a foreign `Host` or a session without a same-origin `Origin` is refused. |
+| `packages/server/test/auth/login.test.ts` | Sign-in sets the cookie without a token in the body; a session older than Better Auth's `updateAge` is extended on its next use behind a trusted TLS proxy with `Secure` kept; a wrong password is `unauthorized` with the sign-in hint; the sixth failed attempt in a minute is `rate_limited` with `Retry-After` although each spoofs another `X-Forwarded-For`, and the right password is refused too; successes free their slots and a failure waits the delay; behind a trusted proxy the forwarded address is counted and `Secure` is added for `X-Forwarded-Proto: https`; sign-in needs a same-origin `Origin`; a session mutation without or with a foreign `Origin` is refused, a read is not; sign-out stops the cookie and closes the session's `/events` socket with 4401. |
+| `packages/server/test/auth/bearer.test.ts` | A token (prefix `by_`, stored hashed, per-key limit off) reaches an agent route and records `last_request` and `last_ip`; a token's lease belongs to its name; no credentials is 401 in the spec's error format, an unknown token gets the "not accepted" message, `x-api-key` and `Basic` are not read; 200 requests in a row with one token all succeed; an API key cannot be created without a session (even naming the user ID), with an agent token, or with a foreign `Origin`; a duplicate name is refused; an `/events` socket opened with a token closes with 4401 once the key is disabled and the sweep runs. |
+| `packages/server/test/auth/scope.test.ts` | A valid agent token is `forbidden` on every owner route of the registry; every non-public route answers 401 without credentials while the version, health and first-run status answer; the owner's session reaches agent and owner routes; Better Auth routes outside the registry are `not_found`; the password reset refuses the owner's session. |
+| `packages/server/test/auth/rate-limit.test.ts` | `limitKey` for IPv4, compressed and full IPv6, an embedded IPv4 address and an IPv4-mapped one; a sixth attempt from another address of the same IPv6 /64 is refused, another /64 is not, and the window frees the slots. |
+| `packages/server/test/auth/request-guard.test.ts` | `hostnameOf`, `sameOrigin` with default ports, `clientAddress` behind trusted and untrusted peers, and `AllowedHosts` with its rebuild throttle. |
+| `packages/server/test/auth/principal.test.ts` | `unauthorized` for a resolver that returns null, while `/healthz` still answers, and the message for a refused token; `forbidden` for an agent route on the admin socket principal and for an owner route without owner scope; an API path missing from the registry is `not_found` although a handler exists; the startup check; two principals injected through one resolver get separate leases and `lease_not_owned` on each other's, and an unknown one `unauthorized`; the per-token limit counted per principal. |
+| `packages/server/test/admin/reset-password.test.ts` | [The admin CLI technical document](admin-cli-technical.md#tests). |
 
-A WebSocket upgrade goes through the same principal seam and scope check: `packages/server/test/api/events.test.ts` ([the API technical document](api-technical.md#tests)) opens `WS /api/v1/events` with a bearer-token resolver and has an upgrade without credentials refused with `401`.
+On the Raspberry Pi 4 of the hardware checklist (2026-12-03, on a copy of a farm's data, which migrations `0007` and `0008` brought to accounts), the server started without `BOARDYARD_INSECURE_OPEN` and created `auth-secret` with mode `0600`; `GET /api/v1/boards` without credentials answered 401; first run created the account with an `HttpOnly`, `SameSite=Lax` cookie and a second one was refused; a token (`by_…`) got 403 on `GET /api/v1/status`; `by boards` exited 1 with `Authentication is required.` without the token and listed the boards with it; `by exec --board c3-8b7f44 -- esptool --port '$BY_PORT' chip-id` with the token leased the ESP32-C3, read its MAC through the tunnel and released the lease, which belonged to the token's name. `boardyard admin reset-password` with the password on stdin closed the session's `/events` socket with 4401, the old cookie and the old password got 401, the new password 200, and the token kept working. From another machine on the LAN, the Pi's IP address, `wro-s3.local`, `wro-s3` and `boardyard.local` were allowed as `Host` and `evil.example` refused; a sign-in with a foreign `Origin` got 403; six failed sign-ins in a row, each with another `X-Forwarded-For`, got 401 five times and then 429 naming that machine's own address, with `Retry-After`; a token request from it set `last_ip` to that address. The image built from this tree passed the container smoke test, and with `--network host` allowed the same host names. Deleting a token's row with Python's `sqlite3` in the image (the interim procedure of [the user document](auth-user.md#agent-tokens)) made the next request 401 and closed its `/events` socket with 4401 after 22 s.
 
-Not covered: an upgrade refused `forbidden` for lack of scope, which no M1 principal can meet on an agent WebSocket route over TCP.
+The tests of other features run a server whose resolver returns `TEST_PRINCIPAL` (`packages/server/test/helpers.ts`), a token named `development` with agent and owner scope; `startTestServer({ realAuth: true })` keeps Better Auth.
 
 ## See also
 
 - [Authentication](auth-user.md), the user document.
-- [The admin CLI technical document](admin-cli-technical.md): the admin socket principal.
+- [The admin CLI technical document](admin-cli-technical.md): the admin socket principal and `reset-password`.
 - [The API technical document](api-technical.md#the-operation-registry): the registry and its scopes.
+- [The server technical document](server-technical.md#accounts-and-api-keys): the auth tables.

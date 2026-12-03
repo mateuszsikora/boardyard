@@ -45,20 +45,18 @@ Then, in a directory of its own on the host:
    gh release download v<version> --repo mateuszsikora/boardyard -p docker-compose.yml -p SHA256SUMS
    sha256sum -c SHA256SUMS --ignore-missing
    ```
-2. Create `.env` next to it with:
-
-   ```bash
-   BOARDYARD_INSECURE_OPEN=1
-   ```
-
-   This milestone has no authentication: everyone who reaches the farm gets agent and owner access, and the server starts only when you accept that ([authentication](../features/auth-user.md#starting-a-server-without-authentication)). Without the variable, `docker compose` refuses to start with `required variable BOARDYARD_INSECURE_OPEN is missing a value: M1 has no authentication; set BOARDYARD_INSECURE_OPEN=1 in .env to run it on a trusted network`.
+2. Optionally, create `.env` next to it, for example with `BOARDYARD_EXTRA_HOSTS=boardyard.lan` when you reach the farm by a name other than its host name, `boardyard.local` or its IP address ([the names the farm answers to](../features/auth-user.md#the-names-the-farm-answers-to)).
 3. Start it:
 
    ```bash
    docker compose up -d
    ```
 
-The server listens on the host's port 80, so `http://<host>/healthz` answers `{"status":"ok"}`, and `docker compose ps` shows the container as `healthy` within about 30 seconds. `docker compose logs boardyard` shows the server's log: the hubs and serial devices it found, then `boardyard <version> listening on http://0.0.0.0:80; admin socket /data/admin.sock` and the warning about running without authentication.
+4. Create the owner account: on a fresh data volume, send the first-run request with `curl` as [first run](../features/auth-user.md#first-run-creating-the-owner-account) shows (there is no web UI yet; it arrives with plan U24). Then create a token for each agent ([agent tokens](../features/auth-user.md#agent-tokens)).
+
+The server listens on the host's port 80, so `http://<host>/healthz` answers `{"status":"ok"}`, and `docker compose ps` shows the container as `healthy` within about 30 seconds. `docker compose logs boardyard` shows the server's log: the hubs and serial devices it found, then `boardyard <version> listening on http://0.0.0.0:80; admin socket /data/admin.sock`. Every API route but `/healthz`, `/api/version`, first run and sign-in needs the owner's session or a token.
+
+A forgotten password is reset on the host with `docker exec -it boardyard boardyard admin reset-password` ([the admin CLI](../features/admin-cli-user.md#resetting-the-owners-password)).
 
 The owner's commands run inside the container ([the admin CLI](../features/admin-cli-user.md)):
 
@@ -93,8 +91,8 @@ The new server migrates the database at startup, after copying it into `backups/
 | `init: true` | Docker's `tini` runs as PID 1 and passes `SIGTERM` to the server, which logs `SIGTERM: shutting down` and exits cleanly. |
 | `stop_grace_period: 30s` | How long Docker waits after `SIGTERM` before it kills the server (Docker's default is 10 s), so a slow shutdown, such as closing the database on an SD card, still ends cleanly. Leases survive either way. |
 | `network_mode: host` | `udevadm monitor` receives udev's events over the host's netlink socket ([boards](../features/boards-technical.md)), and the server listens on the host's port 80, so `boardyard.local` needs no port. Set `BOARDYARD_PORT` under `environment` for another port. |
-| `BOARDYARD_INSECURE_OPEN` | Required, from `.env` (see above). The other variables of [the server](../features/server-user.md#configuration) can be added under `environment` too. |
-| `data:/data` | The named volume `boardyard_data`: the database, its backups, session logs and the admin socket. |
+| `BOARDYARD_EXTRA_HOSTS` | From `.env`, empty by default: more names the farm answers to (see above). The other variables of [the server](../features/server-user.md#configuration) can be added under `environment` too, for example `BOARDYARD_TRUSTED_PROXY` behind Caddy. |
+| `data:/data` | The named volume `boardyard_data`: the database, its backups, session logs, the secret that signs browser sessions (`auth-secret`) and the admin socket. |
 | `/dev:/dev:ro` | Serial devices come and go while the container runs, so the whole `/dev` is visible; the cgroup rules below decide which devices may be opened. |
 | `/run/udev:/run/udev:ro` | udev's database, where `udevadm` reads each device's properties (USB serial number, vendor, model). |
 | `/run/systemd/timesync:/run/systemd/timesync:ro` | systemd-timesyncd's directory: its `synchronized` file tells the server that the clock is right after a power loss ([the server](../features/server-user.md#configuration), `BOARDYARD_TIMESYNC_DIR`). Docker creates an empty directory on a host without it, and the server would then wait 15 minutes after each restart before it trusts the clock; remove the line there, and it waits 2 minutes. After `systemctl restart systemd-timesyncd`, restart the container too. |

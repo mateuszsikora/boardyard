@@ -50,6 +50,20 @@
       "when": 1796201097760,
       "tag": "0006_lease_deadline_anchor",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796241022860,
+      "tag": "0007_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796241023350,
+      "tag": "0008_single_owner",
+      "breakpoints": true
     }
   ]
 }

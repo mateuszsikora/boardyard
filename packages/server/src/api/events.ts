@@ -65,11 +65,15 @@ export function viewerOf(principal: Principal): EventViewer {
 export function registerEventRoutes(app: OpenAPIHono<AppEnv>, services: () => Services): void {
   app.get(getOperation("subscribeEvents").path, async (c, next) => {
     if (c.var.operation?.id !== "subscribeEvents") return next();
-    const viewer = viewerOf(callerOf(c));
-    const { events } = services();
+    const principal = callerOf(c);
+    const viewer = viewerOf(principal);
+    const { events, auth } = services();
     let unsubscribe = () => {};
+    let untrack = () => {};
     return upgradeWebSocket(c, {
       onOpen: (_open, ws) => {
+        // Closed with the auth-ended frame when the token or session that opened it ends (plan KTD13).
+        untrack = auth?.sockets.track(principal, ws) ?? untrack;
         // On a bus closed by a shutdown that began during the upgrade, this closes the socket at once.
         unsubscribe = events.subscribe(
           viewer,
@@ -79,7 +83,10 @@ export function registerEventRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
           () => ws.close(EVENTS_CLOSE.shutdown.code, EVENTS_CLOSE.shutdown.reason),
         );
       },
-      onClose: () => unsubscribe(),
+      onClose: () => {
+        unsubscribe();
+        untrack();
+      },
     });
   });
 

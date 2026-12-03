@@ -7,6 +7,8 @@ import { MIGRATIONS_FOLDER, MIGRATIONS_TABLE, MigrationError } from "../../src/d
 import { migrationsWith, tempDir } from "./helpers.ts";
 
 const TABLES = [
+  "account",
+  "apikey",
   "board",
   "board_health",
   "board_interface",
@@ -19,11 +21,14 @@ const TABLES = [
   "log_segment",
   "operation",
   "resource",
+  "session",
   "setting",
   "sim_board",
   "slot",
   "ticket",
   "ticket_item",
+  "user",
+  "verification",
 ];
 
 const at = (iso: string) => () => new Date(iso);

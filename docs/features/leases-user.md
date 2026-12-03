@@ -2,12 +2,12 @@
 
 Recording starts when a board is granted and continues while the lease is active, including while its tunnel is disconnected. [Serial session logs](serial-logs-user.md)
 
-A lease is the only way to use a board of the farm: you ask for a board by what it must be (a selector), the farm gives you one that matches, and nobody else can use it until your lease ends. When every matching board is busy, you get a ticket, a place in a queue that turns into a lease when a board frees up. This document describes the lease routes of the HTTP API; the [`by` CLI](cli-user.md) wraps them (`by acquire`, `by release`, `by run`). In this milestone (M1) the server has no authentication, so every HTTP client is the same token, `development`, and shares its leases and its limit ([authentication](auth-user.md)).
+A lease is the only way to use a board of the farm: you ask for a board by what it must be (a selector), the farm gives you one that matches, and nobody else can use it until your lease ends. When every matching board is busy, you get a ticket, a place in a queue that turns into a lease when a board frees up. This document describes the lease routes of the HTTP API; the [`by` CLI](cli-user.md) wraps them (`by acquire`, `by release`, `by run`). A lease belongs to the token that created it (by the token's name), and each token has its own lease limit; the owner's browser session leases as the owner, without a limit ([authentication](auth-user.md)).
 
 ## Ask for a board
 
 ```bash
-curl -X POST http://boardyard.local/api/v1/leases \
+curl -X POST http://boardyard.local/api/v1/leases -H "Authorization: Bearer $BOARDYARD_TOKEN" \
   -H 'content-type: application/json' -H 'Idempotency-Key: 6f1c0a52-9a1e-4c55-8d1e-3f0e2b8f9a10' \
   -d '{"selector": {"chip": "esp32c6", "tags": ["psram"]}, "label": "blink test"}'
 ```

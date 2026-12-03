@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
   API_BASE_PATH,
+  AUTH_BASE_PATH,
   FlashOptionsSchema,
   findOperation,
   getOperation,
@@ -53,6 +54,9 @@ describe("operation registry", () => {
   it("lets a client resend every route but the board operations, and createLease only with a key", () => {
     const by = (rule: OperationSpec["resend"]) => OPERATIONS.filter((o) => o.resend === rule).map((o) => o.id);
     expect(by("never")).toEqual([
+      "completeFirstRun",
+      "signIn",
+      "createApiKey",
       "resetBoard",
       "powerBoard",
       "flashBoard",
@@ -61,9 +65,10 @@ describe("operation registry", () => {
       "rebaselineBoard",
       "cleanBoard",
       "flashTestBoard",
+      "resetPassword",
     ]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
-    expect(by("safe")).toHaveLength(OPERATIONS.length - 9);
+    expect(by("safe")).toHaveLength(OPERATIONS.length - 13);
   });
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
@@ -89,12 +94,21 @@ describe("operation registry", () => {
     }
   });
 
-  it("has only /api/version and /healthz as public routes", () => {
-    expect(OPERATIONS.filter((o) => o.scope === "public").map((o) => o.path)).toEqual(["/api/version", "/healthz"]);
+  it("has only the version, the health check, first run and sign-in as public routes (plan KTD13)", () => {
+    expect(OPERATIONS.filter((o) => o.scope === "public").map((o) => o.path)).toEqual([
+      "/api/version",
+      "/healthz",
+      `${API_BASE_PATH}/first-run`,
+      `${API_BASE_PATH}/first-run`,
+      `${AUTH_BASE_PATH}/sign-in/email`,
+    ]);
   });
 
   it("lists the owner routes, which agent tokens never reach", () => {
     expect(OPERATIONS.filter((o) => o.scope === "owner").map((o) => o.id)).toEqual([
+      "signOut",
+      "getSession",
+      "createApiKey",
       "getStatus",
       "forceReleaseLease",
       "getSettings",
@@ -111,6 +125,7 @@ describe("operation registry", () => {
       "cleanBoard",
       "flashTestBoard",
       "identifyBoard",
+      "resetPassword",
     ]);
   });
 

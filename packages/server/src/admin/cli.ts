@@ -22,17 +22,23 @@ import {
   LeaseSettingsSchema,
   type LeaseSummary,
   LeaseSummarySchema,
+  ResetPasswordResultSchema,
   type RouteId,
   SimBoardDefinitionSchema,
 } from "@boardyard/shared";
 import type { z } from "zod";
 
 import { ADMIN_SOCKET_FILE, dataDirFrom } from "../config.ts";
+import { formatReset, type ReadSecret, resetPassword } from "./reset-password.ts";
 
 export type AdminIo = {
   env: Readonly<Record<string, string | undefined>>;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** Reads a password for `reset-password`; without it, the command fails. */
+  readSecret?: ReadSecret;
+  /** True when `readSecret` reads from a terminal, so the password is asked twice. */
+  interactive?: boolean;
 };
 
 export const ADMIN_USAGE = `Usage: boardyard admin <command> [--json]
@@ -54,6 +60,8 @@ Commands, sent to the running server over <data dir>/admin.sock:
   lease release <lease id>       End a lease as the owner (reason revoked_by_user).
   settings                       Show the lease settings.
   settings set <name> <value>    Change one: maxDuration, ticketTtl (seconds), leaseLimitPerToken.
+  reset-password                 Set the owner's password (asked twice, or one line on stdin) and sign out
+                                 every browser session; works while the server is stopped too.
 
 Options:
   --json                         Print the server's JSON answer instead of text, errors included (on stdout).
@@ -360,6 +368,16 @@ export async function runAdmin(args: readonly string[], io: AdminIo): Promise<nu
           `Lease ${id} had already been ended by the owner (revoked_by_user).\n`,
         );
       }
+    } else if (command === "reset-password" && rest.length === 0) {
+      if (io.readSecret === undefined) throw usage("reset-password needs a terminal or a password on stdin.");
+      const outcome = await resetPassword({
+        socket,
+        dataDir: dataDirFrom(io.env),
+        read: io.readSecret,
+        interactive: io.interactive === true,
+        request: (path, body) => adminRequest(socket, "POST", path, ResetPasswordResultSchema, body),
+      });
+      print(outcome, formatReset(outcome));
     } else if (command === "settings" && rest.length === 0) {
       const settings = await adminRequest(socket, "GET", `${API_BASE_PATH}/settings`, LeaseSettingsSchema);
       print(settings, formatSettings(settings));

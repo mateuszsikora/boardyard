@@ -12,12 +12,12 @@ import { setup } from "../leases/helpers.ts";
 
 /** An agent principal of the token `name`. */
 export function agent(name: string, scopes: Scope[] = ["agent"]): Principal {
-  return { kind: "development", owner: { kind: "token", name }, scopes: new Set(scopes) };
+  return { kind: "token", owner: { kind: "token", name }, scopes: new Set(scopes) };
 }
 
-/** The owner, with agent and owner scope, as an owner session will have from plan U22. */
+/** The owner, with agent and owner scope, as an owner session has. */
 export const OWNER_PRINCIPAL: Principal = {
-  kind: "development",
+  kind: "session",
   owner: { kind: "owner", name: "owner" },
   scopes: new Set(["agent", "owner"]),
 };

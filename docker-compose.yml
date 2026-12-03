@@ -1,5 +1,5 @@
-# The reference compose file of a boardyard farm (plan U20). Put it on the Raspberry Pi, next to a `.env` file with
-# BOARDYARD_INSECURE_OPEN=1, and run `docker compose up -d`; updating is `docker compose pull && docker compose up -d`.
+# The reference compose file of a boardyard farm (plan U20). Put it on the Raspberry Pi and run `docker compose up -d`,
+# then create the owner account (docs/features/auth-user.md, First run); updating is `docker compose pull && docker compose up -d`.
 # Every line is explained in docs/guides/install.md.
 name: boardyard
 
@@ -18,10 +18,10 @@ services:
     # (BOARDYARD_PORT), so `http://boardyard.local` reaches it without a port.
     network_mode: host
     environment:
-      # M1 has no authentication: the server starts only when the owner accepts that (docs/features/auth-user.md).
-      BOARDYARD_INSECURE_OPEN: ${BOARDYARD_INSECURE_OPEN:?M1 has no authentication; set BOARDYARD_INSECURE_OPEN=1 in .env to run it on a trusted network}
+      # More names the farm answers to besides its host name, boardyard.local and its addresses (docs/features/auth-user.md).
+      BOARDYARD_EXTRA_HOSTS: ${BOARDYARD_EXTRA_HOSTS:-}
     volumes:
-      # The database, its backups, the session logs and the admin socket.
+      # The database, its backups, the session logs, the auth secret and the admin socket.
       - data:/data
       # Serial devices come and go, so the whole /dev is visible; the cgroup rules below decide which may be opened.
       - /dev:/dev:ro

@@ -190,6 +190,13 @@ export const ERRORS = {
     message: "The cursor points at data that is no longer kept.",
     hint: "Read again without the cursor and continue from the cursor in the answer; a log read may give a timestamp instead.",
   },
+  rate_limited: {
+    status: 429,
+    exit: "error",
+    retryable: true,
+    message: "Too many failed sign-in attempts from this address.",
+    hint: "Wait a minute before signing in again; the Retry-After header says how many seconds.",
+  },
   client_outdated: {
     status: null,
     exit: "client_outdated",

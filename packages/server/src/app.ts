@@ -1,6 +1,7 @@
-// The HTTP app (plan U4): security headers, the error format, the principal seam and the scope check in front of
-// every route, and the routes, each defined from its registry entry. The same app serves TCP and, with the admin
-// principal, the admin socket. Documented in docs/features/server-technical.md.
+// The HTTP app (plan U4, U22): security headers, the error format, the request guard (Host, client address), the
+// principal seam, the scope check and the Origin check in front of every route, and the routes, each defined from
+// its registry entry. The same app serves TCP and, with the admin principal and no guard, the admin socket.
+// Documented in docs/features/server-technical.md.
 
 import { type LogFormat, type LogRead, OPERATIONS, type OperationSpec, operationResolver } from "@boardyard/shared";
 import { OpenAPIHono } from "@hono/zod-openapi";
@@ -19,7 +20,10 @@ import { registerResetRoute } from "./api/reset.ts";
 import { registerSimBoards } from "./api/sim-boards.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
+import { registerFirstRunRoutes } from "./auth/first-run.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
+import { type ClientInfo, type GuardOptions, originGuard, requestGuard } from "./auth/request-guard.ts";
+import { type AuthServices, registerAuthRoutes } from "./auth/routes.ts";
 import { checkRoutesRegistered, scopeMiddleware } from "./auth/scope.ts";
 import type { BoardPresence } from "./boards/registry.ts";
 import type { BoardActions } from "./cleanup/board-actions.ts";
@@ -41,6 +45,8 @@ export type AppEnv = {
     principal: Principal | null;
     /** The registry entry of the route, once the scope check found it. */
     operation: OperationSpec;
+    /** The client as the request guard saw it; absent on the admin socket. */
+    client: ClientInfo | undefined;
   };
 };
 
@@ -76,6 +82,8 @@ export type Services = {
   presence?: BoardPresence;
   /** The owner's board actions (plan U15); absent in route tests that do not need them. */
   boardActions?: BoardActions;
+  /** Accounts and tokens (plan U22): Better Auth, the sign-in limit, the WebSockets by credential. */
+  auth?: AuthServices;
 };
 
 export type AppOptions = {
@@ -86,6 +94,11 @@ export type AppOptions = {
   logger?: Logger;
   /** The operation registry; tests pass a smaller one to see the startup check fail. */
   operations?: readonly OperationSpec[];
+  /**
+   * The Host check, the client address and the Origin check of the TCP port (plan KTD13). Absent on the admin
+   * socket, whose file mode is its authentication, and in tests of single routes.
+   */
+  guard?: GuardOptions;
 };
 
 /**
@@ -119,10 +132,14 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   app.onError(errorHandler(options.logger ?? consoleLogger));
   app.notFound(notFoundHandler);
   app.use("*", SECURITY_HEADERS);
+  if (options.guard !== undefined) app.use("*", requestGuard(options.guard));
   app.use("*", principalMiddleware(options.resolve));
   app.use("*", scopeMiddleware(operationResolver(operations)));
+  if (options.guard !== undefined) app.use("*", originGuard());
 
   registerVersionRoutes(app, version);
+  registerFirstRunRoutes(app, services);
+  registerAuthRoutes(app, services);
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
   registerPowerRoute(app, services);

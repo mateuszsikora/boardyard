@@ -6,11 +6,19 @@ Decisions about the agent's command line, the `by` CLI and its `by mcp` subcomma
 
 Status: decided (#44)
 
-The CLI that agents and people run on their own machines is the binary `by`, short for boardyard: `by boards`, `by run --chip esp32c6 fw.bin --capture 10s`, `by exec --chip esp32 -- esptool --port $BY_PORT chip-id`, and `by mcp` for the MCP server. Agents type it in every command and paste it into their instructions, so a short name costs less, the way `gh` or `jq` does, and no common macOS or Linux command is called `by`. The npm package stays `@kolektiv/boardyard`, so the project's name is what people search for and install.
+The CLI that agents and people run on their own machines is the binary `by`, short for boardyard: `by boards`, `by run --chip esp32c6 fw.bin --capture 10s`, `by exec --chip esp32 -- esptool --port $BY_PORT chip-id`, and `by mcp` for the MCP server. Agents type it in every command and paste it into their instructions, so a short name costs less, the way `gh` or `jq` does, and no common macOS or Linux command is called `by`. The package in `packages/cli` is `@boardyard/cli` (see [the CLI package is named @boardyard/cli until its npm name is chosen](#the-cli-package-is-named-boardyardcli-until-its-npm-name-is-chosen)).
 
 `boardyard` stays the server's binary (`packages/server/package.json`), with `boardyard admin` for the owner on the machine the server runs on. So `by` is the client on an agent's machine and `boardyard` is the server, and a command never means one thing on a laptop and another on the Raspberry Pi. `exec` gives its child the tunnel's URL in `BY_PORT`, because `BOARDYARD_PORT` is already the port the server listens on (see [the server listens on port 80 by default](server.md#the-server-listens-on-port-80-by-default)). In prose `by` is always in backticks, so it can be told apart from the English word and searched for.
 
 **Rejected:** `farm`, the name the specification and the plan first used, because it names what the project is rather than the project, and nothing ties it to boardyard. **Rejected:** `boardyard` for the client, because the server's binary has that name: the server would have to be renamed and `boardyard admin` would have to change, or two different programs would share one name.
+
+## The CLI package is named @boardyard/cli until its npm name is chosen
+
+Status: decided (#101)
+
+The package in `packages/cli` is `@boardyard/cli`, in the scope of the workspace's other packages (`@boardyard/server`, `@boardyard/shared`). Its `package.json` keeps `"private": true`, and `release.yml` only builds and packs it (plan U20), so nothing is published under this name. The name it gets on npm is chosen together with the owner's approval to publish. The candidates are `boardyard` and `@boardyard/cli`, both unpublished on npm on 2026-12-03; `@boardyard/cli` also needs the npm scope `boardyard` (a user or organization of that name), which could not be checked without an npm account. People search for and install the project's name, which speaks for `boardyard`. The owner chooses between them when approving the publication.
+
+**Rejected:** the scoped name the specification and the plan first used, because its npm scope belongs to an unrelated npm account, so the package could never be published under it.
 
 ## `--cold` erases data partitions by flashing erased images
 

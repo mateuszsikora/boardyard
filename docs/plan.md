@@ -1163,7 +1163,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Files:**
 - Create: `docker/Dockerfile`, `docker-compose.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`, `docs/guides/install.md` (the documentation contract's rule C2 requires it with the container files)
-- Modify: `packages/cli/package.json` (bin, npm name `@kolektiv/boardyard`, publishing disabled until the user approves)
+- Modify: `packages/cli/package.json` (bin, package name `@boardyard/cli`, publishing disabled until the user approves; the npm name is chosen then)
 - Test: `test/smoke/container.test.ts` (starts the built image and checks `/healthz` and `/api/version`)
 
 **Approach:**

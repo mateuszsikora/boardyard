@@ -5,7 +5,7 @@ import { defineProject } from "vitest/config";
 // packages/server/test/serial/throughput.test.ts.
 export default defineProject({
   test: {
-    name: "@kolektiv/boardyard",
+    name: "@boardyard/cli",
     sequence: { groupOrder: 1 },
   },
 });

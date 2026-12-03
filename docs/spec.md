@@ -424,7 +424,7 @@ Node.js + TypeScript on the server, React on the frontend, TypeScript in the CLI
 | Hardware tools | esptool, uhubctl, avrdude; later hostapd, dnsmasq | Separate processes; Python in the image only for esptool |
 | UI | React + Vite (SPA served by the backend) | TanStack Query and Router, shadcn/ui, Tailwind |
 | Serial preview | xterm.js | |
-| CLI and MCP | TypeScript, official MCP SDK | One binary per OS (`bun build --compile`) in GitHub Releases; npm as `@kolektiv/boardyard` |
+| CLI and MCP | TypeScript, official MCP SDK | One binary per OS (`bun build --compile`) in GitHub Releases; an npm package, unpublished until the owner approves and chooses its name |
 
 - Risk: BLE via BlueZ in Node is less mature than bleak in Python. Decision in M4; if needed, a small Python helper in the same container.
 - Considered and rejected: Go (lightest, but no Better Auth and no shared types) and Python/FastAPI (best hardware libraries, but no Better Auth).

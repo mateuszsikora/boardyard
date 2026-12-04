@@ -60,7 +60,7 @@ Pull requests are merged with **squash** only, so `main` gets one commit per pul
 - one commit: the squash commit is that commit, subject and body unchanged; the pull request title is not used;
 - several commits: the pull request title becomes the subject (GitHub appends ` (#N)`), and the body lists every commit message.
 
-So every commit message reaches `main` and the changelog. GitHub also offers merge commits and rebase merging on this repository, and its merge button may default to a merge commit: choose "Squash and merge".
+So every commit message reaches `main` and the changelog. Merge commits and rebase merging are turned off in the repository's settings, so the merge button offers only "Squash and merge".
 
 ## Attribution
 

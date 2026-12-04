@@ -1,24 +1,91 @@
 # boardyard
 
-A zero-configuration farm of ESP dev boards on a Raspberry Pi. Agents, and the people they work for, lease a board, flash it, and talk to its serial port through an RFC2217 tunnel, as if it were plugged into their own machine.
+A zero-configuration farm of ESP dev boards on a Raspberry Pi. Plug boards into a USB hub on the Pi, and agents (and the people they work for) on the local network can lease a board, flash it, and talk to its serial port through an RFC2217 tunnel, as if it were plugged into their own machine.
 
-boardyard is in development and has no release yet; the release pipeline publishes prereleases until 1.0. The repository holds the specification, the plan for v1, and the workspace the code is being built in.
+It is built for AI coding agents and test scripts first: everything an agent needs is in the `by` CLI and its MCP server, every command answers in JSON when asked, and nothing ever prompts. A web UI lets the owner run the farm.
 
-The farm has one account, the owner's, created once on a fresh install, and agents use API tokens the owner creates; every route but the health check, the version, first run and sign-in needs one or the other. See [the server](docs/features/server-user.md) and [authentication](docs/features/auth-user.md).
+> [!NOTE]
+> boardyard is in development and has no release yet; the release pipeline publishes prereleases until 1.0.
+
+## What it does
+
+- **No board configuration.** The server finds boards as they are plugged in, detects the chip (ESP32, ESP32-S3, ESP32-C3, ESP32-C6) and its interfaces (UART bridge, USB-Serial/JTAG, USB CDC), and follows native USB boards across the re-enumeration of every reset.
+- **Leases with a queue.** An agent asks for a board by chip, tags or interface; it gets one now or waits in a FIFO queue. A lease ends when it is released, after a period without activity, or at its maximum duration, so a crashed agent does not block a board; a long lease, for soak tests, ends at the time it was given.
+- **Native-feeling serial.** `by attach` opens `rfc2217://localhost:<port>` for esptool, idf.py or a serial monitor; the server also flashes images itself and keeps a log of each session's serial output.
+- **Clean boards between leases.** After every lease the farm erases what the agent flashed, checks the eFuses, and puts an idle firmware back, so the next agent starts from a known board; a board whose eFuses changed is kept out of the pool.
+- **Power cycle** of a leased board, emulated with a reset; per-port power control with uhubctl, on hubs that can switch a port's power, comes after 1.0.
+- **One owner, tokens for agents.** The owner creates API tokens in the web UI; every route but the health check, the version, first run and sign-in needs a token or the owner's session.
+- **Simulated boards** through esp32sim, for tests without hardware.
+
+The farm is one Docker container on the Pi, with SQLite on a data volume. It is meant for a local network, not for exposure to the internet.
+
+```
+ agent machine                              Raspberry Pi                     USB hub
+┌───────────────────────────┐   HTTP +    ┌──────────────────────────┐     ┌──────────┐
+│ by run / by exec / by mcp │  WebSocket  │ boardyard (Docker)       │ USB │ ESP32    │
+│ esptool ─► rfc2217://     ├────────────►│ leases · queue · flashing├────►│ ESP32-S3 │
+│            localhost:port │             │ serial logs · cleanup    │     │ ESP32-C3 │
+└───────────────────────────┘             │ web UI                   │     │ …        │
+                                          └──────────────────────────┘     └──────────┘
+```
+
+## Quick start
+
+### Run the farm
+
+On a Raspberry Pi 4 (or another 64-bit Linux host) with Docker and its Compose plugin:
+
+1. Name the host `boardyard`, so the farm is reachable as `boardyard.local` (with Avahi, as Raspberry Pi OS has).
+2. Download `docker-compose.yml` from a GitHub Release, check it against the release's `SHA256SUMS` as [the install guide](docs/guides/install.md#installing) shows, and start it with `docker compose up -d`.
+3. Open `http://boardyard.local`, create the owner account, and create a token for each agent.
+4. Plug in boards.
+
+The [install guide](docs/guides/install.md) has the details, including two host services (ModemManager and brltty) that must not claim the serial ports.
+
+### Use it from an agent or a script
+
+Each release carries standalone `by` binaries for Linux, macOS and Windows. Point `by` at the farm:
+
+```bash
+export BOARDYARD_SERVER=boardyard.local
+export BOARDYARD_TOKEN=<token>
+
+by boards                                              # what is plugged in, and what is free
+by run --chip esp32 build/ --capture 10s               # lease, flash, print the boot output, release
+by exec --chip esp32 -- esptool --port '$BY_PORT' chip-id   # your own command against the board's port
+```
+
+For an agent, register the MCP server, for example with Claude Code:
+
+```bash
+claude mcp add boardyard -e BOARDYARD_SERVER=boardyard.local -e BOARDYARD_TOKEN=<token> -- by mcp
+```
+
+and give it [the agent instructions](docs/guides/agent-instructions.md), either pasted into its `CLAUDE.md` or `AGENTS.md`, or installed as the skill `skills/boardyard`.
+
+## Hardware
+
+The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP-Link UH720 hub. The image is built for `linux/arm64` and `linux/amd64`. The UH720 switches only the data lines of a port, not its power, so a power cycle is emulated with a reset. Real power control with [uhubctl](https://github.com/mvp/uhubctl), on a hub that can switch a port's power, comes after 1.0. Nothing is soldered or wired to the boards' pins.
 
 ## Documentation
 
-- [Specification](docs/spec.md): what boardyard is for and what v1 does.
-- [Plan](docs/plan.md): how v1 is built, unit by unit.
-- [Documentation index](docs/README.md): every other document.
+- [Specification](docs/spec.md): what boardyard is for and what v1 does, and how it compares with labgrid, Jumpstarter and PlatformIO Remote.
 - [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi; start here to set up a farm.
 - [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root).
-- [Hardware checklist](docs/guides/hardware-checklist.md): the checks on real boards that close each milestone, and their results.
+- [The `by` CLI](docs/features/cli-user.md) and [the MCP server](docs/features/mcp-user.md): what agents and scripts use.
 - [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, to paste into its `CLAUDE.md` or install as the skill `skills/boardyard`.
+- [Features](docs/features/README.md): a user document and a technical document for each feature.
+- [Plan](docs/plan.md): how v1 is built, unit by unit.
+- [Hardware checklist](docs/guides/hardware-checklist.md): the checks on real boards that close each milestone, and their results.
+- [Documentation index](docs/README.md): every other document.
+
+## Contributing
+
 - [Development guide](docs/guides/development.md): setting up a working copy, the commands, CI, releases.
 - [Contributing](CONTRIBUTING.md): branches, commits, pull requests and merging.
 - [AGENTS.md](AGENTS.md): instructions for coding agents working on this repository.
+- [Security policy](SECURITY.md): how to report a vulnerability.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). esptool and other GPL tools run as separate processes and are not linked into boardyard.

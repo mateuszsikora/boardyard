@@ -4092,6 +4092,11 @@
             "type": "integer",
             "exclusiveMinimum": 0
           },
+          "longLeaseMaxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Cap of one board's log in a long lease: past it, the oldest segments except the first are deleted."
+          },
           "totalBytes": {
             "type": "integer",
             "minimum": 0
@@ -4104,6 +4109,7 @@
         "required": [
           "maxAgeDays",
           "maxBytes",
+          "longLeaseMaxBytes",
           "totalBytes",
           "freeBytes"
         ]
@@ -4118,11 +4124,17 @@
           "maxBytes": {
             "type": "integer",
             "exclusiveMinimum": 0
+          },
+          "longLeaseMaxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Cap of one board's log in a long lease: past it, the oldest segments except the first are deleted."
           }
         },
         "required": [
           "maxAgeDays",
-          "maxBytes"
+          "maxBytes",
+          "longLeaseMaxBytes"
         ]
       },
       "LogLimitsUpdate": {
@@ -4135,6 +4147,11 @@
           "maxBytes": {
             "type": "integer",
             "exclusiveMinimum": 0
+          },
+          "longLeaseMaxBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Cap of one board's log in a long lease: past it, the oldest segments except the first are deleted."
           }
         },
         "additionalProperties": false
@@ -4290,13 +4307,28 @@
             "type": "integer",
             "minimum": 0,
             "description": "A multi-item ticket waiting this long starts starving: free boards it can use are reserved for it."
+          },
+          "longLeaseMaxDuration": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Longest long lease: its until may be at most this long after the lease was granted (after the request for a ticket)."
+          },
+          "longLeaseLimitPerChip": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "Most boards of one chip that long leases may hold at once; null for no cap. A long request over it fails with long_lease_limit."
           }
         },
         "required": [
           "maxDuration",
           "ticketTtl",
           "leaseLimitPerToken",
-          "starvationTimeout"
+          "starvationTimeout",
+          "longLeaseMaxDuration",
+          "longLeaseLimitPerChip"
         ]
       },
       "LeaseSettingsUpdate": {
@@ -4321,6 +4353,19 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 86400
+          },
+          "longLeaseMaxDuration": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 2592000
+          },
+          "longLeaseLimitPerChip": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "maximum": 100
           }
         },
         "additionalProperties": false

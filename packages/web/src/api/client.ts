@@ -238,7 +238,7 @@ export const api = {
     return request("GET", `${API_BASE_PATH}/settings/logs`, LogUsageSchema, options);
   },
 
-  updateLogLimits(body: { maxAgeDays?: number; maxBytes?: number }) {
+  updateLogLimits(body: { maxAgeDays?: number; maxBytes?: number; longLeaseMaxBytes?: number }) {
     return request("PATCH", `${API_BASE_PATH}/settings/logs`, LogLimitsSchema, { body });
   },
 

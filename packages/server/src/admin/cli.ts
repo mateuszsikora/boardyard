@@ -59,8 +59,8 @@ Commands, sent to the running server over <data dir>/admin.sock:
                                  Blink a free board's LED (N from 1 to 600, the firmware's 60 by default), or stop.
   lease release <lease id>       End a lease as the owner (reason revoked_by_user).
   settings                       Show the lease settings.
-  settings set <name> <value>    Change one: maxDuration, ticketTtl, starvationTimeout (seconds),
-                                 leaseLimitPerToken.
+  settings set <name> <value>    Change one: maxDuration, ticketTtl, starvationTimeout, longLeaseMaxDuration
+                                 (seconds), leaseLimitPerToken, longLeaseLimitPerChip (boards, or none).
   reset-password                 Set the owner's password (asked twice, or one line on stdin) and sign out
                                  every browser session; works while the server is stopped too.
 
@@ -70,7 +70,14 @@ Options:
 The data directory is BOARDYARD_DATA_DIR (default /data).
 `;
 
-const SETTING_NAMES = ["maxDuration", "ticketTtl", "leaseLimitPerToken", "starvationTimeout"] as const;
+const SETTING_NAMES = [
+  "maxDuration",
+  "ticketTtl",
+  "leaseLimitPerToken",
+  "starvationTimeout",
+  "longLeaseMaxDuration",
+  "longLeaseLimitPerChip",
+] as const;
 
 /**
  * A failure of the admin client itself, with the code of the shared table that fits it (`invalid_request` for a
@@ -213,7 +220,7 @@ export function formatStatus(status: FarmStatus): string {
 }
 
 export function formatSettings(settings: LeaseSettings): string {
-  return `${table(SETTING_NAMES.map((name) => [name, String(settings[name])]))}\n`;
+  return `${table(SETTING_NAMES.map((name) => [name, String(settings[name] ?? "none")]))}\n`;
 }
 
 type Options = { off: boolean; seconds?: string; mode?: string };
@@ -387,9 +394,15 @@ export async function runAdmin(args: readonly string[], io: AdminIo): Promise<nu
       if (!(SETTING_NAMES as readonly string[]).includes(name)) {
         throw usage(`Unknown setting ${name}; the settings are ${SETTING_NAMES.join(", ")}.`);
       }
-      if (!/^[1-9]\d*$/.test(value)) throw usage(`${name} must be a positive whole number; got ${value}.`);
+      // The long-lease cap is removed with `none`.
+      const none = name === "longLeaseLimitPerChip" && value === "none";
+      if (!none && !/^[1-9]\d*$/.test(value)) {
+        throw usage(
+          `${name} must be a positive whole number${name === "longLeaseLimitPerChip" ? " or none" : ""}; got ${value}.`,
+        );
+      }
       const settings = await adminRequest(socket, "PATCH", `${API_BASE_PATH}/settings`, LeaseSettingsSchema, {
-        [name]: Number(value),
+        [name]: none ? null : Number(value),
       });
       print(settings, formatSettings(settings));
     } else {

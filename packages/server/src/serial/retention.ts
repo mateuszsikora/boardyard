@@ -9,14 +9,19 @@ import { consoleLogger, type Logger } from "../log.ts";
 import { DISK_FLOOR_BYTES, DISK_RESUME_MARGIN_BYTES, freeBytesOf } from "./disk-guard.ts";
 
 const DAY_MS = 86_400_000;
-const DEFAULT_LIMITS = { maxAgeDays: 30, maxBytes: 2_000_000_000 };
+/** The defaults of the `logs.*` settings; `longLeaseMaxBytes` caps one board's log in a long lease (plan U27). */
+const DEFAULT_LIMITS = { maxAgeDays: 30, maxBytes: 2_000_000_000, longLeaseMaxBytes: 1_000_000_000 };
 
 export function retentionLimits(repo: Repository) {
   function limit(key: keyof typeof DEFAULT_LIMITS) {
     const value = repo.getSetting(`logs.${key}`);
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_LIMITS[key];
   }
-  return { maxAgeDays: limit("maxAgeDays"), maxBytes: limit("maxBytes") };
+  return {
+    maxAgeDays: limit("maxAgeDays"),
+    maxBytes: limit("maxBytes"),
+    longLeaseMaxBytes: limit("longLeaseMaxBytes"),
+  };
 }
 
 export class LogRetention {

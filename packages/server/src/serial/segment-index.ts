@@ -29,6 +29,8 @@ export interface SegmentIndex {
   list(leaseId: string, boardId: string): Segment[];
   add(leaseId: string, boardId: string, segment: Segment): void;
   finish(leaseId: string, boardId: string, seq: number, endedAt: Date, sizeBytes: number, loss?: Segment["loss"]): void;
+  /** Drops a segment whose file is deleted: a long lease's log past its cap (plan U27). */
+  remove(leaseId: string, boardId: string, seq: number): void;
 }
 
 /** The index in SQLite's `log_segment`. The lease must exist: a segment row is deleted with its lease. */
@@ -89,6 +91,13 @@ export class SqliteSegmentIndex implements SegmentIndex {
       .where(and(eq(logSegment.leaseId, leaseId), eq(logSegment.boardId, boardId), eq(logSegment.seq, seq)))
       .run();
   }
+
+  remove(leaseId: string, boardId: string, seq: number): void {
+    this.#db
+      .delete(logSegment)
+      .where(and(eq(logSegment.leaseId, leaseId), eq(logSegment.boardId, boardId), eq(logSegment.seq, seq)))
+      .run();
+  }
 }
 
 /** The index in memory, for tests and tools that have no database. */
@@ -118,5 +127,10 @@ export class MemorySegmentIndex implements SegmentIndex {
   ): void {
     const segment = this.#segments.get(JSON.stringify([leaseId, boardId]))?.find((s) => s.seq === seq);
     if (segment !== undefined) Object.assign(segment, { endedAt, sizeBytes, ...(loss && { loss }) });
+  }
+
+  remove(leaseId: string, boardId: string, seq: number): void {
+    const list = this.#segments.get(JSON.stringify([leaseId, boardId]));
+    if (list !== undefined) list.splice(0, list.length, ...list.filter((s) => s.seq !== seq));
   }
 }

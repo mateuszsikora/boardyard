@@ -119,7 +119,8 @@ describe("the admin socket", () => {
     const set = await admin(dataDir, "settings", "set", "leaseLimitPerToken", "1");
     expect(set.code).toBe(EXIT_CODES.ok);
     expect(set.stdout).toBe(
-      "maxDuration         7200\nticketTtl           60\nleaseLimitPerToken  1\nstarvationTimeout   300\n",
+      "maxDuration            7200\nticketTtl              60\nleaseLimitPerToken     1\nstarvationTimeout      300\n" +
+        "longLeaseMaxDuration   604800\nlongLeaseLimitPerChip  none\n",
     );
     const owner = TEST_PRINCIPAL.owner;
     expect(server.engine.requestLease(owner, { selector: { chip: "esp32c6" } }).kind).toBe("lease");
@@ -132,7 +133,21 @@ describe("the admin socket", () => {
       ticketTtl: 60,
       leaseLimitPerToken: 1,
       starvationTimeout: 300,
+      longLeaseMaxDuration: 604_800,
+      longLeaseLimitPerChip: null,
     });
+  });
+
+  it("sets and removes the long-lease cap per chip", async () => {
+    const { dataDir } = await startTestServer();
+    const set = await admin(dataDir, "settings", "set", "longLeaseLimitPerChip", "2");
+    expect(set.code).toBe(EXIT_CODES.ok);
+    expect(set.stdout).toContain("longLeaseLimitPerChip  2\n");
+    const removed = await admin(dataDir, "settings", "set", "longLeaseLimitPerChip", "none");
+    expect(removed.stdout).toContain("longLeaseLimitPerChip  none\n");
+    const refused = await admin(dataDir, "settings", "set", "maxDuration", "none");
+    expect(refused.code).not.toBe(EXIT_CODES.ok);
+    expect(refused.stderr).toContain("maxDuration must be a positive whole number; got none.");
   });
 
   it("serves owner routes only", async () => {

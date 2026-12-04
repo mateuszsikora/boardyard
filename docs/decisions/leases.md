@@ -193,3 +193,35 @@ Status: decided (#26)
 A lease request that joins the queue emits `ticket.queued` with the ticket's ID, in the command that creates the ticket, so the owner's Queue view and the board list's queue lengths change as tickets arrive (plan U25), as they do when tickets leave. Like the other ticket events it carries the ticket's ID in the event row, so the ticket's owner and the farm owner see it. A request granted at once creates no ticket and emits none.
 
 **Rejected:** refetching the queue on a timer in the web UI, which the plan's live layer rules out, and which shows a new ticket only at the next poll.
+
+## The long-lease cap is one number of boards for every chip
+
+Status: decided (#28)
+
+`longLeaseLimitPerChip` is one optional number that applies to each chip on its own: long leases may hold at most that many boards of a chip at once, counted in boards, so a long lease of two C6 boards counts two. It is absent (no cap) by default, as plan R10 settles. A long request is refused `long_lease_limit` when no assignment of matchable boards could serve it even in time while taking at most the room of each chip, counting the boards of one chip that its items need together (two C6 items under a cap of one are refused whether the boards are free or busy); otherwise it is allocated or queued as any request. A waiting long ticket is offered only boards of chips with room, so a queued long ticket never takes the cap past its value, and one that the cap leaves no assignment for (queued before the cap was set or lowered) is left out of the queue pass: it reserves no board while it starves. Boards without a chip (generic serial) are not capped.
+
+**Rejected:** a cap per chip family or a map of chip to cap, because one board per chip is the common farm and a single number already says "leave some boards for short tests". **Rejected:** counting long leases instead of boards, because the point of the cap is boards left for normal leases. **Rejected:** refusing a long request whenever any matching chip is at the cap, because a request for any C6 or C3 can still be served by the chip with room.
+
+## A long lease's until counts from its grant and may move both ways
+
+Status: decided (#28)
+
+`until` may be at most `longLeaseMaxDuration` (default 7 days, at most 30 days) after the lease's grant, at the request counted from the request, and not after the token's expiry. A renewal checks the new `until` against the same limit counted from the grant, so extensions never make the lease longer than the maximum in total ("`until` can be extended up to that limit", docs/spec.md); it may also move `until` earlier. A long ticket still waiting at its `until` expires (`ticket_expired`, reason `until`), since its lease would be over at once; a queue pass expires one whose `until` passed while the server was down before it could be granted.
+
+**Rejected:** a limit counted from the renewal, because a lease renewed every day would never end. **Rejected:** granting a long ticket past its `until` and ending the lease at once, because the board would go through a cleanup for nothing.
+
+## A long lease granted from a ticket has a claim window
+
+Status: decided (#28)
+
+A long lease has no idle deadline, but one granted from the queue keeps its request's `idleTimeout` as the claim window until the first call that names it (plan KTD11), and ends `expired_idle` if nobody claims it. The claim sets `idle_timeout` and `idle_expires_at` to null. A long lease granted at once is claimed by its request and has neither from the start. Without the window, a long ticket whose agent gave up would hold a board until its `until`, which may be days away.
+
+**Rejected:** no idle deadline from the grant, for the reason above.
+
+## The long-lease log cap applies to each board's log and keeps the newest segment
+
+Status: decided (#28)
+
+The cap of a long lease's log (`logs.longLeaseMaxBytes`, default 1 GB) applies to each board's log in the lease, which is the unit the writer, the reader and the cursors already work on; a lease of several boards may use that much per board. Past it, the writer deletes the oldest closed segments after the first (the start of the test, docs/spec.md) and never the newest, and a `gap` marker names every segment deleted so far. A writer opened again after a restart counts the segments an earlier run deleted from the gap after the first segment in the index, without their sizes. The marker is appended to the current segment without the rotation check, so a cap smaller than a few segments cannot make the writer rotate and trim in a loop.
+
+**Rejected:** one cap shared by all boards of the lease, because the writers of a lease are independent and one board's chatter would delete another board's log. **Rejected:** deleting the newest closed segment when the cap is passed at the close, because it holds the end of the test, which is what an agent reads first.

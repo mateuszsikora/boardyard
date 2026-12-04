@@ -4,9 +4,10 @@ import { FakeClock } from "../../src/clock.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
+import { logCapOf } from "../../src/serial/lease-recordings.ts";
 import { readLog } from "../../src/serial/log-reader.ts";
 import { SqliteSegmentIndex } from "../../src/serial/segment-index.ts";
-import { eventually, startTestServer } from "../helpers.ts";
+import { eventually, startTestServer, TEST_PRINCIPAL } from "../helpers.ts";
 
 const tty = "/dev/ttyACM0";
 
@@ -159,4 +160,28 @@ it("opens the lease's port only once the healthcheck has given the board's conso
   giveBack();
   expect((await server.recordings.readyPort(leaseId, boardId))?.state).toBe("open");
   expect(transports.isOpen(tty)).toBe(true);
+});
+
+it("caps the log of a long lease with logs.longLeaseMaxBytes, read at each use, and no other lease's", async () => {
+  const transports = new FakeTransports();
+  const { server } = await start(transports);
+  const { leaseId } = await grantLease(server.url);
+  expect(logCapOf(server.repo, leaseId)).toBeUndefined();
+  server.engine.releaseLease(TEST_PRINCIPAL.owner, leaseId);
+  await server.engine.settled();
+  const response = await fetch(`${server.url}/api/v1/leases`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      selector: { chip: "esp32c6" },
+      mode: "long",
+      until: new Date(Date.now() + 3_600_000).toISOString(),
+    }),
+  });
+  const grant = LeaseRequestResultSchema.parse(await response.json());
+  if (grant.kind !== "lease") throw new Error("expected a lease");
+  const cap = logCapOf(server.repo, grant.lease.id);
+  expect(cap?.()).toBe(1_000_000_000);
+  server.repo.setSetting("logs.longLeaseMaxBytes", 5_000_000, new Date());
+  expect(cap?.()).toBe(5_000_000);
 });

@@ -23,7 +23,7 @@ import { type Auth, authResolver, createAuth, credentialCheck, loadAuthSecret } 
 import { adminSocketResolver, nobodyResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { LoginLimiter, type LoginLimitOptions } from "./auth/rate-limit.ts";
 import { AllowedHosts } from "./auth/request-guard.ts";
-import { TokenService, tokenOwnerCheck } from "./auth/tokens.ts";
+import { TokenService, tokenExpiry, tokenOwnerCheck } from "./auth/tokens.ts";
 import { WsRegistry } from "./auth/ws-registry.ts";
 import { activeLeaseOf, BoardRegistry } from "./boards/registry.ts";
 import { BoardActions } from "./cleanup/board-actions.ts";
@@ -668,6 +668,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     // A token's request authenticated just before the token ended creates no lease or ticket after it. Not with an
     // injected resolver: its token principals (tests of other features) have no key.
     if (options.resolve === undefined) engine.setOwnerCheck(tokenOwnerCheck);
+    // A long lease's until may not pass its token's expiry (plan U27).
+    engine.setOwnerExpiry(tokenExpiry);
     tokenService.start();
     let boundPort = config.port;
 

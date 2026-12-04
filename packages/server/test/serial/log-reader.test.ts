@@ -1,7 +1,8 @@
 // Session logs written and read back (plan U8, R7, R14, KTD7): timestamps, cursors, times, limits, segment
-// rotation, restart markers, the disk guard's gap markers, and the SQLite segment index.
+// rotation, restart markers, the disk guard's gap markers, the SQLite segment index, and the cap of a long lease's
+// log (plan U27).
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type FileHandle, open as openFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LogEntry, LogRead } from "@boardyard/shared";
@@ -13,7 +14,13 @@ import { lease } from "../../src/db/schema.ts";
 import { DiskGuard } from "../../src/serial/disk-guard.ts";
 import { decodeSegmentHeader, encodeData, SEGMENT_HEADER_BYTES } from "../../src/serial/log-format.ts";
 import { MAX_HOLD_BYTES, MAX_LINE_BYTES, type ReadLogOptions, readLog } from "../../src/serial/log-reader.ts";
-import { openSessionLog, RESTART_DETAIL, type SessionLogOptions } from "../../src/serial/log-writer.ts";
+import {
+  logDirectory,
+  openSessionLog,
+  RESTART_DETAIL,
+  type SessionLogOptions,
+  segmentFileName,
+} from "../../src/serial/log-writer.ts";
 import { MemorySegmentIndex, type SegmentIndex, SqliteSegmentIndex } from "../../src/serial/segment-index.ts";
 import { tempDir } from "../db/helpers.ts";
 
@@ -694,5 +701,70 @@ describe("SqliteSegmentIndex", () => {
     } finally {
       opened.close();
     }
+  });
+});
+
+describe("the cap of a long lease's log", () => {
+  it("deletes the oldest segments except the first once the log passes the cap, with a gap marker", async () => {
+    // Segments of four 40-byte lines; the cap holds about four segments.
+    const { index, open, read, dataDir } = setup({ segmentBytes: 256, maxBytes: () => 1000 });
+    const log = await open();
+    for (let i = 0; i < 40; i++) {
+      log.write("rx", text(`line-${String(i).padStart(2, "0")}-${"x".repeat(30)}\n`));
+      await log.flush();
+    }
+    await log.close();
+    const segments = index.list(LEASE, BOARD);
+    expect(segments[0]?.seq).toBe(1);
+    expect(segments.length).toBeGreaterThan(2);
+    expect(segments.length).toBeLessThan(8);
+    expect(segments.reduce((sum, segment) => sum + segment.sizeBytes, 0)).toBeLessThanOrEqual(1000);
+    const kept = new Set(segments.map((segment) => segment.seq));
+    for (let seq = 1; seq <= (segments.at(-1)?.seq ?? 0); seq++) {
+      expect(existsSync(join(dataDir, logDirectory(LEASE, BOARD), segmentFileName(seq)))).toBe(kept.has(seq));
+    }
+    const entries = texts(lines(await read({ limit: 1000 })));
+    expect(entries[0]?.startsWith("rx:line-00")).toBe(true);
+    expect(entries).toContain("[gap]");
+    expect(entries.at(-1)?.startsWith("rx:line-39")).toBe(true);
+    expect(lines(await read({ limit: 1000 })).find((entry) => entry.kind === "marker")).toMatchObject({
+      detail: expect.stringMatching(/^log cap of 1000 bytes reached; segments? 2.* deleted, the first segment kept$/),
+    });
+  });
+
+  it("names the segments an earlier server run deleted in the gap marker of the next run", async () => {
+    const { open, read } = setup({ segmentBytes: 256, maxBytes: () => 1000 });
+    const line = (i: number) => text(`line-${String(i).padStart(2, "0")}-${"x".repeat(30)}\n`);
+    const first = await open();
+    for (let i = 0; i < 40; i++) {
+      first.write("rx", line(i));
+      await first.flush();
+    }
+    await first.close();
+    const second = await open({ runId: "run-b" });
+    for (let i = 40; i < 80; i++) {
+      second.write("rx", line(i));
+      await second.flush();
+    }
+    await second.close();
+    const markers = lines(await read({ limit: 1000 })).flatMap((entry) =>
+      entry.kind === "marker" && entry.marker === "gap" ? [entry.detail ?? ""] : [],
+    );
+    // The last marker counts from segment 2, and without a size: the earlier run's segments are gone with theirs.
+    expect(markers.at(-1)).toMatch(
+      /^log cap of 1000 bytes reached; segments 2 to \d+ deleted, the first segment kept$/,
+    );
+  });
+
+  it("keeps every segment without a cap", async () => {
+    const { index, open } = setup({ segmentBytes: 64 });
+    const log = await open();
+    for (let i = 0; i < 20; i++) {
+      log.write("rx", text(`line-${String(i).padStart(2, "0")}\n`));
+      await log.flush();
+    }
+    await log.close();
+    const seqs = index.list(LEASE, BOARD).map((segment) => segment.seq);
+    expect(seqs).toEqual(seqs.map((_, i) => i + 1));
   });
 });

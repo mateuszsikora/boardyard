@@ -1,7 +1,7 @@
 // The lease engine (plan U9): lease requests, allocation, the FIFO queue with boards reserved for a starving multi-item
-// ticket (plan U32), idle and maxDuration expiry, ticket heartbeats, ownership, the per-token limit, end reasons,
-// and the post-end sequence, all as scheduler commands (plan KTD2). Documented in
-// docs/features/leases-technical.md.
+// ticket (plan U32), idle and maxDuration expiry, long leases that end at `until` (plan U27), ticket heartbeats,
+// ownership, the per-token limit, end reasons, and the post-end sequence, all as scheduler commands (plan KTD2).
+// Documented in docs/features/leases-technical.md.
 
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -29,8 +29,18 @@ import type { Queryable, Repository } from "../db/repository.ts";
 import { board, boardSettings, lease, leaseItem, ticket, ticketItem } from "../db/schema.ts";
 import { boardStatusNotifies, leaseEndNotifies } from "../events/notifications.ts";
 import { TunnelActivity } from "./activity.ts";
-import { assignBoards, isAllocatable, isSatisfiable, noMatchingBoardError, planQueue } from "./allocator.ts";
+import {
+  assignBoards,
+  isAllocatable,
+  isAllocatableTo,
+  isMatchable,
+  isSatisfiable,
+  noMatchingBoardError,
+  planQueue,
+  type TicketFits,
+} from "./allocator.ts";
 import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
+import { assignUnderCap, checkUntil, hasRoom, longLeaseLimitError, longLeaseRoom, takeRoom } from "./long.ts";
 import { type CommandContext, Scheduler } from "./scheduler.ts";
 import { type LeaseSettings, readLeaseSettings } from "./settings.ts";
 import {
@@ -130,6 +140,9 @@ export type CancelledBy = "client" | "owner" | "token_revoked" | "token_expired"
  */
 export type OwnerCheck = (q: Queryable, owner: Owner) => void;
 
+/** When the token of `owner` expires, null when it does not (or the owner is no token); see `setOwnerExpiry`. */
+export type OwnerExpiry = (q: Queryable, owner: Owner) => Date | null;
+
 export type LeaseEngineOptions = {
   repo: Repository;
   clock?: Clock;
@@ -147,9 +160,17 @@ type LeaseRuntime = {
   activities: Map<symbol, RuntimeLeaseState>;
   state: RuntimeLeaseState;
   idleTimeoutMs: number | null;
-  /** Monotonic idle deadline; null while frozen (busy, power cycling) or for leases without one (hold). */
+  /**
+   * Monotonic idle deadline; null while frozen (busy, power cycling) or for leases without one (hold, and a long
+   * lease once claimed).
+   */
   idleDeadline: number | null;
+  /** Monotonic deadline of `maxDuration` (normal) or `until` (long); null for a hold or while deferred (plan KTD3). */
   hardDeadline: number | null;
+  /** The end reason at `hardDeadline`. */
+  hardReason: "expired_max" | "expired_until";
+  /** A long lease's `until`; null for other modes. */
+  until: Date | null;
   lastActivity: Date;
   /** Monotonic time activity was last written to SQLite. */
   writtenAt: number;
@@ -162,6 +183,10 @@ type TicketRuntime = {
   writtenAt: number;
   /** Monotonic time since when no matchable board could serve the ticket; null while it can. */
   unsatisfiableSince: number | null;
+  /** A long ticket's `until` as a monotonic deadline: the ticket expires when no board came by then (plan U27). */
+  untilDeadline: number | null;
+  /** A long ticket's `until`, to arm `untilDeadline` again when the clock synchronizes. */
+  until: Date | null;
 };
 
 const FROZEN: ReadonlySet<RuntimeLeaseState> = new Set(["busy", "power_cycling"]);
@@ -225,6 +250,7 @@ export class LeaseEngine {
   #grantsHeld = false;
   #cleanup: CleanupHandler;
   #ownerCheck: OwnerCheck = () => {};
+  #ownerExpiry: OwnerExpiry = () => null;
   #started = false;
   #stopped = false;
 
@@ -263,6 +289,14 @@ export class LeaseEngine {
   }
 
   /**
+   * Sets how the engine learns when a token expires, so a long lease's `until` never passes it (plan U27). None by
+   * default: then no token expires.
+   */
+  setOwnerExpiry(expiry: OwnerExpiry): void {
+    this.#ownerExpiry = expiry;
+  }
+
+  /**
    * Listens for lease starts: a new lease after its commit, before `ticket.granted` reaches event subscribers, and
    * every active lease when `start` rebuilds them. Register before `start` to get the restored ones.
    */
@@ -295,33 +329,32 @@ export class LeaseEngine {
       const withGrace = (deadline: number | null) =>
         deadline === null ? null : Math.max(deadline, ctx.mono + graceMs);
       for (const row of activeLeases(ctx.tx)) {
-        // TODO(owner): long leases (plan U27) must defer their `until` deadline the same way.
+        // A long lease ends at `until`, a time its client chose by a real clock: like `hard_expires_at`, it waits
+        // for the clock when the deadlines are deferred, and is armed again once the clock synchronizes.
+        const long = row.mode === "long";
+        const at = long ? row.until : row.mode === "normal" ? row.hardExpiresAt : null;
         const anchored = row.mode === "normal" ? this.#anchoredDeadline(row) : null;
-        const deferred =
-          options.deferAbsoluteDeadlines === true &&
-          row.mode === "normal" &&
-          row.hardExpiresAt !== null &&
-          anchored === null;
+        const deferred = options.deferAbsoluteDeadlines === true && at !== null && anchored === null;
+        // A long lease has an idle deadline only until it is claimed: its claim window (plan KTD11).
+        const idle = row.mode !== "hold" && row.idleTimeout !== null ? row.idleTimeout : null;
         const runtime: LeaseRuntime = {
           activities: new Map(),
           state: "active",
-          idleTimeoutMs: row.mode === "normal" && row.idleTimeout !== null ? row.idleTimeout * 1000 : null,
+          idleTimeoutMs: idle === null ? null : idle * 1000,
           // A null idle_expires_at on a normal lease was frozen by an operation the restart interrupted: the
           // lease gets a full idleTimeout from now.
           idleDeadline: withGrace(
-            row.mode !== "normal" || row.idleTimeout === null
-              ? null
-              : row.idleExpiresAt === null
-                ? ctx.mono + row.idleTimeout * 1000
-                : remaining(row.idleExpiresAt),
+            idle === null ? null : row.idleExpiresAt === null ? ctx.mono + idle * 1000 : remaining(row.idleExpiresAt),
           ),
-          hardDeadline: row.mode !== "normal" || deferred ? null : (anchored ?? remaining(row.hardExpiresAt)),
+          hardDeadline: deferred ? null : (anchored ?? remaining(at)),
+          hardReason: long ? "expired_until" : "expired_max",
+          until: long ? row.until : null,
           lastActivity: row.lastActivityAt ?? row.createdAt,
           writtenAt: ctx.mono,
         };
         ctx.commit(() => {
-          if (deferred && row.hardExpiresAt !== null) {
-            this.#deferredDeadlines.set(row.id, { at: row.hardExpiresAt, synchronized: row.hardExpiresSynced });
+          if (deferred && at !== null) {
+            this.#deferredDeadlines.set(row.id, { at, synchronized: long || row.hardExpiresSynced });
           }
           this.#addLeaseRuntime(row.id, runtime);
         });
@@ -337,6 +370,9 @@ export class LeaseEngine {
           lastHeartbeat: heartbeat,
           writtenAt: ctx.mono,
           unsatisfiableSince: null,
+          // An absolute time, without the grace: a ticket past it is not granted anyway (#grantQueue).
+          untilDeadline: remaining(row.until),
+          until: row.until,
         };
         ctx.commit(() => this.#addTicketRuntime(row.id, runtime));
         if (row.state === "waiting" && ticketSelectors(ctx.tx, row.id).length > 1) {
@@ -361,7 +397,8 @@ export class LeaseEngine {
 
   /**
    * Arms the absolute deadlines `start` deferred, from the wall clock as it is now (plan KTD3): a lease past its
-   * `hard_expires_at` ends `expired_max` as soon as the timers run, the earliest deadline first, each lease once.
+   * `hard_expires_at` ends `expired_max` (a long lease past its `until`, `expired_until`) as soon as the timers run,
+   * the earliest deadline first, each lease once.
    * Before `clockSynchronized`, a lease whose `hard_expires_at` a synchronized clock wrote is kept to be armed
    * again then. Returns how many leases it armed; a second call arms none.
    */
@@ -386,8 +423,9 @@ export class LeaseEngine {
    * The wall clock is synchronized (restart recovery calls it when the `synchronized` file appears): deadlines
    * written from now on are marked synchronized, and the restored leases `enforceAbsoluteDeadlines` armed from
    * the lagging clock, whose `hard_expires_at` a synchronized clock wrote in an earlier boot, are armed again from
-   * it, so they end at their real time; one already past ends `expired_max` at once. Returns how many it armed
-   * again.
+   * it, so they end at their real time; one already past ends `expired_max` at once. Every other long lease whose
+   * `until` is armed is armed again from it too, since this boot may have armed it from the lagging clock, and so
+   * is the `until` of every long ticket in the queue. Returns how many leases it armed again.
    */
   clockSynchronized(): number {
     this.#clockSynchronized = true;
@@ -396,16 +434,26 @@ export class LeaseEngine {
     for (const [leaseId, at] of this.#rearmOnSync) {
       if (this.#armFromWall(leaseId, at)) armed++;
     }
+    for (const [leaseId, runtime] of this.#leases) {
+      if (runtime.until === null || runtime.hardDeadline === null || this.#rearmOnSync.has(leaseId)) continue;
+      if (this.#armFromWall(leaseId, runtime.until)) armed++;
+    }
     this.#rearmOnSync.clear();
+    // A long ticket's `until` was armed from the clock as it was; the synchronized clock arms it again.
+    for (const [ticketId, runtime] of this.#tickets) {
+      if (runtime.until === null) continue;
+      runtime.untilDeadline = this.#clock.monotonic() + (runtime.until.getTime() - this.#clock.now().getTime());
+      this.#timers.set(`until:${ticketId}`, runtime.untilDeadline, () => this.#onTicketUntil(ticketId));
+    }
     return armed;
   }
 
-  /** Arms the `maxDuration` deadline of an active lease at the UTC time `at` by the wall clock now. */
+  /** Arms the absolute deadline (`maxDuration`, or a long lease's `until`) of an active lease at the UTC time `at`. */
   #armFromWall(leaseId: string, at: Date): boolean {
     const runtime = this.#leases.get(leaseId);
     if (runtime === undefined) return false;
     runtime.hardDeadline = this.#clock.monotonic() + (at.getTime() - this.#clock.now().getTime());
-    this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, "expired_max"));
+    this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, runtime.hardReason));
     return true;
   }
 
@@ -449,8 +497,9 @@ export class LeaseEngine {
       const wall = (mono: number) => new Date(ctx.now.getTime() + (mono - ctx.mono));
       let written = 0;
       for (const [leaseId, runtime] of this.#leases) {
+        // A long lease's `until` is the client's UTC time and stays as it was given.
         const deadlines = {
-          ...(runtime.hardDeadline === null
+          ...(runtime.hardDeadline === null || runtime.until !== null
             ? {}
             : { hardExpiresAt: wall(runtime.hardDeadline), ...this.#hardAnchor(runtime.hardDeadline) }),
           ...(runtime.idleDeadline === null ? {} : { idleExpiresAt: wall(runtime.idleDeadline) }),
@@ -492,9 +541,11 @@ export class LeaseEngine {
 
   /**
    * `POST /leases`: a lease at once when free boards match every item (201), else a ticket at the end of the
-   * queue (202). Refuses `no_matching_board` when no matchable boards could ever serve the items together,
-   * `lease_limit` when a token already holds `leaseLimitPerToken` leases and queued tickets, and `mode: long`
-   * until long leases exist (plan U27).
+   * queue (202). Refuses `no_matching_board` when no matchable boards could ever serve the items together, and
+   * `lease_limit` when a token already holds `leaseLimitPerToken` leases and queued tickets. A long request (plan
+   * U27) is allocated the same way; its `until` must pass `checkUntil` (`invalid_request` otherwise), and under an
+   * owner-set per-chip cap it gets only boards of chips with room: it is refused `long_lease_limit`, instead of
+   * queueing, when only boards of chips at the cap could serve it.
    *
    * With `idempotencyKey` (plan KTD11), the key is stored with the lease or ticket in the same transaction, per
    * owner, for IDEMPOTENCY_KEY_TTL_MS. A request that repeats a stored key gets that lease or ticket back as it is
@@ -504,12 +555,7 @@ export class LeaseEngine {
   requestLease(owner: Owner, input: LeaseRequestInput, options: LeaseRequestOptions = {}): LeaseRequestOutcome {
     this.#assertRunning();
     const request = parseRequest(input);
-    if (request.mode === "long") {
-      throw new BoardyardError("invalid_request", {
-        message: "Long leases are not supported by this server yet; request mode normal.",
-        details: { field: "mode" },
-      });
-    }
+    const until = request.mode === "long" && request.until !== undefined ? new Date(request.until) : null;
     const selectors = leaseRequestItems(request);
     const key = options.idempotencyKey;
     const hash = key === undefined ? null : requestHash(request);
@@ -540,15 +586,42 @@ export class LeaseEngine {
             });
           }
         }
+        if (until !== null) {
+          checkUntil(until, {
+            now: ctx.now,
+            start: ctx.now,
+            maxSeconds: settings.longLeaseMaxDuration,
+            tokenExpiresAt: this.#ownerExpiry(ctx.tx, owner),
+          });
+        }
         const boards = loadBoards(ctx.tx);
         if (!isSatisfiable(selectors, boards)) throw noMatchingBoardError(selectors, boards);
-        const assignment = assignBoards(selectors, boards, isAllocatable);
+        const room = until === null ? null : longLeaseRoom(boards, settings.longLeaseLimitPerChip);
+        // Under the cap, a long request that the matchable boards could not serve even in time, counting the boards
+        // of each chip its items need together, is refused instead of queueing a ticket that could never be granted.
+        if (room !== null && settings.longLeaseLimitPerChip !== null) {
+          if (assignUnderCap(selectors, boards, isMatchable, room) === null) {
+            throw longLeaseLimitError(settings.longLeaseLimitPerChip, room);
+          }
+        }
+        const preferred = assignBoards(
+          selectors,
+          boards,
+          (candidate, selector) => isAllocatable(candidate, selector) && hasRoom(room, candidate),
+        );
+        // The preferred boards may take more of one chip than its room while another choice would not.
+        const assignment =
+          room === null || preferred === null || takeRoom(new Map(room), preferred, boards)
+            ? preferred
+            : assignUnderCap(selectors, boards, isAllocatable, room);
         const outcome =
           assignment !== null
             ? {
                 kind: "lease" as const,
                 id: this.#createLease(ctx, settings, {
                   owner,
+                  mode: request.mode,
+                  until,
                   idleTimeout: request.idleTimeout,
                   label: request.label ?? null,
                   ticketId: null,
@@ -601,21 +674,53 @@ export class LeaseEngine {
     return this.#leaseView(leaseId);
   }
 
-  /** `POST /leases/:id/renew`: activity, written at once, and a `lease.renewed` event. */
+  /**
+   * `POST /leases/:id/renew`: activity, written at once, and a `lease.renewed` event. With `until`, on a long lease
+   * only (plan U27), moves its end: later or earlier, within `checkUntil` counted from the grant; `invalid_request`
+   * otherwise, and on a lease of another mode.
+   */
   renewLease(owner: Owner, leaseId: string, body: { until?: string } = {}): LeaseView {
     this.#assertRunning();
-    if (body.until !== undefined) {
-      throw new BoardyardError("invalid_request", {
-        message: "until can only be renewed on a long lease, and this server has none yet.",
-        details: { field: "until" },
-      });
-    }
     this.#scheduler.run("renewLease", (ctx) => {
-      this.#checkLease(ctx.tx, owner, leaseId);
+      const row = this.#checkLease(ctx.tx, owner, leaseId);
+      let until = row.until;
+      if (body.until !== undefined) {
+        if (row.mode !== "long") {
+          throw new BoardyardError("invalid_request", {
+            message: `until can only be renewed on a long lease; this lease is mode ${row.mode}.`,
+            details: { field: "until" },
+          });
+        }
+        const moved = new Date(body.until);
+        checkUntil(moved, {
+          now: ctx.now,
+          start: row.createdAt,
+          maxSeconds: this.#settings(ctx.tx).longLeaseMaxDuration,
+          tokenExpiresAt: this.#ownerExpiry(ctx.tx, owner),
+        });
+        ctx.tx.update(lease).set({ until: moved }).where(eq(lease.id, leaseId)).run();
+        ctx.commit(() => this.#moveUntil(leaseId, moved));
+        until = moved;
+      }
       const { idleExpiresAt } = this.#writeActivity(ctx, leaseId, { claim: true });
-      ctx.emit({ type: "lease.renewed", leaseId, data: { leaseId, idleExpiresAt: iso(idleExpiresAt), until: null } });
+      ctx.emit({
+        type: "lease.renewed",
+        leaseId,
+        data: { leaseId, idleExpiresAt: iso(idleExpiresAt), until: iso(until) },
+      });
     });
     return this.#leaseView(leaseId);
+  }
+
+  /** Moves the `until` of an active long lease in memory, and its timer unless the deadline waits for the clock. */
+  #moveUntil(leaseId: string, until: Date): void {
+    const runtime = this.#leases.get(leaseId);
+    if (runtime === undefined) return;
+    runtime.until = until;
+    const deferred = this.#deferredDeadlines.get(leaseId);
+    if (deferred !== undefined) deferred.at = until;
+    else this.#armFromWall(leaseId, until);
+    if (this.#rearmOnSync.has(leaseId)) this.#rearmOnSync.set(leaseId, until);
   }
 
   /** `DELETE /leases/:id`: ends the lease `released`. A second release is answered `lease_ended`, reason `released`. */
@@ -901,6 +1006,9 @@ export class LeaseEngine {
     settings: LeaseSettings,
     spec: {
       owner: Owner;
+      mode: "normal" | "long";
+      /** A long lease's end; null for a normal one. */
+      until: Date | null;
       idleTimeout: number;
       label: string | null;
       ticketId: string | null;
@@ -909,25 +1017,29 @@ export class LeaseEngine {
     },
   ): string {
     const id = this.#newId("lease");
-    const idleMs = spec.idleTimeout * 1000;
+    const long = spec.mode === "long" && spec.until !== null;
+    // A long lease has no idle deadline once claimed; until then idleTimeout is its claim window (plan KTD11).
+    const idleMs = long && spec.claimed ? null : spec.idleTimeout * 1000;
     const maxMs = settings.maxDuration * 1000;
+    const hardMs = long ? (spec.until as Date).getTime() - ctx.now.getTime() : maxMs;
     ctx.tx
       .insert(lease)
       .values({
         id,
         ownerKind: spec.owner.kind,
         ownerName: spec.owner.name,
-        mode: "normal",
+        mode: long ? "long" : "normal",
         label: spec.label,
         ticketId: spec.ticketId,
-        idleTimeout: spec.idleTimeout,
-        maxDuration: settings.maxDuration,
+        idleTimeout: idleMs === null ? null : spec.idleTimeout,
+        maxDuration: long ? null : settings.maxDuration,
         createdAt: ctx.now,
         claimedAt: spec.claimed ? ctx.now : null,
         lastActivityAt: ctx.now,
-        idleExpiresAt: new Date(ctx.now.getTime() + idleMs),
-        hardExpiresAt: new Date(ctx.now.getTime() + maxMs),
-        ...this.#hardAnchor(ctx.mono + maxMs),
+        idleExpiresAt: idleMs === null ? null : new Date(ctx.now.getTime() + idleMs),
+        ...(long
+          ? { until: spec.until }
+          : { hardExpiresAt: new Date(ctx.now.getTime() + maxMs), ...this.#hardAnchor(ctx.mono + maxMs) }),
       })
       .run();
     ctx.tx
@@ -947,8 +1059,10 @@ export class LeaseEngine {
       activities: new Map(),
       state: "active",
       idleTimeoutMs: idleMs,
-      idleDeadline: ctx.mono + idleMs,
-      hardDeadline: ctx.mono + maxMs,
+      idleDeadline: idleMs === null ? null : ctx.mono + idleMs,
+      hardDeadline: ctx.mono + hardMs,
+      hardReason: long ? "expired_until" : "expired_max",
+      until: long ? spec.until : null,
       lastActivity: ctx.now,
       writtenAt: ctx.mono,
     };
@@ -972,7 +1086,7 @@ export class LeaseEngine {
     this.#leases.set(leaseId, runtime);
     this.#armIdle(leaseId);
     if (runtime.hardDeadline !== null) {
-      this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, "expired_max"));
+      this.#timers.set(`max:${leaseId}`, runtime.hardDeadline, () => this.#expire(leaseId, runtime.hardReason));
     }
   }
 
@@ -995,7 +1109,7 @@ export class LeaseEngine {
     this.#expire(leaseId, "expired_idle");
   }
 
-  #expire(leaseId: string, reason: "expired_idle" | "expired_max"): void {
+  #expire(leaseId: string, reason: "expired_idle" | "expired_max" | "expired_until"): void {
     if (this.#stopped) return;
     this.#scheduler.run("expireLease", (ctx) => {
       const row = getLease(ctx.tx, leaseId);
@@ -1024,10 +1138,28 @@ export class LeaseEngine {
 
   /**
    * Activity written in this command: `last_activity_at`, `idle_expires_at`, and `claimed_at` when `claim` and
-   * the lease is unclaimed. Returns the new idle deadline in UTC (null when the lease has none or it is frozen).
+   * the lease is unclaimed. Claiming a long lease ends its claim window: its `idle_timeout` and idle deadline become
+   * null (plan U27). Returns the new idle deadline in UTC (null when the lease has none or it is frozen).
    */
   #writeActivity(ctx: CommandContext, leaseId: string, options: { claim: boolean }): { idleExpiresAt: Date | null } {
     const runtime = this.#leases.get(leaseId);
+    if (options.claim && runtime !== undefined && runtime.until !== null && runtime.idleTimeoutMs !== null) {
+      const claimed = ctx.tx
+        .update(lease)
+        .set({ claimedAt: ctx.now, lastActivityAt: ctx.now, idleTimeout: null, idleExpiresAt: null })
+        .where(and(eq(lease.id, leaseId), isNull(lease.claimedAt)))
+        .run().changes;
+      if (claimed > 0) {
+        ctx.commit(() => {
+          runtime.idleTimeoutMs = null;
+          runtime.idleDeadline = null;
+          runtime.lastActivity = ctx.now;
+          runtime.writtenAt = ctx.mono;
+          this.#timers.clear(`idle:${leaseId}`);
+        });
+        return { idleExpiresAt: null };
+      }
+    }
     const idleMs = runtime?.idleTimeoutMs ?? null;
     const frozen = runtime !== undefined && FROZEN.has(runtime.state);
     const idleExpiresAt = idleMs === null || frozen ? null : new Date(ctx.now.getTime() + idleMs);
@@ -1228,37 +1360,79 @@ export class LeaseEngine {
    */
   #grantQueue(ctx: CommandContext): void {
     if (this.#grantsHeld) return;
-    const rows = queuedTickets(ctx.tx).filter((row) => row.state === "waiting" || row.state === "starving");
-    // Reservations belong to queued tickets and leave with them (#endTicket), so an empty queue has none to clear.
-    if (rows.length === 0) return;
-    const tickets = rows.map((row) => ({
-      row,
-      selectors: ticketSelectors(ctx.tx, row.id),
-      starving: row.state === "starving",
-      reserved: row.state === "starving" ? ticketReservations(ctx.tx, row.id) : [],
-    }));
-    const plan = planQueue(
-      tickets.map(({ row, selectors, starving, reserved }) => ({ id: row.id, selectors, starving, reserved })),
-      loadBoards(ctx.tx),
-    );
-    // Reservations go first: a granted ticket's are cleared before its boards are leased.
-    this.#writeReservations(ctx, plan.reservation);
     let settings: LeaseSettings | undefined;
-    for (const { row, selectors } of tickets) {
-      const assignment = plan.grants.get(row.id);
-      if (assignment === undefined) continue;
-      settings ??= this.#settings(ctx.tx);
-      const leaseId = this.#createLease(ctx, settings, {
-        owner: ownerOf(row),
-        idleTimeout: row.idleTimeout,
-        label: row.label,
-        ticketId: row.id,
-        claimed: false,
-        items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
+    /** Long tickets the per-chip cap keeps waiting in this command: they get no board and reserve none. */
+    const overCap = new Set<string>();
+    for (;;) {
+      const queued = queuedTickets(ctx.tx).filter((row) => row.state === "waiting" || row.state === "starving");
+      // A long ticket whose until has passed (while the server was down, or before its timer ran) expires instead
+      // of getting a lease that would end at once and send its boards through a cleanup for nothing.
+      const rows = queued.filter((row) => {
+        if (row.mode !== "long" || row.until === null || row.until.getTime() > ctx.now.getTime()) return true;
+        this.#endTicket(ctx, row, "expired", "ticket_expired", "until");
+        ctx.emit({ type: "ticket.expired", ticketId: row.id, data: { ticketId: row.id } });
+        return false;
       });
-      ctx.tx.update(ticket).set({ state: "granted", leaseId }).where(eq(ticket.id, row.id)).run();
-      ctx.emit({ type: "ticket.granted", ticketId: row.id, leaseId, data: { ticketId: row.id, leaseId } });
-      ctx.commit(() => this.#dropTicketRuntime(row.id));
+      // Reservations belong to queued tickets and leave with them (#endTicket), so an empty queue has none to clear.
+      if (rows.length === 0) return;
+      settings ??= this.#settings(ctx.tx);
+      const tickets = rows.map((row) => ({
+        row,
+        selectors: ticketSelectors(ctx.tx, row.id),
+        starving: row.state === "starving",
+        reserved: row.state === "starving" ? ticketReservations(ctx.tx, row.id) : [],
+      }));
+      const boards = loadBoards(ctx.tx);
+      // Under the per-chip cap, a long ticket gets only boards of chips with room (plan U27). One that the cap
+      // leaves no assignment for, even in time (counting the boards of each chip its items need together), gets no
+      // board and reserves none: it waits for a long lease to end or for the cap to change.
+      const room = longLeaseRoom(boards, settings.longLeaseLimitPerChip);
+      const long = new Set(rows.filter((row) => row.mode === "long").map((row) => row.id));
+      if (room !== null) {
+        for (const { row, selectors } of tickets) {
+          if (long.has(row.id) && assignUnderCap(selectors, boards, isMatchable, room) === null) overCap.add(row.id);
+        }
+      }
+      const fits: TicketFits = (candidate, selector, ticketId) =>
+        isAllocatableTo(candidate, selector, ticketId) &&
+        (!long.has(ticketId) || (!overCap.has(ticketId) && hasRoom(room, candidate)));
+      // A ticket the cap keeps waiting is left out of the pass, so as a starving ticket it holds no reservation and
+      // does not keep a younger starving ticket from reserving.
+      const plan = planQueue(
+        tickets
+          .filter(({ row }) => !overCap.has(row.id))
+          .map(({ row, selectors, starving, reserved }) => ({ id: row.id, selectors, starving, reserved })),
+        boards,
+        fits,
+      );
+      // Reservations go first: a granted ticket's are cleared before its boards are leased.
+      this.#writeReservations(ctx, plan.reservation);
+      let replan = false;
+      for (const { row, selectors } of tickets) {
+        const assignment = plan.grants.get(row.id);
+        if (assignment === undefined) continue;
+        // Two long tickets of one pass can together pass the cap that each fits alone: the later one waits.
+        if (long.has(row.id) && !takeRoom(room, assignment, boards)) {
+          overCap.add(row.id);
+          replan = true;
+          continue;
+        }
+        const leaseId = this.#createLease(ctx, settings, {
+          owner: ownerOf(row),
+          mode: row.mode,
+          until: row.until,
+          idleTimeout: row.idleTimeout,
+          label: row.label,
+          ticketId: row.id,
+          claimed: false,
+          items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
+        });
+        ctx.tx.update(ticket).set({ state: "granted", leaseId }).where(eq(ticket.id, row.id)).run();
+        ctx.emit({ type: "ticket.granted", ticketId: row.id, leaseId, data: { ticketId: row.id, leaseId } });
+        ctx.commit(() => this.#dropTicketRuntime(row.id));
+      }
+      // The boards a skipped long ticket was planned for may serve a younger ticket.
+      if (!replan) return;
     }
   }
 
@@ -1338,8 +1512,9 @@ export class LeaseEngine {
         ownerName: owner.name,
         state: "waiting",
         queueOrder: nextQueueOrder(ctx.tx),
-        mode: "normal",
+        mode: request.mode,
         idleTimeout: request.idleTimeout,
+        until: request.until === undefined ? null : new Date(request.until),
         label: request.label ?? null,
         createdAt: ctx.now,
         lastHeartbeatAt: heartbeat,
@@ -1355,6 +1530,9 @@ export class LeaseEngine {
       lastHeartbeat: heartbeat,
       writtenAt: ctx.mono,
       unsatisfiableSince: null,
+      untilDeadline:
+        request.until === undefined ? null : ctx.mono + (new Date(request.until).getTime() - ctx.now.getTime()),
+      until: request.until === undefined ? null : new Date(request.until),
     };
     ctx.commit(() => this.#addTicketRuntime(id, runtime));
     if (selectors.length > 1) {
@@ -1388,11 +1566,27 @@ export class LeaseEngine {
     if (runtime.heartbeatDeadline !== null) {
       this.#timers.set(`ttl:${ticketId}`, runtime.heartbeatDeadline, () => this.#onHeartbeatTimer(ticketId));
     }
+    if (runtime.untilDeadline !== null) {
+      this.#timers.set(`until:${ticketId}`, runtime.untilDeadline, () => this.#onTicketUntil(ticketId));
+    }
+  }
+
+  /** A long ticket still waiting at its `until` expires (`ticket.expired`, reason `until`): its lease would be over. */
+  #onTicketUntil(ticketId: string): void {
+    if (this.#stopped || !this.#tickets.has(ticketId)) return;
+    this.#scheduler.run("expireTicketUntil", (ctx) => {
+      const row = getTicket(ctx.tx, ticketId);
+      if (row === undefined || !isQueued(row.state)) return;
+      this.#endTicket(ctx, row, "expired", "ticket_expired", "until");
+      ctx.emit({ type: "ticket.expired", ticketId, data: { ticketId } });
+      if (row.state === "starving") this.#afterBoardsChanged(ctx);
+    });
   }
 
   #dropTicketRuntime(ticketId: string): void {
     this.#tickets.delete(ticketId);
     this.#timers.clear(`ttl:${ticketId}`);
+    this.#timers.clear(`until:${ticketId}`);
     this.#timers.clear(`unsat:${ticketId}`);
     this.#timers.clear(`starve:${ticketId}`);
   }
@@ -1496,9 +1690,11 @@ export class LeaseEngine {
             ? null
             : this.#wall(runtime.idleDeadline),
       hardExpiresAt:
-        runtime === undefined || runtime.hardDeadline === null
-          ? iso(row.hardExpiresAt)
-          : this.#wall(runtime.hardDeadline),
+        row.mode !== "normal"
+          ? null
+          : runtime === undefined || runtime.hardDeadline === null
+            ? iso(row.hardExpiresAt)
+            : this.#wall(runtime.hardDeadline),
       until: iso(row.until),
       items: leaseItems(this.#repo.db, leaseId).map((item) => ({
         ...item,
@@ -1594,6 +1790,12 @@ function ticketEndedError(row: TicketRow): BoardyardError {
   if (row.state === "unsatisfiable") {
     return new BoardyardError("no_matching_board", {
       message: "The ticket ended: no board could serve it for 60 s.",
+    });
+  }
+  if (row.endReason === "until") {
+    return new BoardyardError("ticket_expired", {
+      reason: "until",
+      message: "The ticket expired: its until passed before a board was free.",
     });
   }
   return new BoardyardError("ticket_expired");

@@ -1,8 +1,9 @@
-// The Settings view (plan U25; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections. The lease
-// defaults, editable within LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only
-// (re-checking it comes with automatic power verification after 1.0); and the session logs' disk use with their
-// retention limits; and the host's health: the thresholds of its disk and temperature notifications, what it reads
-// now, and the daily version check. Later versions add their own sections (long leases, backup).
+// The Settings view (plan U25, U27; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections. The
+// lease defaults and the long-lease settings (the longest long lease and the optional per-chip cap), editable within
+// LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only (re-checking it comes with
+// automatic power verification after 1.0); the session logs' disk use with their retention limits and the cap of a
+// long lease's log; and the host's health: the thresholds of its disk and temperature notifications, what it reads
+// now, and the daily version check. Later versions add their own sections (backup).
 
 import {
   HOST_THRESHOLD_BOUNDS,
@@ -10,6 +11,7 @@ import {
   type HostStatus,
   LEASE_SETTING_MAX,
   type LeaseSettings,
+  type LeaseSettingsUpdate,
   type LogUsage,
   type Slot,
 } from "@boardyard/shared";
@@ -25,14 +27,18 @@ import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
 import { formatBytes, formatDuration, formatTime } from "../lib/format.ts";
 
-/** The lease settings the form edits, with what each means and how it is shown. */
-export const LEASE_FIELDS: {
+type SettingField = {
   key: keyof LeaseSettings;
   label: string;
   unit: string;
   help: string;
   describe: (value: number) => string;
-}[] = [
+  /** Left empty, the setting is null: no limit. */
+  optional?: boolean;
+};
+
+/** The lease settings the form edits, with what each means and how it is shown. */
+export const LEASE_FIELDS: SettingField[] = [
   {
     key: "maxDuration",
     label: "Longest lease",
@@ -63,41 +69,76 @@ export const LEASE_FIELDS: {
   },
 ];
 
-/** The value of a field, or why it is refused: a whole number from 1 to the field's maximum. */
-export function checkSetting(key: keyof LeaseSettings, text: string): { value: number } | { error: string } {
+/** The long-lease settings (plan U27): the longest long lease and the optional cap per chip. */
+export const LONG_LEASE_FIELDS: SettingField[] = [
+  {
+    key: "longLeaseMaxDuration",
+    label: "Longest long lease",
+    unit: "s",
+    help: "A long lease's end (until) may be at most this long after it was granted, extensions included.",
+    describe: formatDuration,
+  },
+  {
+    key: "longLeaseLimitPerChip",
+    label: "Long leases per chip",
+    unit: "boards",
+    help: "How many boards of one chip long leases may hold at once; a long request over it is refused (long_lease_limit) instead of waiting. Empty: no limit.",
+    describe: (value) => `${value} at once`,
+    optional: true,
+  },
+];
+
+/**
+ * The value of a field, or why it is refused: a whole number from 1 to the field's maximum, or null for an empty
+ * optional field.
+ */
+export function checkSetting(
+  key: keyof LeaseSettings,
+  text: string,
+  optional = false,
+): { value: number | null } | { error: string } {
   const max = LEASE_SETTING_MAX[key];
+  if (optional && text.trim() === "") return { value: null };
   const value = Number(text.trim());
   if (text.trim() === "" || !Number.isInteger(value) || value < 1 || value > max) {
-    return { error: `A whole number from 1 to ${max.toLocaleString("en-US")}.` };
+    return {
+      error: `A whole number from 1 to ${max.toLocaleString("en-US")}${optional ? ", or empty for no limit" : ""}.`,
+    };
   }
   return { value };
 }
 
-function LeaseDefaults({ settings }: { settings: LeaseSettings }) {
+function SettingsForm({
+  settings,
+  fields,
+  savedTitle,
+}: {
+  settings: LeaseSettings;
+  fields: SettingField[];
+  /** The toast after a save. */
+  savedTitle: string;
+}) {
   const queryClient = useQueryClient();
-  const [values, setValues] = useState<Record<keyof LeaseSettings, string>>(() => ({
-    maxDuration: String(settings.maxDuration),
-    ticketTtl: String(settings.ticketTtl),
-    leaseLimitPerToken: String(settings.leaseLimitPerToken),
-    starvationTimeout: String(settings.starvationTimeout),
-  }));
+  const [values, setValues] = useState<Partial<Record<keyof LeaseSettings, string>>>(() =>
+    Object.fromEntries(fields.map((field) => [field.key, String(settings[field.key] ?? "")])),
+  );
   const [errors, setErrors] = useState<Partial<Record<keyof LeaseSettings, string>>>({});
   const save = useMutation({
     mutationFn: api.updateSettings,
     onSuccess: (saved) => {
       queryClient.setQueryData(settingsQuery.queryKey, saved);
       void queryClient.invalidateQueries({ queryKey: FARM_KEY });
-      showToast({ kind: "success", title: "Lease settings saved." });
+      showToast({ kind: "success", title: savedTitle });
     },
   });
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const found: Partial<Record<keyof LeaseSettings, string>> = {};
-    const changes: Partial<LeaseSettings> = {};
-    for (const field of LEASE_FIELDS) {
-      const checked = checkSetting(field.key, values[field.key]);
+    const changes: LeaseSettingsUpdate = {};
+    for (const field of fields) {
+      const checked = checkSetting(field.key, values[field.key] ?? "", field.optional);
       if ("error" in checked) found[field.key] = checked.error;
-      else if (checked.value !== settings[field.key]) changes[field.key] = checked.value;
+      else if (checked.value !== settings[field.key]) Object.assign(changes, { [field.key]: checked.value });
     }
     setErrors(found);
     if (Object.keys(found).length > 0 || Object.keys(changes).length === 0) return;
@@ -105,8 +146,8 @@ function LeaseDefaults({ settings }: { settings: LeaseSettings }) {
   };
   return (
     <form className="grid gap-4" onSubmit={submit} noValidate>
-      {LEASE_FIELDS.map((field) => {
-        const checked = checkSetting(field.key, values[field.key]);
+      {fields.map((field) => {
+        const checked = checkSetting(field.key, values[field.key] ?? "", field.optional);
         const error = errors[field.key];
         return (
           <div key={field.key} className="grid gap-1.5 sm:grid-cols-[16rem_1fr] sm:items-start sm:gap-4">
@@ -126,7 +167,9 @@ function LeaseDefaults({ settings }: { settings: LeaseSettings }) {
                 />
                 <span className="text-sm text-muted-foreground">
                   {field.unit}
-                  {"value" in checked ? ` (${field.describe(checked.value)})` : ""}
+                  {"value" in checked
+                    ? ` (${checked.value === null ? "no limit" : field.describe(checked.value)})`
+                    : ""}
                 </span>
               </div>
               {error === undefined ? null : (
@@ -191,6 +234,8 @@ function LogLimits({ usage }: { usage: LogUsage }) {
   // The size shown in whole MiB, at least 1, so a limit below half a MiB still shows a value the form accepts.
   const shownMib = Math.max(1, Math.round(usage.maxBytes / MIB));
   const [mib, setMib] = useState(String(shownMib));
+  const shownLongMib = Math.max(1, Math.round(usage.longLeaseMaxBytes / MIB));
+  const [longMib, setLongMib] = useState(String(shownLongMib));
   const [error, setError] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: api.updateLogLimits,
@@ -203,8 +248,9 @@ function LogLimits({ usage }: { usage: LogUsage }) {
     event.preventDefault();
     const maxAgeDays = Number(days.trim());
     const maxMib = Number(mib.trim());
-    if (!Number.isInteger(maxAgeDays) || maxAgeDays < 1 || !Number.isInteger(maxMib) || maxMib < 1) {
-      setError("Both limits are whole numbers of at least 1.");
+    const maxLongMib = Number(longMib.trim());
+    if ([maxAgeDays, maxMib, maxLongMib].some((value) => !Number.isInteger(value) || value < 1)) {
+      setError("Every limit is a whole number of at least 1.");
       return;
     }
     setError(null);
@@ -213,6 +259,7 @@ function LogLimits({ usage }: { usage: LogUsage }) {
     const changes = {
       ...(maxAgeDays === usage.maxAgeDays ? {} : { maxAgeDays }),
       ...(maxMib === shownMib ? {} : { maxBytes: maxMib * MIB }),
+      ...(maxLongMib === shownLongMib ? {} : { longLeaseMaxBytes: maxLongMib * MIB }),
     };
     if (Object.keys(changes).length > 0) save.mutate(changes);
   };
@@ -243,6 +290,16 @@ function LogLimits({ usage }: { usage: LogUsage }) {
             className="w-32"
           />
         </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="log-long-mib">One long lease's board log (MiB)</Label>
+          <Input
+            id="log-long-mib"
+            inputMode="numeric"
+            value={longMib}
+            onChange={(e) => setLongMib(e.target.value)}
+            className="w-32"
+          />
+        </div>
         <Button type="submit" disabled={save.isPending}>
           Save
         </Button>
@@ -254,7 +311,9 @@ function LogLimits({ usage }: { usage: LogUsage }) {
       )}
       <p className="text-xs text-muted-foreground">
         The logs of ended leases are deleted, the longest ended first, once they are older than the age limit, and while
-        all logs together pass the size limit or the disk runs low. The logs of active leases are kept.
+        all logs together pass the size limit or the disk runs low. The logs of active leases are kept. A board's log in
+        a long lease that passes its own limit loses its oldest 16 MiB segments, except the first, which holds the start
+        of the test.
       </p>
     </form>
   );
@@ -410,7 +469,19 @@ export function SettingsPage() {
     <div className="grid gap-6">
       <h1 className="text-xl font-semibold">Settings</h1>
       <Section title="Lease defaults" description="What applies to every new lease and ticket.">
-        <QueryState query={settings}>{(data) => <LeaseDefaults settings={data} />}</QueryState>
+        <QueryState query={settings}>
+          {(data) => <SettingsForm settings={data} fields={LEASE_FIELDS} savedTitle="Lease settings saved." />}
+        </QueryState>
+      </Section>
+      <Section
+        title="Long leases"
+        description="Leases an agent takes with mode long for a test that runs for hours or days; they end at their until."
+      >
+        <QueryState query={settings}>
+          {(data) => (
+            <SettingsForm settings={data} fields={LONG_LEASE_FIELDS} savedTitle="Long-lease settings saved." />
+          )}
+        </QueryState>
       </Section>
       <Section
         title="Power per slot"

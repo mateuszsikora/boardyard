@@ -1,6 +1,7 @@
-// The owner routes of M1 (plan U4, plan KTD23): the farm status to check before an update, force release, and
-// the lease settings. `boardyard admin` calls them over the admin socket; over HTTP they need the owner's session,
-// and agent tokens are refused. Documented in docs/features/api-technical.md.
+// The owner routes of M1 (plan U4, plan KTD23): the farm status to check before an update, force release, the
+// lease settings (with the long-lease settings of plan U27) and the session log limits. `boardyard admin` calls them
+// over the admin socket; over HTTP they need the owner's session, and agent tokens are refused. Documented in
+// docs/features/api-technical.md.
 
 import {
   BoardyardError,
@@ -16,10 +17,12 @@ import {
   LogUsageSchema,
 } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
+import { setting } from "../db/schema.ts";
 import type { LeaseView } from "../leases/engine.ts";
-import { LEASE_SETTINGS, readLeaseSettings } from "../leases/settings.ts";
+import { LEASE_SETTINGS, LONG_LEASE_LIMIT_KEY, readLeaseSettings } from "../leases/settings.ts";
 import { getLease, queuedTickets } from "../leases/store.ts";
 import { retentionLimits } from "../serial/retention.ts";
 import { defineRoute, json } from "./route.ts";
@@ -109,10 +112,16 @@ export function registerAdminRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
     const { repo, engine } = services();
     const changes = c.req.valid("json");
     engine.scheduler.run("updateSettings", (ctx) => {
-      for (const [name, value] of Object.entries(changes) as [keyof LeaseSettings, number | undefined][]) {
-        if (value !== undefined) repo.setSetting(LEASE_SETTINGS[name].key, value, ctx.now, ctx.tx);
+      for (const [name, value] of Object.entries(changes) as [keyof LeaseSettings, number | null | undefined][]) {
+        if (value === undefined) continue;
+        const key = name === "longLeaseLimitPerChip" ? LONG_LEASE_LIMIT_KEY : LEASE_SETTINGS[name].key;
+        // null removes the long-lease cap: the setting goes back to its default, none.
+        if (value === null) ctx.tx.delete(setting).where(eq(setting.key, key)).run();
+        else repo.setSetting(key, value, ctx.now, ctx.tx);
       }
     });
+    // A raised or removed long-lease cap lets waiting long tickets take free boards now (plan U27).
+    if (changes.longLeaseLimitPerChip !== undefined) engine.boardsChanged();
     return c.json(readLeaseSettings(repo), 200);
   });
 }

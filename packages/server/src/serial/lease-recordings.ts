@@ -3,7 +3,7 @@ import type { LogCursor } from "@boardyard/shared";
 import { and, eq } from "drizzle-orm";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
-import { leaseItem } from "../db/schema.ts";
+import { lease, leaseItem } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
 import { DiskGuard } from "./disk-guard.ts";
@@ -11,7 +11,7 @@ import { encodeCursor, segmentEndOffset } from "./log-format.ts";
 import { type ReadLogOptions, readLog } from "./log-reader.ts";
 import { openSessionLog, type SessionLogWriter } from "./log-writer.ts";
 import { LogicalPort, type PortDevice } from "./logical-port.ts";
-import { LogRetention } from "./retention.ts";
+import { LogRetention, retentionLimits } from "./retention.ts";
 import { SqliteSegmentIndex } from "./segment-index.ts";
 import type { LineState, TransportOpener } from "./transport.ts";
 
@@ -43,6 +43,15 @@ type Options = {
    */
   released?: (boardId: string) => Promise<void>;
 };
+
+/**
+ * The cap of a board's log in the lease `leaseId`: for a long lease (plan U27), the setting `logs.longLeaseMaxBytes`,
+ * read again whenever a segment closes, so a change applies to running long leases; undefined (no cap) for any other.
+ */
+export function logCapOf(repo: Repository, leaseId: string): (() => number) | undefined {
+  const mode = repo.db.select({ mode: lease.mode }).from(lease).where(eq(lease.id, leaseId)).get()?.mode;
+  return mode === "long" ? () => retentionLimits(repo).longLeaseMaxBytes : undefined;
+}
 
 /** Serializes port ownership changes per board, including release followed immediately by another grant. */
 export class LeaseRecordings {
@@ -122,6 +131,7 @@ export class LeaseRecordings {
     this.#cancelRetry(session);
     try {
       if (!session.writer) {
+        const maxBytes = logCapOf(this.#options.repo, leaseId);
         session.writer = await openSessionLog({
           dataDir,
           index: this.#index,
@@ -129,6 +139,7 @@ export class LeaseRecordings {
           boardId,
           leaseId,
           runId: this.#runId,
+          ...(maxBytes !== undefined && { maxBytes }),
           onError: (error) => logger.error(`serial log for ${boardId}:`, error),
         });
         this.#writers.set(boardId, session.writer);

@@ -299,10 +299,14 @@ export interface QueuePlan {
  * overtake it; when it is served, the next starving ticket takes its place. Only one ticket reserves boards at a time,
  * so two starving tickets never split the boards both need: the older one is served first. A board reserved
  * for a ticket is allocatable to that ticket alone, older tickets included; a reservation the snapshot names for
- * another ticket than the oldest starving one is void.
+ * another ticket than the oldest starving one is void. `fits` decides which board may serve which ticket,
+ * isAllocatableTo by default; the engine narrows it for long tickets under the per-chip cap (plan U27).
  */
-export function planQueue(tickets: readonly QueuedTicket[], boards: readonly CandidateBoard[]): QueuePlan {
-  const fits: TicketFits = isAllocatableTo;
+export function planQueue(
+  tickets: readonly QueuedTicket[],
+  boards: readonly CandidateBoard[],
+  fits: TicketFits = isAllocatableTo,
+): QueuePlan {
   const reserving = tickets.find((ticket) => ticket.starving === true)?.id ?? null;
   let pool = boards.map((board) =>
     board.reservedFor === null || board.reservedFor === reserving ? board : { ...board, reservedFor: null },

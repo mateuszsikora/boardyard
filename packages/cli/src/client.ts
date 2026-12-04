@@ -3,6 +3,7 @@
 // and a request is sent again on its own only when the registry's `resend` allows it. `WS /events` uses the `ws`
 // package, which sends the bearer header on Node and Bun alike. Documented in docs/features/cli-technical.md.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   API_BASE_PATH,
   BoardyardError,
@@ -24,6 +25,13 @@ export const RESEND_DELAYS_MS = [250, 1000] as const;
 
 /** The pauses between reconnects of the event stream: they grow to the last value and stay there. */
 export const EVENT_RECONNECT_DELAYS_MS = [250, 1000, 2000, 5000] as const;
+
+/**
+ * Set around work that wants to know whether the server answered any of its requests: `answered` becomes true when
+ * an HTTP answer arrives, whatever its status. `by mcp` uses it to tell a call the server saw (and so claimed the
+ * lease it named, plan KTD11) from one refused before anything was sent.
+ */
+export const answerSeen = new AsyncLocalStorage<{ answered: boolean }>();
 
 export type FetchLike = (input: URL, init: RequestInit) => Promise<Response>;
 
@@ -160,6 +168,8 @@ export class Client {
       let error: BoardyardError;
       try {
         const response = await this.#fetch(url, init);
+        const seen = answerSeen.getStore();
+        if (seen !== undefined) seen.answered = true;
         const text = await response.text();
         if (response.ok) return { status: response.status, body: parseAnswer(schema, text, url) };
         error = errorOf(response.status, text, url);

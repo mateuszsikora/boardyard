@@ -40,6 +40,8 @@ export async function leaseBoard(
   ctx: Context,
   leaseId: string,
   board: string | undefined,
+  /** How the caller's user names the board option in the message: `--board`, or `board` for an MCP tool. */
+  option = "--board",
 ): Promise<{ lease: Lease; boardId: string }> {
   const lease = await ctx.client.call("getLease", LeaseSchema, { params: { id: leaseId } });
   if (lease.ended !== null) throw leaseEnded(leaseId, lease.ended);
@@ -54,7 +56,7 @@ export async function leaseBoard(
   }
   if (boards.length !== 1) {
     throw new BoardyardError("board_required", {
-      message: `Lease ${leaseId} holds several boards (${boards.join(", ")}); name one with --board.`,
+      message: `Lease ${leaseId} holds several boards (${boards.join(", ")}); name one with ${option}.`,
     });
   }
   return { lease, boardId: boards[0] as string };

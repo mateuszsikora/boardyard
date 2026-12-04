@@ -109,3 +109,43 @@ Status: decided (#32)
 A lease of several boards is asked for with one `--item` per board, each a selector written as `key=value` pairs separated by commas, with the keys of the selector flags without their dashes (`chip`, `family`, `tag`, `interface`, `board`, and a bare `allow-efuse-writable`): `by acquire --item chip=esp32c6 --item chip=esp32c6,tag=psram`. `tag` repeats inside an item as `--tag` does on the command line. `--item` is refused together with the selector flags, so it is clear which board a flag belongs to. One `--item` is sent as a plain `selector`, so it is the same request as the flags. Only `acquire` takes `--item`: `run` and `exec` flash and open one board.
 
 **Rejected:** JSON selectors (`--item '{"chip":"esp32c6"}'`), because they need quoting in every shell for the common case. **Rejected:** positional groups of the selector flags separated by `--and`, because the order of flags would then matter and errors could not name the item.
+
+## `by mcp` answers every failure with the API's error body in a tool result
+
+Status: decided (#33)
+
+A failed tool call of `by mcp` is a tool result with `isError: true` whose text is the API's error body, `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`, also for arguments that do not match the tool's schema (`invalid_request`, with the issues in `details.issues`) and for an unknown tool. An agent then reads one shape for every failure, the same one the API and `by --json` give, and `retryable` tells it whether to try again, which plan R22 asks for. To check arguments itself, `by mcp` uses the low-level `Server` of the v2 SDK (`@modelcontextprotocol/server`, plan KTD18) with its own `tools/list` and `tools/call` handlers, and lists the JSON Schemas it generates from the tools' zod schemas with `z.toJSONSchema`.
+
+**Rejected:** the SDK's `McpServer.registerTool`, because it checks the arguments before the tool runs and answers a mismatch with its own text (`Input validation error: …`), which has no code and no `retryable`. **Rejected:** JSON-RPC errors for failures, because MCP keeps those for protocol errors and hosts show them to the model differently or not at all.
+
+## `acquire` in `by mcp` waits 30 seconds by default, at most 300, then returns the ticket
+
+Status: decided (#33)
+
+The MCP tool `acquire` waits up to `wait` seconds for a busy board (30 by default, 0 to 300) and then answers with the ticket instead of failing; `wait_ticket` waits again. The server keeps heartbeating that ticket while the agent keeps calling tools (plan KTD19), so nothing is lost between calls. Many busy moments are short, so a short wait inside the call saves the agent a second call, and the limit keeps one call well under the timeouts MCP hosts put on tool calls.
+
+**Rejected:** the CLI's 10-minute default, because one tool call would block the agent that long and many hosts end a call sooner. **Rejected:** giving the ticket up when the wait runs out, as `by acquire` does, because an agent can do other work and come back, which a CLI process cannot.
+
+## `read_serial` reads from the cursor the agent passes, from the start of the log without one
+
+Status: decided (#33)
+
+`read_serial` keeps no position of its own: the agent passes `since`, a cursor (`logCursor` of every operation, or `log.cursor` of the previous read) or a time, and without it the read starts at the beginning of the lease's log, as `GET /leases/:id/log` does. The specification's "the buffer since the last read" is reached by passing the last read's cursor; plan KTD19 asks for an explicit cursor. `untilPattern` requires `since`, because a pattern searched from the start of the log would match output from before the operation the agent waits after (a `ready` of the previous boot) and report success at once. The arguments are named in camelCase like the API's fields (`untilPattern`, `maxBytes`), not `until_pattern` as plan KTD19 writes it. A cursor that only the agent holds survives a restart of `by mcp`, and two agents, or an agent and its sub-agent, reading the same lease never move each other's position. `maxBytes` (8192 by default) bounds every answer, so an agent that forgets `since` gets the first 8 KiB and `truncated`, not the whole log.
+
+**Rejected:** a last-read position per lease and board kept in the `by mcp` process, because it is hidden state that a restart loses and that two readers would share.
+
+## `write_serial` sends through a short tunnel connection
+
+Status: decided (#33)
+
+The API has no route that writes to a board's serial port; the tunnel is the only way to the board's input. `write_serial` opens the board's tunnel WebSocket, sends the bytes as RFC2217 data, and closes it at once, without any Telnet negotiation or COM-PORT-OPTION command, so the baud rate and the DTR and RTS lines stay as they are. Holding the connection between writes would count the board's output as activity on the lease for as long as it stays open (plan KTD10), which would keep a forgotten lease alive while the board prints. While a tool is connected to the board's local tunnel, the server refuses the second connection (`tunnel_in_use`), and `write_serial` passes that on.
+
+**Rejected:** a new route `POST /leases/:id/serial`, because it would add an operation, its OpenAPI entry, a CLI command and its parity rows for something the tunnel already does. **Rejected:** one tunnel connection held for the session's writes, because of the activity rule above.
+
+## `by mcp` gives its tickets back on exit but leaves granted leases to their idle timeout
+
+Status: decided (#33)
+
+When `by mcp` ends (stdin closed, SIGINT or SIGTERM), it cancels the tickets still waiting in the queue and closes its local tunnels, and leaves every lease to its `idleTimeout`, as plan KTD19 says, including a lease granted to one of its tickets that no call has claimed yet. The agent knows that ticket's ID, so a `by mcp` started again finds the lease with `wait_ticket` (or `list_my_leases`) within the `idleTimeout`; after it, the server ends the lease on its own. A call still running at the exit is stopped, and an `acquire` that was waiting cancels its ticket and releases a lease granted meanwhile, since the agent never got that answer.
+
+**Rejected:** releasing every lease on exit, because an MCP host restarts its servers (an update, a reconnect) and the agent would lose its board in the middle of a task. **Rejected:** releasing a granted, unclaimed lease on exit as `by acquire` does when it gives up, because the agent can still claim it through the ticket.

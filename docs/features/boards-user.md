@@ -108,7 +108,7 @@ An unplugged board stays in the board list as `offline`, with its tags, and come
 - Unplugging a leased board ends its lease with `board_removed`, and the board is cleaned when it comes back.
 - A board on native USB can disappear and come back when its chip resets: firmware with its own USB stack does. An ESP32-C3 or -C6 on its USB-Serial/JTAG keeps its port through esptool's resets (checked on a Raspberry Pi 4). During a lease, and while the farm runs an operation on any board, the farm waits 10 seconds for a board on native USB that disappears to return in the same slot: it is then the same board, the lease goes on, and nothing is reported as removed. If it comes back with another USB ID (firmware with its own USB stack), it is still the same board and the lease's owner gets a `board.interface_changed` event.
 - A different board in the slot of a leased board ends that lease with `board_replaced`.
-- A board the owner holds keeps its hold while it is unplugged, raises no alarm, and returns to the hold when it is plugged back into any slot ([manual holds](leases-user.md#hold-a-board-for-yourself)).
+- A board the owner holds keeps its hold while it is unplugged, raises no alarm, and returns to the hold when it is plugged back into any slot ([manual holds](leases-user.md), "Hold a board for yourself").
 
 ## Changing hubs
 

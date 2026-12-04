@@ -62,8 +62,10 @@ On the farm's Raspberry Pi 4 (Debian 13, kernel 6.18, data on the SD card) behin
 | reader thread, 60 s of reads through a test nginx in the Docker bridge, with `proxy_buffering` on, then off | 16 to 18, in both halves | | 0 (C3) |
 | reader thread, kernel booted with `threadirqs` (interrupts in SCHED_FIFO threads, priority 50), 90 s of reads through the proxy; six boards, `esp32-1ea3c5` did not come back after the reboot | 2 and 5 | 0 | 0 |
 | the same with the USB controller's interrupt thread at SCHED_FIFO priority 90 | 3 and 4 | 0 | 0 |
+| reader thread, `threadirqs`, the CH340 driver (`ch341`) rebuilt with 512-byte reads (see below), 90 s of reads through the proxy; six boards | 0 and 0 | 0 | 0 |
+| the same without `threadirqs`, the kernel's own command line | 0 and 0 | 0 | 0 |
 
-The CH343 losses and the reordering came from the server's read loop, which ran on the main thread; the tty reader thread ended them ([the decision](../../docs/decisions/server.md#ttys-are-read-in-a-thread-of-their-own)). The CH340 losses come from traffic through Docker's bridge network, and are lost before the kernel's tty buffer:
+The CH343 losses and the reordering came from the server's read loop, which ran on the main thread; the tty reader thread ended them ([the decision](../../docs/decisions/server.md#ttys-are-read-in-a-thread-of-their-own)). The CH340 losses come with traffic through Docker's bridge network, and are lost before the kernel's tty buffer, because the CH340 driver queues too little to read:
 
 - With the reader thread logging every tty's reads, no tty went more than 31 ms unread and no read held more than 2,400 bytes, far from the 4 KiB the kernel holds; every port delivered 921,600 bytes per 10 s.
 - The losses are a few bytes to a few lines at a time, cut inside lines, and fall within milliseconds of each other on all three CH340 boards, at moments of heavy traffic through the bridge. 13.7 MB/s over SSH, reading or writing the SD card, 1,142 log reads of 1 MiB on the Pi itself and remote reads through an SSH tunnel or a host-network `socat` lost nothing.
@@ -71,5 +73,20 @@ The CH343 losses and the reordering came from the server's read loop, which ran 
 - Moving the Ethernet and SD card interrupts and the proxy's and server's processes off CPU0 halved the losses but did not end them; a fixed CPU frequency changed nothing.
 
 Threaded interrupts (`threadirqs` on the kernel command line) cut the losses through the proxy to a third; the USB controller's interrupt thread then runs on any core, but a real-time priority of 90 for it changed nothing further.
+
+The two 32-byte reads are the driver's choice, not the chip's: the usb-serial core sizes a port's two queued reads as the driver's `bulk_in_size` or, when the driver sets none, the endpoint's packet size, 32 bytes on the CH340. `ch341` sets none, in Linux 6.18 and in the mainline kernel of December 2026, while `ftdi_sio` sets 512 and `cp210x` and `pl2303` 256. A 32-byte read completes with every packet, so the chip may send only while one of the two is free. With `ch341` rebuilt with `.bulk_in_size = 512` (`usbmon` then showed 512-byte reads queued, `S Bi:1:007:2 -115 512`), the CH340 boards lost nothing through the proxy, with `threadirqs` and without. A larger read gives the chip a place to send for as long as the host takes to hand a finished read back, up to 512 bytes, about 5.5 ms at 921600 baud.
+
+To build it on the Pi, with the kernel's headers installed (`linux-headers-$(uname -r)`, already installed on the farm):
+
+```bash
+mkdir ch341-512 && cd ch341-512
+curl -fLO https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.18.y/drivers/usb/serial/ch341.c
+sed -i 's/^\t.num_ports         = 1,$/&\n\t.bulk_in_size      = 512,/' ch341.c
+echo 'obj-m := ch341.o' > Makefile
+make -C /lib/modules/$(uname -r)/build M=$PWD modules
+sudo rmmod ch341 && sudo insmod ch341.ko
+```
+
+`insmod` lasts until the next boot, and a kernel update needs the module built again; the CH340's ttys disappear for a moment while the module is swapped. TODO(mateuszsikora): decide whether the farm keeps the module across boots (DKMS or `/lib/modules/<kernel>/updates/`) and whether to send the change upstream.
 
 The 30-minute run is still to do.

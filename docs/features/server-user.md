@@ -43,6 +43,12 @@ The server periodically reclaims space from ended session logs. The owner can in
 
 An empty variable counts as unset. Lease settings (`maxDuration`, `ticketTtl`, `leaseLimitPerToken`, `starvationTimeout`) are not environment variables: they are stored in the database and changed with [`boardyard admin settings set`](admin-cli-user.md#changing-the-lease-settings).
 
+## What the server watches on its host
+
+Once a minute the server reads how full the data partition (`BOARDYARD_DATA_DIR`) is and the Raspberry Pi's temperature (`/sys/class/thermal/thermal_zone0/temp`, which a container sees without any mount; on a machine without it, the temperature is not read). When one reaches its threshold, 90% full and 80 °C by default, it stores a notification, which the web UI's notification icon shows. Change the thresholds, or read both values now, in the Settings view of [the web UI](web-ui-user.md#settings), section "Host health".
+
+Once a day, starting a minute after it starts, the server asks GitHub (`https://api.github.com/repos/mateuszsikora/boardyard/releases`) whether a newer boardyard was released, and stores one notification per new release. It sends nothing about the farm: a plain `GET` with the user agent `boardyard/<version>`. Without internet it stores nothing and logs `WARNING: version check: no answer from GitHub Releases (<why>); trying again in a day.` once, until a check answers again. Turn it off in the Settings view, "Host health", "Check GitHub once a day for a new release"; then the server makes no request.
+
 ## Other commands
 
 | Command | What it does |

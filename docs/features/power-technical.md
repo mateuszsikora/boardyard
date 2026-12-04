@@ -8,6 +8,8 @@
 
 The HTTP integration scenarios in `packages/server/test/api/power.test.ts` use a fake USB source, serial transport, driver and clock. They include a cycle refused with `board_busy_operation` while a tunnel reset owns the board, both as the line sequence on a UART bridge and as the esptool run on USB-Serial/JTAG, and a lease of two boards ended once `board_error`, naming the board that did not come back within 30 s after `on`, while its other board is cleaned and returns `free`.
 
+A power cycle that fails (the switch fails, or the board does not come back within 30 s after `on`) sets the board `error` with status detail `power_cycle_failed` (`POWER_CYCLE_FAILED` of `events/notifications.ts`) and ends the lease `board_error` with the same detail, or `board_replaced` when another board came back in the slot. The lease end is the owner's one notification of it; the board's `error` is not, since its detail says the lease end names the incident; the lease end's text is `<board>: did not come back after a power cycle; lease <id> ended` ([the API technical document](api-technical.md#notifications-host-health-and-the-version-check)).
+
 
 The server persists the selected slot in `lease_item.power_slot_id` before switching power. Board and lease responses use this slot for power capabilities during the action and after an explicit `off`. The board’s `power` object describes that same slot. The `slot` field identifies the preferred present serial interface, falling back to the last slot when absent. Once power returns and the fingerprint matches, subsequent requests use the live preferred interface again. At lease end, a missing interface keeps the board offline even when the pinned slot is already on.
 

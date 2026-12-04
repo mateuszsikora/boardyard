@@ -3533,6 +3533,186 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "server.host_health"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "disk",
+                      "temperature"
+                    ],
+                    "description": "disk: the data partition's use passed its threshold; temperature: the host's passed its own."
+                  },
+                  "value": {
+                    "type": "number",
+                    "description": "The reading: percent of the data partition used, or degrees Celsius."
+                  },
+                  "threshold": {
+                    "type": "number",
+                    "description": "The threshold of the host settings it passed, in the same unit."
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value",
+                  "threshold",
+                  "message"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "server.new_version"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "description": "The newer release, e.g. 0.4.0."
+                  },
+                  "current": {
+                    "type": "string",
+                    "description": "The version this server runs."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "The release's page on GitHub."
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "current",
+                  "url",
+                  "message"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "notification.read"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "notificationId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "The notification marked read; null when all were."
+                  },
+                  "unread": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "How many notifications are unread now."
+                  }
+                },
+                "required": [
+                  "notificationId",
+                  "unread"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "board.interface_changed"
                 ]
               },
@@ -3674,6 +3854,232 @@
           "code",
           "message"
         ]
+      },
+      "NotificationList": {
+        "type": "object",
+        "properties": {
+          "notifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            },
+            "description": "Newest first, by when each last happened."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many notifications are kept; more than returned means there are more."
+          },
+          "unread": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many of them are unread: the counter of the notification icon."
+          }
+        },
+        "required": [
+          "notifications",
+          "total",
+          "unread"
+        ]
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "The ID of the event that started the notification."
+          },
+          "type": {
+            "type": "string",
+            "description": "The event type, e.g. board.status."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "For people, e.g. `c6-a1b2c3: tainted, eFuse changed after a lease`."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the event first happened."
+          },
+          "lastAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it last happened; the same as at while count is 1."
+          },
+          "count": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "How often it happened: the same event for the same board or host within an hour adds one."
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "boardId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "The board it is about, if any."
+          },
+          "leaseId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "The lease it is about, if any."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A page that explains it, e.g. a new release's; null for most."
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "level",
+          "text",
+          "at",
+          "lastAt",
+          "count",
+          "read",
+          "boardId",
+          "leaseId",
+          "url"
+        ]
+      },
+      "NotificationsRead": {
+        "type": "object",
+        "properties": {
+          "marked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many unread notifications were marked read."
+          },
+          "unread": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many are unread now: 0."
+          }
+        },
+        "required": [
+          "marked",
+          "unread"
+        ]
+      },
+      "HostStatus": {
+        "type": "object",
+        "properties": {
+          "diskUsagePercent": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 99,
+            "description": "A notification when the data partition is this full, in percent; 50 to 99."
+          },
+          "temperatureCelsius": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 100,
+            "description": "A notification when the host is this hot, in degrees Celsius; 40 to 100."
+          },
+          "versionCheck": {
+            "type": "boolean",
+            "description": "Whether the server asks GitHub once a day for a newer release."
+          },
+          "disk": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "usedPercent": {
+                "type": "number",
+                "description": "Percent of the data partition in use, one decimal."
+              },
+              "freeBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "totalBytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "usedPercent",
+              "freeBytes",
+              "totalBytes"
+            ],
+            "description": "The data partition now; null when it cannot be read."
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The host's temperature now in degrees Celsius, one decimal; null where it has no sensor."
+          },
+          "latestVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest release the last version check found; null before one."
+          },
+          "versionCheckedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the last version check answered; null before one."
+          }
+        },
+        "required": [
+          "diskUsagePercent",
+          "temperatureCelsius",
+          "versionCheck",
+          "disk",
+          "temperature",
+          "latestVersion",
+          "versionCheckedAt"
+        ]
+      },
+      "HostSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "diskUsagePercent": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 99,
+            "description": "A notification when the data partition is this full, in percent; 50 to 99."
+          },
+          "temperatureCelsius": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 100,
+            "description": "A notification when the host is this hot, in degrees Celsius; 40 to 100."
+          },
+          "versionCheck": {
+            "type": "boolean",
+            "description": "Whether the server asks GitHub once a day for a newer release."
+          }
+        },
+        "additionalProperties": false
       },
       "LogUsage": {
         "type": "object",
@@ -5383,6 +5789,184 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "summary": "The owner's notifications, newest first, with the unread count",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "default": 50,
+              "description": "Most notifications to return, 1 to 1000, as a decimal string; 50 by default."
+            },
+            "required": false,
+            "description": "Most notifications to return, 1 to 1000, as a decimal string; 50 by default.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The newest notifications, the total kept, and how many are unread.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": {
+        "operationId": "readNotification",
+        "summary": "Mark one notification read",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/EventId"
+            },
+            "required": true,
+            "description": "Opaque, increasing event ID; pass as since to read the events after it.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notification, read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notification"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": {
+        "operationId": "readAllNotifications",
+        "summary": "Mark every notification read",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "How many notifications were marked read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationsRead"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/host": {
+      "get": {
+        "operationId": "getHostSettings",
+        "summary": "Host health thresholds, the version check, and what the host reads now",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "The host settings in force and what the host reads now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateHostSettings",
+        "summary": "Change the host health thresholds or turn the version check on or off",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostSettingsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The host settings in force after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostStatus"
                 }
               }
             }

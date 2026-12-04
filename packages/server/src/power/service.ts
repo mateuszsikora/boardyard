@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Clock } from "../clock.ts";
 import { board, boardHealth, lease, leaseItem, operation, slot } from "../db/schema.ts";
 import { DriverError, withDeadline } from "../drivers/contract.ts";
+import { POWER_CYCLE_FAILED } from "../events/notifications.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { consoleLogger, type Logger } from "../log.ts";
 import { backendFor, type PowerSlot } from "./backend.ts";
@@ -276,8 +277,13 @@ export class PowerService {
       );
       if (stopped) throw new BoardyardError("interrupted");
       if (!lifetime.signal.aborted) {
-        engine.setBoardStatus(boardId, "error");
-        engine.endLease(leaseId, replaced ? "board_replaced" : "board_error", { boardId });
+        // A board that failed its power cycle ends the lease with a detail the notification names (plan U28); the
+        // same detail on the board's error keeps the incident to that one notification.
+        engine.setBoardStatus(boardId, "error", POWER_CYCLE_FAILED);
+        engine.endLease(leaseId, replaced ? "board_replaced" : "board_error", {
+          boardId,
+          ...(replaced ? {} : { detail: POWER_CYCLE_FAILED }),
+        });
       }
       throw new BoardyardError("lease_ended", { reason: engine.getLease(leaseId)?.ended?.reason ?? "board_error" });
     } finally {

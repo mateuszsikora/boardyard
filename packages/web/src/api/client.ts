@@ -22,6 +22,9 @@ import {
   FirstRunStatusSchema,
   type FlashTestResult,
   FlashTestResultSchema,
+  type HostSettingsUpdate,
+  type HostStatus,
+  HostStatusSchema,
   type IdentifyRequest,
   type IdentifyResult,
   IdentifyResultSchema,
@@ -36,6 +39,12 @@ import {
   type LogRead,
   LogReadSchema,
   LogUsageSchema,
+  type Notification,
+  type NotificationList,
+  NotificationListSchema,
+  NotificationSchema,
+  type NotificationsRead,
+  NotificationsReadSchema,
   type SlotList,
   SlotListSchema,
   type Ticket,
@@ -231,6 +240,27 @@ export const api = {
 
   updateLogLimits(body: { maxAgeDays?: number; maxBytes?: number }) {
     return request("PATCH", `${API_BASE_PATH}/settings/logs`, LogLimitsSchema, { body });
+  },
+
+  /** The newest `limit` notifications, with the total kept and the unread count. */
+  notifications(limit: number, options: CallOptions = {}): Promise<NotificationList> {
+    return request("GET", `${API_BASE_PATH}/notifications?limit=${limit}`, NotificationListSchema, options);
+  },
+
+  readNotification(id: string): Promise<Notification> {
+    return request("POST", `${API_BASE_PATH}/notifications/${encodeURIComponent(id)}/read`, NotificationSchema);
+  },
+
+  readAllNotifications(): Promise<NotificationsRead> {
+    return request("POST", `${API_BASE_PATH}/notifications/read-all`, NotificationsReadSchema);
+  },
+
+  hostSettings(options: CallOptions = {}): Promise<HostStatus> {
+    return request("GET", `${API_BASE_PATH}/settings/host`, HostStatusSchema, options);
+  },
+
+  updateHostSettings(body: HostSettingsUpdate): Promise<HostStatus> {
+    return request("PATCH", `${API_BASE_PATH}/settings/host`, HostStatusSchema, { body });
   },
 
   /** An owner board action without a body: `retry`, `rebaseline`, `enable` or `disable`. */

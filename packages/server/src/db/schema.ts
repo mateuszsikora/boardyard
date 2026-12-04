@@ -432,8 +432,20 @@ export const event = sqliteTable(
     data: text("data", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
     notification: flag("notification").notNull().default(false),
     readAt: time("read_at"),
+    /**
+     * What makes two notifications the same (type, board, and e.g. the status), so a repeat within an hour adds
+     * to `notification_count` and `notification_last_at` of the unread one instead of a new notification
+     * (events/notifications.ts). Null on events that are not notifications.
+     */
+    notificationKey: text("notification_key"),
+    notificationCount: integer("notification_count").notNull().default(1),
+    notificationLastAt: time("notification_last_at"),
   },
-  (t) => [index("event_at").on(t.at), index("event_notification").on(t.notification, t.readAt)],
+  (t) => [
+    index("event_at").on(t.at),
+    index("event_notification").on(t.notification, t.readAt),
+    index("event_notification_key").on(t.notificationKey),
+  ],
 );
 
 /** Global settings set in the UI: lease parameters, log limits, and the like (docs/spec.md, "Data model"). */

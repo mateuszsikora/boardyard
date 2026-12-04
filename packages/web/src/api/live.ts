@@ -175,7 +175,32 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
     case "lease.operation.started":
     case "lease.operation.finished":
     case "server.clock_unsynchronized":
+    case "server.host_health":
+    case "server.new_version":
+    case "notification.read":
       return "ignored";
+  }
+}
+
+/**
+ * Whether `event` may have changed the notification list (the server's rule, plan U28): stored a notification or
+ * added to one's count (a board taken out of the pool, flash health, a lease that ended, the server's own warnings),
+ * or marked notifications read in another tab. The list is then read again, even when the event changed nothing
+ * else the UI caches.
+ */
+export function changesNotifications(event: FarmEvent): boolean {
+  switch (event.type) {
+    case "board.status":
+      return event.data.status === "error" || event.data.status === "tainted" || event.data.status === "unreachable";
+    case "board.flash_health":
+    case "lease.ended":
+    case "server.clock_unsynchronized":
+    case "server.host_health":
+    case "server.new_version":
+    case "notification.read":
+      return true;
+    default:
+      return false;
   }
 }
 
@@ -196,6 +221,7 @@ export class LiveEvents {
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
   #staleTimer: ReturnType<typeof setTimeout> | undefined;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #refreshFarm = false;
 
   constructor(options: LiveOptions) {
     this.#queryClient = options.queryClient;
@@ -262,6 +288,7 @@ export class LiveEvents {
       // Whatever changed while no socket listened, or between a query's answer and this socket, is read again.
       clearTimeout(this.#refreshTimer);
       this.#refreshTimer = undefined;
+      this.#refreshFarm = false;
       void this.#queryClient.invalidateQueries({ queryKey: FARM_KEY });
     };
     socket.onmessage = (message) => {
@@ -276,7 +303,8 @@ export class LiveEvents {
       // An event this version cannot read (a newer server's, or one that does not parse) may still have changed
       // what the UI shows: read the farm again rather than show stale data.
       const applied = parsed.kind === "event" ? applyEvent(this.#queryClient, parsed.event) : "refetch";
-      if (applied === "refetch") this.#scheduleRefetch();
+      if (applied === "refetch") this.#scheduleRefetch("farm");
+      else if (parsed.kind === "event" && changesNotifications(parsed.event)) this.#scheduleRefetch("notifications");
     };
     socket.onclose = (event) => {
       if (this.#socket !== socket) return;
@@ -312,11 +340,18 @@ export class LiveEvents {
     }, delay);
   }
 
-  #scheduleRefetch(): void {
+  /**
+   * Refetches the farm's queries, or only the notification list, once the refresh delay has passed; requests in the
+   * meantime join it, and the farm's queries include the notification list.
+   */
+  #scheduleRefetch(scope: "farm" | "notifications"): void {
+    if (scope === "farm") this.#refreshFarm = true;
     if (this.#refreshTimer !== undefined) return;
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = undefined;
-      void this.#queryClient.invalidateQueries({ queryKey: FARM_KEY });
+      const queryKey = this.#refreshFarm ? FARM_KEY : queryKeys.notifications;
+      this.#refreshFarm = false;
+      void this.#queryClient.invalidateQueries({ queryKey });
     }, this.#refreshDelayMs);
   }
 }

@@ -6,6 +6,7 @@ import type { EventLevel, EventOf, EventType, FarmEvent } from "@boardyard/share
 import type { Clock } from "../clock.ts";
 import type { Repository, Transaction } from "../db/repository.ts";
 import { event as eventTable } from "../db/schema.ts";
+import { recordNotification } from "../events/notifications.ts";
 
 /** An event as a command emits it; the scheduler gives it its ID and time. */
 export type EventInput<T extends EventType = EventType> = {
@@ -22,7 +23,9 @@ export type EventInput<T extends EventType = EventType> = {
   ticketId?: string | null;
   /**
    * Stores the event as a notification for the owner (the `notification` column, plan U28's list with a read flag):
-   * a board taken out of the pool, flash health warnings. Does not reach the event itself.
+   * a board taken out of the pool, flash health warnings, a lease its board ended. A repeat within an hour of an
+   * unread notification with the same key adds to that one's count instead (events/notifications.ts). Does not
+   * reach the event itself.
    */
   notification?: boolean;
 };
@@ -164,6 +167,10 @@ function insertEvent(
     leaseId: input.leaseId ?? null,
     ticketId: input.ticketId ?? null,
   };
+  const notificationKey =
+    input.notification === true
+      ? recordNotification(tx, now, { type: input.type, data: input.data, boardId: columns.boardId })
+      : null;
   const row = tx
     .insert(eventTable)
     .values({
@@ -172,7 +179,8 @@ function insertEvent(
       at: now,
       ...columns,
       data: input.data as Record<string, unknown>,
-      notification: input.notification ?? false,
+      notification: notificationKey !== null,
+      notificationKey,
     })
     .returning({ id: eventTable.id })
     .get();

@@ -271,3 +271,63 @@ Status: postponed
 The spec's Boards view lists a power action for the owner, but every v1 slot has the `none` backend (plan Key Decisions, KTD14): a power cycle is an RTS reset, and `off` and `on` are `capability_missing`. An owner route would only reset a board, which the manual cleanup and identify already cover, so neither the route nor the button is built; the Settings view shows each slot's power read-only. They come with the uhubctl backend and the power verification after 1.0 (plan U29), on a hub that cuts VBUS.
 
 **Rejected:** an owner route that resets a free board as its "power cycle", because the owner would read a reset as a power cycle that never happened.
+
+## A repeat within an hour counts on the unread notification
+
+Status: decided (#29)
+
+The same event for the same board or host within an hour is one notification with a count (plan U28). Two notifications are the same when their type, board and discriminator match, and the discriminator holds everything the notification's text is built from: the status and unavailable reason of `board.status`, the `kind` and message of `board.flash_health`, the lease, end reason and detail of `lease.ended`, the version of `server.new_version`, the message of any other event; only `server.host_health` keys on its `kind` and threshold, so its text keeps the first reading. The text and the data come from the first event, so a key any narrower would let a repeat with another cause (a board in `error` that is later `flash_worn`, another lease of the same board) hide behind the first one's text. A repeat counts on the newest unread notification with that key whose last occurrence is within the hour, and moves that occurrence to now, so a board that keeps failing stays one item while nobody looks. A repeat after the owner read the item starts a new one: reading it said "seen", and a new failure after that needs the counter again. Every repeat is still an event of its own in `GET /events`; only the `notification` column of its row stays 0.
+
+The count lives on the event row (`notification_key`, `notification_count`, `notification_last_at`), not in a table of its own, because the plan makes notifications a filtered view over the event store.
+
+**Rejected:** a key of the status alone (or the end reason alone), because of the hidden causes above. **Rejected:** grouping at read time (counting the events of the same key within an hour of each other), because marking a group read would have to mark every row of it, and a group's boundaries would move as events are pruned. **Rejected:** counting a repeat on an item the owner already read and marking it unread again, because the item would jump back to the top with an old first time and the owner's "read" would be lost. **Rejected:** an hour from the first occurrence instead of the last, because a board failing every 20 minutes would then add a new item every hour while unread.
+
+## The notification list is ordered by the last repeat and grows by its limit
+
+Status: decided (#29)
+
+`GET /notifications` lists the newest first by when each notification last happened, then by ID, and "show more" asks again with a higher `limit` rather than with a cursor. Ordering by the last repeat puts a board that is failing right now at the top, even when its item was started an hour ago. A cursor over an order that changes with every repeat would skip or repeat items between pages; the list is small (unread ones and those read in the last 30 days), so reading 100 instead of 50 costs nothing worth a cursor.
+
+**Rejected:** ordering by the ID of the first event, because a repeated failure would stay below newer, quieter notifications. **Rejected:** a `before` cursor, because of the moving order above.
+
+## A failed or tainted board is an event of level error
+
+Status: decided (#29)
+
+`board.status` to `error` or `tainted` has level `error`, to `unreachable` level `warning`, and every other status `info`; before, all three had `warning`. The notification list shows the level of its event, and the plan's list has three levels for a reason: a board that failed a check or whose eFuses changed is out of the pool until the owner acts on it, while an `unreachable` board waits for a button press and is often fine afterwards.
+
+**Rejected:** a level of the notification separate from its event's, because the same failure would then be `warning` in `GET /events` and `error` in the list.
+
+## A lease end is a notification when its board caused it or a long lease expired
+
+Status: decided (#29)
+
+`lease.ended` is a notification for `board_removed`, `board_replaced` and `board_error` (a failed power cycle included, with detail `power_cycle_failed`), whatever the lease's mode, and for a long lease that ended any other way than `released` or `revoked_by_user`. A board pulled mid-lease is thus on the counter (the plan's verification of U28). A release is what the agent asked for, and a force release what the owner did; neither needs telling. A `server_restart` end of a normal lease is not a notification: the restart itself is what the owner did or saw.
+
+**Rejected:** a notification for every `lease.ended` of level `warning` or above, because `server_restart` would then add one item per lease after every update.
+
+## The version check reads the release list, not the latest release
+
+Status: decided (#29)
+
+The version check asks `GET /repos/mateuszsikora/boardyard/releases?per_page=20` and takes the highest version among the releases that are no draft and have no semantic prerelease part. `/releases/latest` would be one request with one answer, but it skips GitHub prereleases, and the release workflow publishes every `0.x` version as one (docs/guides/development.md, "Releases"), so until 1.0 it would never find a release. A semantic prerelease (`1.0.0-rc.1`) is skipped unless the server runs one itself, so a stable farm is not told about release candidates.
+
+The check runs at most once a day, a minute after the start at the earliest, and each version is announced once (`versionCheck.notified`). A failure logs one warning until a check answers again and stores no notification: a farm without internet would otherwise show a new item, or a new log line, every day.
+
+**Rejected:** `/releases/latest`, because of the prereleases above. **Rejected:** a notification when the check fails, because the owner can do nothing about a farm that is offline on purpose.
+
+## One incident is one notification
+
+Status: decided (#29)
+
+Some incidents store two events that would each be a notification: the deep flash test that fails emits `board.flash_health` `flash_worn` and the board's `board.status` `error` with detail `flash_worn`; a failed power cycle sets the board `error` and ends its lease `board_error`. The owner would see two items and the counter go up by two for one thing to do. The `board.status` of such an `error` is therefore no notification (`boardStatusNotifies`): its detail says another notification of the same incident names the cause, `flash_worn` for the flash test and `power_cycle_failed` for the power cycle, which the power service now also sets as the board's status detail. Both events are still stored and sent.
+
+**Rejected:** dropping the more specific notification (the flash test's, the lease end's) instead, because their texts say what happened ("the deep flash test read back data that differs", "did not come back after a power cycle"), while the status says only `error`. **Rejected:** keeping both, because the counter would count incidents twice.
+
+## Marking notifications read is an event
+
+Status: decided (#29)
+
+`POST /notifications/:id/read` and `POST /notifications/read-all` emit `notification.read` (`notificationId`, null for all, and `unread`) when they change something, so another tab or browser of the owner reads its counter again through `WS /events` at once instead of at the next notification or reconnect. It names no lease, ticket or board, so every token's stream gets it, as it gets `board.status`; it says no more than how many notifications are unread.
+
+**Rejected:** leaving the other tabs stale until their next event, because the counter is the part of the UI that should be right without a reload. **Rejected:** an owner-only event, because the visibility rule of `/events` has no audience for "the owner alone" without a lease or ticket, and a new rule for one event is not worth it.

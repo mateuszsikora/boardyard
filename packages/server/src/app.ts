@@ -15,6 +15,7 @@ import { registerEventRoutes } from "./api/events.ts";
 import { registerFlashRoute } from "./api/flash.ts";
 import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
 import { registerLogRoute } from "./api/log.ts";
+import { registerNotificationRoutes } from "./api/notifications.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
 import { registerPowerRoute } from "./api/power.ts";
 import { registerPreviewRoute } from "./api/preview.ts";
@@ -34,6 +35,8 @@ import type { BoardActions } from "./cleanup/board-actions.ts";
 import type { Repository } from "./db/repository.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import type { EventBus } from "./events/bus.ts";
+import type { HostHealth } from "./events/host-health.ts";
+import type { VersionCheck } from "./events/version-check.ts";
 import type { BoardOperations } from "./leases/board-operations.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
@@ -92,6 +95,10 @@ export type Services = {
   preview?: SerialPreview;
   /** Accounts and tokens (plan U22, U23): Better Auth, the sign-in limit, the WebSockets by credential, tokens. */
   auth?: AuthServices;
+  /** The host's disk and temperature (plan U28); without it, `GET /settings/host` reads neither. */
+  host?: HostHealth;
+  /** The daily check for a newer release (plan U28); without it, `GET /settings/host` has no latest version. */
+  versionCheck?: VersionCheck;
 };
 
 export type AppOptions = {
@@ -161,6 +168,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerTunnel(app, services);
   registerTicketRoutes(app, services);
   registerEventRoutes(app, services);
+  registerNotificationRoutes(app, services);
   registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
   registerBoardActionRoutes(app, services);

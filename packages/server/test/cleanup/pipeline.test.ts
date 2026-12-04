@@ -386,9 +386,14 @@ describe("the cleanup pipeline", () => {
     const tags = () => farm.repo.db.select().from(boardSettings).where(eq(boardSettings.boardId, id)).get()?.tags ?? [];
     expect(tags()).toEqual(["camera", PSRAM_TAG]);
     expect(farm.health(id).lastSelfTestPsram).toBe("8MB");
+    const sent = () => farm.events.filter((event) => event.type === "board.settings");
+    expect(sent().map((event) => event.data)).toEqual([
+      { boardId: id, tags: ["camera", PSRAM_TAG], note: null, efuseWritable: false },
+    ]);
     farm.consoles.set(id, mac, { psramMb: null });
     await farm.release(farm.lease(id));
     expect(tags()).toEqual(["camera", PSRAM_TAG]);
+    expect(sent()).toHaveLength(1);
   });
 
   it("cleans a board left needs_cleanup by a restart from the start, with the last lease's flags", async () => {

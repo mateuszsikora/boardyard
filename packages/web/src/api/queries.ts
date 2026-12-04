@@ -13,6 +13,7 @@ export const queryKeys = {
   firstRun: ["first-run"] as const,
   boards: [...FARM_KEY, "boards"] as const,
   board: (id: string) => [...FARM_KEY, "board", id] as const,
+  boardSettings: (id: string) => [...FARM_KEY, "board-settings", id] as const,
   slots: [...FARM_KEY, "slots"] as const,
   leases: [...FARM_KEY, "leases"] as const,
   tickets: [...FARM_KEY, "tickets"] as const,
@@ -55,6 +56,14 @@ export const boardQuery = (id: string) =>
   queryOptions({
     queryKey: queryKeys.board(id),
     queryFn: ({ signal }) => api.board(id, { signal }),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+/** One board's settings (owner only). Refetched with the farm's queries, so a `board.settings` event updates it. */
+export const boardSettingsQuery = (id: string) =>
+  queryOptions({
+    queryKey: queryKeys.boardSettings(id),
+    queryFn: ({ signal }) => api.boardSettings(id, { signal }),
     staleTime: Number.POSITIVE_INFINITY,
   });
 

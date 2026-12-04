@@ -9,6 +9,7 @@ import { OpenAPIHono } from "@hono/zod-openapi";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAdminRoutes } from "./api/admin.ts";
 import { registerBoardActionRoutes } from "./api/board-actions.ts";
+import { registerBoardSettingsRoutes } from "./api/board-settings.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
 import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
@@ -172,6 +173,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
   registerBoardActionRoutes(app, services);
+  registerBoardSettingsRoutes(app, services);
   registerSlotRoutes(app, services);
   registerPreviewRoute(app, services);
   registerOpenApiRoute(app);

@@ -47,7 +47,7 @@ The esp driver handles the devices an ESP board shows up as: Espressif's own USB
 
 Whenever the server opens an ESP board's UART bridge (a lease's recording, the idle firmware's heartbeat check), it releases DTR and RTS right after the open, because opening a port asserts both, and some boards (an ESP32-S3 clone sold as "ESP32-S3 N16R8 rev 1.1", with a CH340) hold the chip in reset while RTS is asserted. Such a board restarts once each time the server opens its UART; a DevKit does not notice. A lease that set the lines through the tunnel gets its own back instead.
 
-A board the server saw before it had the esp driver was a `serial-…` board. When it is plugged in again, or at the first start with the esp driver, it is identified as an ESP board with a new ID, and the `serial-…` board stays in the list as `offline`. Nothing set on it is lost, because tags and notes can be set only from M2 on.
+A board the server saw before it had the esp driver was a `serial-…` board. When it is plugged in again, or at the first start with the esp driver, it is identified as an ESP board with a new ID, and the `serial-…` board stays in the list as `offline`, with the settings set on it.
 
 What happens when a board is plugged in:
 
@@ -70,6 +70,33 @@ board c6-1a2b3c: usb-serial-jtag interface in slot 1-2:2 on /dev/ttyACM0
 board removed: c6-1a2b3c from slot 1-2.1:3
 ```
 
+## Board settings
+
+Each board has settings, which the owner changes in the Settings section of the Board view of the web UI ([the web UI](web-ui-user.md#a-board)) or with `PATCH /api/v1/boards/<id>/settings` ([the API](api-user.md#boards-settings-and-holds)). An agent token can neither read nor change them; the `board.settings` event every token sees carries only the tags, the note and whether the board is `efuse_writable`, which `GET /boards` shows anyway.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Tags | none | Labels such as `psram` or `bme280@i2c`, up to 32, lowercase letters, digits and `@._:/+-`. Selectors match them (`{"tags": ["bme280@i2c"]}`, `by acquire --tag bme280@i2c`), and `GET /boards` lists them. The idle firmware's self-test adds `psram` when it finds PSRAM. |
+| Note | none | Free text for people, up to 500 characters, shown in `GET /boards` as `note`. |
+| Protection against permanent damage (`efuseProtection`) | on | Off makes the board expendable: it gets the `efuse_writable` capability, which only a selector with `allowEfuseWritable` matches (even one that names the board by `boardId`), images that burn eFuses may be flashed on it, and a cleanup takes the eFuses as they are after a lease as the new baseline instead of taking the board out as `tainted`. It cannot change while the board is leased and not held, by an agent or by your own ordinary lease (`409` `board_unavailable`, `The eFuse protection of board <id> cannot change during the lease of token <name>.`): the agent got the board under the protection it asked for. The same holds until the cleanup after an agent's lease has run (`The eFuse protection of board <id> cannot change until the cleanup after its last lease has run.`): for a board unplugged at the end of its lease, until it comes back and is cleaned, for a board you took with Force release and hold, until you release the hold and it is cleaned, and for a board that cleanup left `tainted`, `error` or `unreachable`, until you re-baseline or retry it (`The eFuse protection of board <id> cannot change while it is tainted after a lease.`, with what to run in the hint). Change it then, or during your own hold of a cleaned board; the web UI greys the checkbox out while the board is leased (not held). |
+| Don't power off (`keepPowered`) | off | The farm never switches the board off when it is unused. Nothing switches boards off before 1.0, and no slot of the UH720 can, so this only takes effect on a hub that cuts power, once that comes. |
+| Cleanup after a lease (`cleanup`) | `full` | `full` erases the flash and flashes the idle firmware; `reset` only resets the board, which is faster, but the board keeps the agent's firmware ([the cleanup user document](cleanup-user.md)). |
+| Excluded from the pool (`excluded`) | no | Agents get no lease on the board: a free board becomes `disabled` at once, a leased one when its lease ends, and it stays `disabled` when it is unplugged and plugged in again or the server restarts. The Exclude from pool button and `boardyard admin board disable` set the same flag. |
+| LED for identify (`led`) | `auto` | Which LED the board blinks on identify: `auto` (the DevKit's: GPIO2 on an ESP32, a WS2812 on GPIO48 and GPIO38 on an ESP32-S3, GPIO8 on an ESP32-C3 and -C6), `none` (never blink), `gpio:<n>` (a plain LED on GPIO `<n>`) or `ws2812:<n>` (a WS2812 on GPIO `<n>`). Choose `none` when the default pin drives something attached to the board: on many ESP32-C3 boards GPIO8 is also I2C SDA. |
+
+A pin whose driving would hang the idle firmware or cut the farm's link to the board is refused, for example `led=gpio:7 is refused: GPIO7 is a flash pin on esp32: driving it would hang the idle firmware.`:
+
+| Chip | Flash and PSRAM | USB | UART0 |
+|---|---|---|---|
+| ESP32 | GPIO6–11, and GPIO16–17 (the flash of an ESP32-PICO-D4, the PSRAM of a WROVER module) | none | GPIO1, GPIO3 |
+| ESP32-S3 | GPIO26–32, and GPIO33–37 (octal PSRAM) | GPIO19–20 | GPIO43–44 |
+| ESP32-C3 | GPIO12–17 | GPIO18–19 | GPIO20–21 |
+| ESP32-C6 | GPIO24–30 | GPIO12–13 | GPIO16–17 |
+
+The octal PSRAM pins of an ESP32-S3 are allowed once the idle firmware's self-test has shown that the board has no PSRAM (and it has no `psram` tag); GPIO16–17 of an ESP32 never are. A pin that does not exist or only reads input (GPIO34–39 on an ESP32) is refused too, and a board without the idle firmware (a generic-serial board) takes only `auto` or `none`.
+
+Settings belong to the board, so they follow its fingerprint: a board moved to another slot keeps them. A board whose fingerprint is bound to its slot (a generic-serial device without a unique USB serial) keeps them only in that slot; moved, it is a new board with the defaults.
+
 ## ESP flash images
 
 Flash a leased board with `POST /api/v1/leases/<id>/flash` ([the API](api-user.md#flash-reset-and-the-serial-log)). Name the files of a build directory by their path inside it: a name in the upload or in `flasher_args.json` that is absolute (`/data/auth-secret`) or contains `..` is refused, so an upload can only flash its own files. Supply raw binary data for a single image and for each file listed in an ESP-IDF build. The driver rejects files whose first line has Intel HEX record framing and a valid checksum, since esptool can take addresses from those records. Each build part must occupy separate 4 KiB erase sectors. The last byte of every part must fit within the 32-bit flash address range even when the board’s flash size is unknown. Unless the board has `efuse_writable`, the driver rejects images with a Secure Boot v2 signature block in any of the three slots in the final 4096 bytes, including files signed without padding.
@@ -81,7 +108,7 @@ An unplugged board stays in the board list as `offline`, with its tags, and come
 - Unplugging a leased board ends its lease with `board_removed`, and the board is cleaned when it comes back.
 - A board on native USB can disappear and come back when its chip resets: firmware with its own USB stack does. An ESP32-C3 or -C6 on its USB-Serial/JTAG keeps its port through esptool's resets (checked on a Raspberry Pi 4). During a lease, and while the farm runs an operation on any board, the farm waits 10 seconds for a board on native USB that disappears to return in the same slot: it is then the same board, the lease goes on, and nothing is reported as removed. If it comes back with another USB ID (firmware with its own USB stack), it is still the same board and the lease's owner gets a `board.interface_changed` event.
 - A different board in the slot of a leased board ends that lease with `board_replaced`.
-- A board the owner holds keeps its hold while it is unplugged, and returns to it when it is plugged back.
+- A board the owner holds keeps its hold while it is unplugged, raises no alarm, and returns to the hold when it is plugged back into any slot ([manual holds](leases-user.md#hold-a-board-for-yourself)).
 
 ## Changing hubs
 

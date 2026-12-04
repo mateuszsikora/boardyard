@@ -86,7 +86,7 @@ Plan KTD12 says "prefer recoverable" and "prefer powered-on" only choose among f
 
 Status: decided
 
-The `excluded` flag of `board_settings` and the `disabled` status can disagree, for example when the owner excludes a board under a lease: the board stays `leased` until the lease ends. The engine treats an excluded board as `disabled` in every status: it keeps no request waiting (plan KTD12), so a request only it matches gets `no_matching_board`, and a cleanup that ends successfully on it sets `disabled` instead of `free`.
+The `excluded` flag of `board_settings` and the `disabled` status can disagree, for example when the owner excludes a board under a lease: the board stays `leased` until the lease ends. The engine treats an excluded board as `disabled` in every status: it keeps no request waiting (plan KTD12), so a request only it matches gets `no_matching_board`, and a cleanup that ends successfully on it sets `disabled` instead of `free`. Since #27 `transitionBoard`, through which every status change from outside the engine goes, also turns `free` or `unidentified` into `disabled` for an excluded board without a cleanup due, so a board that comes back after an unplug or a restart, which the registry gives `free` (`returningStatus` does not read settings), shows `disabled` too.
 
 **Rejected:** relying on board settings (plan U26) to keep the flag and the status in step, because the engine itself sets the status after a cleanup and would bring an excluded board back as `free`.
 
@@ -225,3 +225,27 @@ Status: decided (#28)
 The cap of a long lease's log (`logs.longLeaseMaxBytes`, default 1 GB) applies to each board's log in the lease, which is the unit the writer, the reader and the cursors already work on; a lease of several boards may use that much per board. Past it, the writer deletes the oldest closed segments after the first (the start of the test, docs/spec.md) and never the newest, and a `gap` marker names every segment deleted so far. A writer opened again after a restart counts the segments an earlier run deleted from the gap after the first segment in the index, without their sizes. The marker is appended to the current segment without the rotation check, so a cap smaller than a few segments cannot make the writer rotate and trim in a loop.
 
 **Rejected:** one cap shared by all boards of the lease, because the writers of a lease are independent and one board's chatter would delete another board's log. **Rejected:** deleting the newest closed segment when the cap is passed at the close, because it holds the end of the test, which is what an agent reads first.
+
+## Force release and hold hands the board over without a cleanup in between
+
+Status: decided (#27)
+
+"Force release and hold" (plan U26, KTD12) ends the agent's lease `revoked_by_user`, with detail `hold`, and writes the owner's hold on the board in the same command. The board keeps `leased` and `needs_cleanup`, gets no cleanup, and the cleanup runs when the hold ends, like after any lease. The owner takes a board whose firmware and flash the agent left as they were, which is what someone who takes a board to the desk to look at expects, and the eFuse check after the hold still compares with the baseline from before the agent's lease. Holding a board under the owner's own lease (the owner's ordinary ticket was granted) hands it over the same way, ending that lease `released`.
+
+**Rejected:** ending the lease and placing the hold once its cleanup has finished, because the queue would grant the freed board to the oldest waiting ticket first, and the owner would have to win a race with the agents, which is the priority ticket KTD12 rules out in the other direction. **Rejected:** cleaning the board before the hold takes it, because cleaning erases what the owner may want to see, and the board is cleaned after the hold anyway.
+
+## A hold takes a board in or out of the pool, but not one that is busy or broken
+
+Status: decided (#27)
+
+The owner can hold a board without a lease that is `free`, `unidentified`, `disabled` (excluded from the pool), `powered_off`, or `offline`: an unplugged board stays `offline` under its hold and comes back `leased`. A board being cleaned, probed or power-cycled is refused until that has finished, and one in `error`, `unreachable` or `tainted` until the owner has retried or re-baselined it (`board_unavailable`, with a hint for each). A held board shows `leased`, so a hold on a broken board would hide why it left the pool, and the cleanup after the hold would act as a retry nobody asked for. A free board reserved for the oldest starving ticket (plan U32) can be held too: the owner outranks the queue, and the next queue pass moves the reservation to another free board or, without one, waits for the next board freed. The starving ticket then waits longer, which is the owner's choice to make.
+
+**Rejected:** holding a board in any status, because a hold over `tainted` would hide the eFuse change until the hold ends. **Rejected:** a separate `held` board status, because the engine, the allocator and the UI already tell a hold by the lease's mode (`unavailableReason` `held`), and a new status would need every status switch to learn it.
+
+## The owner's ordinary ticket for a leased board grants an ordinary lease, which the owner then holds
+
+Status: decided (#27)
+
+Plan U26 offers, for a board an agent leases, "an ordinary FIFO ticket for that board". The web UI's "Queue for this board" sends `POST /leases` with `{"selector": {"boardId": …}}` as the owner: an ordinary ticket, which needs no heartbeat (KTD12) and is granted in queue order as an ordinary lease with the default `idleTimeout`. The owner then holds the board, which hands that lease over (it ends `released`). Tickets keep the modes `normal` and `long`; no ticket turns into a hold when it is granted.
+
+**Rejected:** a ticket of mode `hold` whose grant creates the hold, because it would be a queue entry with rules of its own (an owner-only mode, a note on the ticket), which is what "no priority tickets" and the schema's "a hold is never queued" keep out. Its cost is that a ticket granted while the owner is away ends `expired_idle` after the `idleTimeout`, and the board goes to the next ticket.

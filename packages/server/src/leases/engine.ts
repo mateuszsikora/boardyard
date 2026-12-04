@@ -11,6 +11,7 @@ import {
   type ErrorCode,
   type EventLevel,
   errorBody,
+  type HoldRequest,
   type Lease,
   type LeaseEnd,
   type LeaseEndReason,
@@ -40,6 +41,7 @@ import {
   type TicketFits,
 } from "./allocator.ts";
 import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
+import { activeLeaseOn, decideHold, HOLD_DETAIL } from "./hold.ts";
 import { assignUnderCap, checkUntil, hasRoom, longLeaseLimitError, longLeaseRoom, takeRoom } from "./long.ts";
 import { type CommandContext, Scheduler } from "./scheduler.ts";
 import { type LeaseSettings, readLeaseSettings } from "./settings.ts";
@@ -190,6 +192,9 @@ type TicketRuntime = {
 };
 
 const FROZEN: ReadonlySet<RuntimeLeaseState> = new Set(["busy", "power_cycling"]);
+
+/** Statuses an excluded board takes as `disabled` instead (plan U26). */
+const EXCLUDED_TO_DISABLED: ReadonlySet<BoardStatus> = new Set(["free", "unidentified"]);
 
 /** Statuses that offer a board to the queue; a board with `needs_cleanup` is cleaned instead of entering one. */
 const RETURNS_TO_POOL: ReadonlySet<BoardStatus> = new Set(["free", "powered_off", "unidentified"]);
@@ -953,19 +958,34 @@ export class LeaseEngine {
    * start their 60 s (plan KTD12). A board with `needs_cleanup` that is set `free`, `powered_off` or `unidentified`
    * (one that came back after being unplugged during its lease or its cleanup; a generic-serial board comes back
    * `unidentified`) goes to `cleaning` instead, and its cleanup starts
-   * from the beginning (plan KTD20). It does not end leases: callers end them with `endLease`.
+   * from the beginning (plan KTD20). A board excluded from the pool that is set `free` or `unidentified` without a
+   * cleanup due (one that came back after a restart or a replug) becomes `disabled` instead, as after a cleanup. It
+   * does not end leases: callers end them with `endLease`.
    */
   setBoardStatus(boardId: string, status: BoardStatus, detail: string | null = null): void {
     this.#assertRunning();
     this.#scheduler.run("setBoardStatus", (ctx) => this.transitionBoard(ctx, boardId, status, detail));
   }
 
-  /** Change availability atomically with a registry or owner operation. */
+  /** setBoardStatus in the caller's command, so a registry or owner operation and the status change commit together. */
   transitionBoard(ctx: CommandContext, boardId: string, status: BoardStatus, detail: string | null = null): void {
-    const row = ctx.tx.select({ needsCleanup: board.needsCleanup }).from(board).where(eq(board.id, boardId)).get();
+    const row = ctx.tx
+      .select({ needsCleanup: board.needsCleanup, excluded: boardSettings.excluded })
+      .from(board)
+      .leftJoin(boardSettings, eq(boardSettings.boardId, board.id))
+      .where(eq(board.id, boardId))
+      .get();
     if (row === undefined) throw new BoardyardError("not_found", { message: `No board ${boardId}.` });
     const cleanFirst = row.needsCleanup && RETURNS_TO_POOL.has(status);
-    this.#setBoardStatus(ctx, boardId, cleanFirst ? "cleaning" : status, cleanFirst ? null : detail);
+    // The flag and the status agree whatever sets the status: the registry gives a board coming back `free`
+    // (returningStatus does not read settings), and only a cleanup's end turned an excluded board `disabled` before.
+    const excluded = !cleanFirst && row.excluded === true && EXCLUDED_TO_DISABLED.has(status);
+    this.#setBoardStatus(
+      ctx,
+      boardId,
+      cleanFirst ? "cleaning" : excluded ? "disabled" : status,
+      cleanFirst || excluded ? null : detail,
+    );
     if (cleanFirst) ctx.effect(() => this.#startCleanup(boardId, null));
     this.#afterBoardsChanged(ctx);
   }
@@ -974,6 +994,86 @@ export class LeaseEngine {
   boardsChanged(): void {
     this.#assertRunning();
     this.#scheduler.run("boardsChanged", (ctx) => this.#afterBoardsChanged(ctx));
+  }
+
+  /** `boardsChanged` in the caller's command, so a settings change and its grants commit together. */
+  boardsChangedIn(ctx: CommandContext): void {
+    this.#afterBoardsChanged(ctx);
+  }
+
+  // --- Manual holds -----------------------------------------------------------------------------------------
+
+  /**
+   * `POST /boards/:id/hold` (plan R9, U26): the owner's manual hold on a board, a lease of `owner` with mode `hold`,
+   * the optional note, and no idle or maxDuration deadline; released only by its owner (`DELETE /leases/:id`).
+   * decideHold says what happens: a board already held answers its hold, with the note replaced when one is given
+   * (no event: `GET /boards` shows the note); a board under a lease hands it over (the lease ends `released` when it
+   * is the caller's own, `revoked_by_user` with detail `hold` after a force release), and the board goes straight to
+   * the hold, keeping `needs_cleanup`, so the cleanup runs when the hold ends instead of the queue getting the board
+   * in between. A present board becomes `leased`; an unplugged one stays `offline` and
+   * comes back under the hold. Tickets that match the board only generically lose it; one that names it waits.
+   */
+  placeHold(owner: Owner, boardId: string, request: HoldRequest): LeaseView {
+    this.#assertRunning();
+    const id = this.#scheduler.run("placeHold", (ctx) => {
+      this.#ownerCheck(ctx.tx, owner);
+      const status = getBoardStatus(ctx.tx, boardId);
+      if (status === undefined) throw new BoardyardError("not_found", { message: `No board ${boardId}.` });
+      const active = activeLeaseOn(ctx.tx, boardId);
+      const decision = decideHold(
+        {
+          boardId,
+          status,
+          active: active === undefined ? null : { id: active.id, mode: active.mode, owner: ownerOf(active) },
+        },
+        owner,
+        request.forceRelease,
+      );
+      if (decision.kind === "existing") {
+        // A repeat with a note changes the hold's note; without one it leaves the hold as it is.
+        if (request.note !== undefined) {
+          const note = request.note === "" ? null : request.note;
+          ctx.tx.update(lease).set({ note }).where(eq(lease.id, decision.leaseId)).run();
+        }
+        return decision.leaseId;
+      }
+      if (decision.end !== null && active !== undefined) {
+        const detail = decision.end.reason === "revoked_by_user" ? HOLD_DETAIL : null;
+        this.#endLease(ctx, active, decision.end.reason, { detail, boardId, handOver: boardId });
+      }
+      const leaseId = this.#newId("lease");
+      ctx.tx
+        .insert(lease)
+        .values({
+          id: leaseId,
+          ownerKind: owner.kind,
+          ownerName: owner.name,
+          mode: "hold",
+          note: request.note === undefined || request.note === "" ? null : request.note,
+          createdAt: ctx.now,
+          claimedAt: ctx.now,
+          lastActivityAt: ctx.now,
+        })
+        .run();
+      ctx.tx.insert(leaseItem).values({ leaseId, position: 0, kind: "board", boardId, selector: { boardId } }).run();
+      if (getBoardStatus(ctx.tx, boardId) !== "offline") this.#setBoardStatus(ctx, boardId, "leased", null);
+      const runtime: LeaseRuntime = {
+        activities: new Map(),
+        state: "active",
+        idleTimeoutMs: null,
+        idleDeadline: null,
+        hardDeadline: null,
+        hardReason: "expired_max",
+        until: null,
+        lastActivity: ctx.now,
+        writtenAt: ctx.mono,
+      };
+      ctx.commit(() => this.#addLeaseRuntime(leaseId, runtime));
+      ctx.effect(() => this.#leaseStarted({ leaseId, boardIds: [boardId], restored: false }));
+      this.#afterBoardsChanged(ctx);
+      return leaseId;
+    });
+    return this.#leaseView(id);
   }
 
   // --- Internals: leases ------------------------------------------------------------------------------------
@@ -1187,13 +1287,14 @@ export class LeaseEngine {
   /**
    * The end of a lease, in this order after the commit: lease-end listeners (the tunnels close), `lease.ended`,
    * `board.status` `cleaning` for each board, then each board's cleanup. Every board gets `needs_cleanup`; one
-   * that is not leased or power cycling any more (unplugged, in error) keeps its status and is cleaned later.
+   * that is not leased or power cycling any more (unplugged, in error) keeps its status and is cleaned later, and so
+   * does the board `handOver` names, which a manual hold takes in the same command (placeHold).
    */
   #endLease(
     ctx: CommandContext,
     row: LeaseRow,
     reason: LeaseEndReason,
-    options: { detail?: string | null; boardId?: string | null },
+    options: { detail?: string | null; boardId?: string | null; handOver?: string },
   ): void {
     const runtime = this.#leases.get(row.id);
     const detail = options.detail ?? null;
@@ -1233,6 +1334,8 @@ export class LeaseEngine {
     const toClean: string[] = [];
     for (const item of items) {
       ctx.tx.update(board).set({ needsCleanup: true }).where(eq(board.id, item.boardId)).run();
+      // A board handed over to a manual hold keeps its status; it is cleaned when the hold ends.
+      if (item.boardId === options.handOver) continue;
       const status = getBoardStatus(ctx.tx, item.boardId);
       if (status === "leased" || status === "power_cycling") {
         this.#setBoardStatus(ctx, item.boardId, "cleaning", null);
@@ -1278,7 +1381,12 @@ export class LeaseEngine {
         boardId,
         status,
         previous: previous.status,
-        unavailableReason: unavailableReason(status, { detail, recoverable: previous.recoverable }),
+        // A board under a manual hold is `held`, as GET /boards says, so a client patching from the event agrees.
+        unavailableReason: unavailableReason(status, {
+          detail,
+          recoverable: previous.recoverable,
+          leaseMode: status === "leased" ? (activeLeaseOn(ctx.tx, boardId)?.mode ?? null) : null,
+        }),
       },
     });
   }
@@ -1680,6 +1788,7 @@ export class LeaseEngine {
       owner: ownerOf(row),
       label: row.label,
       ticketId: row.ticketId,
+      note: row.note,
       createdAt: row.createdAt.toISOString(),
       claimedAt: iso(row.claimedAt),
       idleTimeout: row.idleTimeout,

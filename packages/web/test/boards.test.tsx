@@ -2,7 +2,16 @@
 // The views of plan U25, rendered with React into jsdom on a memory history, against a fake farm behind `fetch` and
 // fake event and preview sockets: what the owner sees and what each action sends.
 
-import type { Board, BoardDetail, FarmEvent, HostStatus, Notification, Slot, Token } from "@boardyard/shared";
+import type {
+  Board,
+  BoardDetail,
+  BoardSettings,
+  FarmEvent,
+  HostStatus,
+  Notification,
+  Slot,
+  Token,
+} from "@boardyard/shared";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, createElement } from "react";
@@ -127,6 +136,7 @@ const LEASED = board("c6-a1b2c3", 1, {
     idleExpiresAt: "2099-01-01T00:00:00.000Z",
     hardExpiresAt: "2099-01-01T01:00:00.000Z",
     until: null,
+    note: null,
   },
 });
 
@@ -143,6 +153,22 @@ const TOKEN: Token = {
 
 type Request = { method: string; path: string; body: unknown };
 
+function defaultSettings(boardId: string): BoardSettings {
+  return {
+    boardId,
+    scope: "fingerprint",
+    tags: [],
+    note: null,
+    efuseProtection: true,
+    keepPowered: false,
+    cleanup: "full",
+    excluded: false,
+    led: "auto",
+    autoLedPins: [8],
+    updatedAt: NOW,
+  };
+}
+
 /** A farm of seven slots on one hub with boards in ports 1, 2 and 5, answering the routes the views call. */
 function fakeFarm() {
   const state = {
@@ -158,6 +184,7 @@ function fakeFarm() {
       latestVersion: null,
       versionCheckedAt: null,
     } as HostStatus,
+    settings: new Map<string, BoardSettings>(),
     requests: [] as Request[],
   };
   const json = (status: number, body: unknown) =>
@@ -241,6 +268,63 @@ function fakeFarm() {
     }
     if (path === `/api/v1/tokens/${TOKEN.id}` && method === "DELETE") {
       return json(200, { token: TOKEN, endedLeases: TOKEN.activeLeases, cancelledTickets: [] });
+    }
+    const settings = /^\/api\/v1\/boards\/([^/]+)\/settings$/.exec(path);
+    if (settings) {
+      const current = state.settings.get(settings[1] as string) ?? defaultSettings(settings[1] as string);
+      if (method === "GET") return json(200, current);
+      const update = body as Partial<BoardSettings>;
+      if (update.led === "gpio:7") {
+        return json(400, {
+          error: {
+            code: "invalid_request",
+            message: "led=gpio:7 is refused: GPIO7 is a flash pin on esp32: driving it would hang the idle firmware.",
+            retryable: false,
+            hint: "Pick another pin, or none for a board whose LED pin drives an attached peripheral.",
+          },
+        });
+      }
+      const saved = { ...current, ...update, updatedAt: "2026-12-03T10:00:01.000Z" };
+      state.settings.set(current.boardId, saved);
+      return json(200, saved);
+    }
+    const hold = /^\/api\/v1\/boards\/([^/]+)\/hold$/.exec(path);
+    if (hold && method === "POST") {
+      const found = state.boards.find((each) => each.id === hold[1]) as Board;
+      return json(200, {
+        id: "l-hold",
+        state: "active",
+        mode: "hold",
+        owner: { kind: "owner", name: "owner" },
+        label: null,
+        note: (body as { note?: string } | undefined)?.note ?? null,
+        createdAt: NOW,
+        claimedAt: NOW,
+        idleTimeout: null,
+        idleExpiresAt: null,
+        hardExpiresAt: null,
+        until: null,
+        items: [
+          {
+            board: {
+              id: found.id,
+              family: found.family,
+              chip: found.chip,
+              slot: found.slot,
+              interfaces: found.interfaces,
+              recoverable: found.recoverable,
+              capabilities: found.capabilities,
+              tags: found.tags,
+            },
+            selector: { boardId: found.id },
+            interface: "uart",
+            tunnelConnected: false,
+            logCursor: "c_0",
+          },
+        ],
+        operation: null,
+        ended: null,
+      });
     }
     const action = /^\/api\/v1\/boards\/([^/]+)\/(clean|identify)$/.exec(path);
     if (action && method === "POST") {
@@ -572,6 +656,100 @@ describe("the Board view", () => {
     await until(() => mine()?.dataset.found === "true", 1000);
     expect(performance.now() - started).toBeLessThan(1000);
     expect(page.container.querySelector("[data-unplug=found]")?.textContent).toContain("disappeared from port 5");
+  });
+
+  it("holds a free board for the owner with a note", async () => {
+    const page = await render("/boards/c6-d4e5f6");
+    await until(() => page.container.textContent?.includes("Hold for me") === true);
+    await click(button(page.container, "Hold for me"));
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    const note = dialog.querySelector<HTMLInputElement>("input") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(note, "on my desk");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button(dialog, "Hold"));
+    await until(() => page.farm.state.requests.some((each) => each.path.endsWith("/hold")));
+    expect(page.farm.state.requests.find((each) => each.path.endsWith("/hold"))).toMatchObject({
+      method: "POST",
+      path: "/api/v1/boards/c6-d4e5f6/hold",
+      body: { note: "on my desk", forceRelease: false },
+    });
+  });
+
+  it("offers force release and hold, or a ticket, on a board an agent leases", async () => {
+    const page = await render("/boards/c6-a1b2c3");
+    await until(() => page.container.textContent?.includes("Force release and hold") === true);
+    expect(button(page.container, "Queue for this board")).toBeDefined();
+    await click(button(page.container, "Force release and hold"));
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    expect(dialog.textContent).toContain("laptop-claude");
+    // The button waits for the board list, which names the lease's other boards.
+    await until(() => !button(dialog, "Force release and hold").disabled);
+    await click(button(dialog, "Force release and hold"));
+    await until(() => page.farm.state.requests.some((each) => each.path.endsWith("/hold")));
+    expect(page.farm.state.requests.find((each) => each.path.endsWith("/hold"))?.body).toEqual({ forceRelease: true });
+  });
+
+  it("names the other boards of the lease that force release and hold ends", async () => {
+    const page = await render("/boards/c6-a1b2c3");
+    const other = page.farm.state.boards.find((each) => each.id === "c6-d4e5f6") as Board;
+    other.status = "leased";
+    other.holder = LEASED.holder;
+    await until(() => page.container.textContent?.includes("Force release and hold") === true);
+    await click(button(page.container, "Force release and hold"));
+    await until(() => document.querySelector("dialog[open] [data-other-boards]") !== null);
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    expect(dialog.querySelector("[data-other-boards]")?.textContent).toBe("c6-d4e5f6");
+    expect(dialog.textContent).toContain("it ends on that board too");
+  });
+
+  it("greys out eFuse protection on a board an agent leases", async () => {
+    const page = await render("/boards/c6-a1b2c3");
+    await until(() => page.container.querySelector("form[aria-label='Board settings']") !== null);
+    const form = page.container.querySelector("form[aria-label='Board settings']") as HTMLFormElement;
+    const protection = [...form.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find((each) =>
+      each.closest("label")?.textContent?.includes("Protection against permanent damage"),
+    );
+    expect(protection?.disabled).toBe(true);
+    expect(form.textContent).toContain("It cannot change while the board is leased (not held).");
+  });
+
+  it("saves only the settings that changed, and shows the pins led=auto drives", async () => {
+    const page = await render("/boards/c6-d4e5f6");
+    await until(() => page.container.querySelector("form[aria-label='Board settings']") !== null);
+    const form = page.container.querySelector("form[aria-label='Board settings']") as HTMLFormElement;
+    expect(form.textContent).toContain("auto drives GPIO8 on this chip.");
+    const tags = form.querySelector<HTMLInputElement>("input[id$=-tags]") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(tags, "bme280@i2c, psram");
+      tags.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.requestSubmit());
+    await until(() => page.farm.state.requests.some((each) => each.method === "PATCH"));
+    expect(page.farm.state.requests.find((each) => each.method === "PATCH")).toMatchObject({
+      path: "/api/v1/boards/c6-d4e5f6/settings",
+      body: { tags: ["bme280@i2c", "psram"] },
+    });
+  });
+
+  it("shows the server's refusal of an LED pin", async () => {
+    const page = await render("/boards/c6-d4e5f6");
+    await until(() => page.container.querySelector("form[aria-label='Board settings']") !== null);
+    const form = page.container.querySelector("form[aria-label='Board settings']") as HTMLFormElement;
+    const kind = form.querySelector<HTMLSelectElement>("select[id$=-led]") as HTMLSelectElement;
+    await act(async () => {
+      kind.value = "gpio";
+      kind.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const pin = form.querySelector<HTMLInputElement>("input[aria-label='LED pin']") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(pin, "07");
+      pin.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.requestSubmit());
+    await until(() => document.body.textContent?.includes("GPIO7 is a flash pin on esp32") === true);
+    expect(page.farm.state.requests.find((each) => each.method === "PATCH")?.body).toEqual({ led: "gpio:7" });
   });
 
   it("shows a placeholder instead of the preview for a board that is not plugged in", async () => {

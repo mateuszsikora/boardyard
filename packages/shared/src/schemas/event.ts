@@ -10,6 +10,7 @@ import {
   LeaseIdSchema,
   OperationIdSchema,
   opaqueId,
+  TagSchema,
   TicketIdSchema,
   TimestampSchema,
 } from "./common.ts";
@@ -84,6 +85,15 @@ export const EventSchema = z
     ),
     event("board.added", z.object({ board: BoardSchema })),
     event("board.removed", z.object({ boardId: BoardIdSchema })),
+    event(
+      "board.settings",
+      z.object({
+        boardId: BoardIdSchema,
+        tags: z.array(TagSchema),
+        note: z.string().nullable(),
+        efuseWritable: z.boolean().describe("The board's efuse_writable capability: eFuse protection is off."),
+      }),
+    ),
     event(
       "board.status",
       z.object({

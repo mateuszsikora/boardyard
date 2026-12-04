@@ -1,7 +1,7 @@
-// The Board view (plan U25; docs/spec.md, "UI"; docs/features/web-ui-user.md): one board's status and lease, the
-// owner's actions (identify, unplug check, pool, cleanup by hand, retry or re-baseline, the flash test, force
-// release), where it sits on the hub, its details, its odometer and flash health, the live serial preview, and its
-// recent leases with their logs.
+// The Board view (plan U25, U26; docs/spec.md, "UI"; docs/features/web-ui-user.md): one board's status and lease,
+// the owner's actions (identify, unplug check, pool, cleanup by hand, retry or re-baseline, the flash test, force
+// release, the manual hold), where it sits on the hub, its settings, its details, its odometer and flash health, the
+// live serial preview, and its recent leases with their logs.
 
 import type { Board, BoardDetail, Health } from "@boardyard/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -19,6 +19,7 @@ import {
   PoolButton,
   RecoverAction,
 } from "../components/board-actions.tsx";
+import { BoardSettingsSection, HoldActions } from "../components/board-settings.tsx";
 import { BoardStatusBadge } from "../components/board-status.tsx";
 import { DownloadLogButton } from "../components/download-log.tsx";
 import { QueryState } from "../components/query-state.tsx";
@@ -66,6 +67,9 @@ function LeaseSection({ board, now }: { board: Board; now: number }) {
     return (
       <Section title="Lease">
         <p className="text-sm text-muted-foreground">No lease.</p>
+        <div className="flex flex-wrap gap-2">
+          <HoldActions board={board} />
+        </div>
       </Section>
     );
   }
@@ -81,7 +85,8 @@ function LeaseSection({ board, now }: { board: Board; now: number }) {
               {holder.leaseId}
             </span>,
           ],
-          ["Mode", holder.mode],
+          ["Mode", holder.mode === "hold" ? "manual hold" : holder.mode],
+          ...(holder.mode === "hold" ? ([["Note", holder.note ?? "–"]] as [string, React.ReactNode][]) : []),
           ["Since", formatTime(holder.since)],
           ["Ends in", deadline === null ? "no deadline" : `${formatRemaining(deadline, now)} at most`],
           [
@@ -92,8 +97,9 @@ function LeaseSection({ board, now }: { board: Board; now: number }) {
           ],
         ]}
       />
-      <div>
-        <ForceReleaseButton board={board} />
+      <div className="flex flex-wrap gap-2">
+        {holder.mode === "hold" ? null : <ForceReleaseButton board={board} />}
+        <HoldActions board={board} />
       </div>
     </Section>
   );
@@ -346,6 +352,9 @@ export function BoardPage({
                       {placeholder}
                     </p>
                   )}
+                </Section>
+                <Section title="Settings">
+                  <BoardSettingsSection board={board} />
                 </Section>
                 <DetailsSection board={board} />
                 <OdometerSection health={board.health} />

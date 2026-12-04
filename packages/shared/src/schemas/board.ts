@@ -116,6 +116,7 @@ export const HolderSchema = z
     idleExpiresAt: TimestampSchema.nullable(),
     hardExpiresAt: TimestampSchema.nullable(),
     until: TimestampSchema.nullable(),
+    note: z.string().nullable().describe("The owner's note on a manual hold, e.g. on my desk; null otherwise."),
   })
   .meta({ id: "Holder" });
 export type Holder = z.infer<typeof HolderSchema>;
@@ -292,3 +293,99 @@ export const FlashTestResultSchema = z
   })
   .meta({ id: "FlashTestResult" });
 export type FlashTestResult = z.infer<typeof FlashTestResultSchema>;
+
+/** The longest note the owner can put on a board or a manual hold. */
+export const NOTE_MAX_LENGTH = 500;
+
+/** The most tags one board can carry. */
+export const TAGS_MAX = 32;
+
+/** `<kind>:<n>` of a manual LED setting: a plain LED or a WS2812 on GPIO `<n>`. */
+const LED_PATTERN = /^(?:auto|none|(?:gpio|ws2812):(?:0|[1-9]\d?))$/;
+
+/**
+ * The LED `identify` blinks (plan R35), as the idle firmware's `led=` takes it: `auto` (the chip's DevKit default),
+ * `none` (the board does not blink), `gpio:<n>` (a plain LED) or `ws2812:<n>` (a WS2812 data line).
+ */
+export const LedSettingSchema = z
+  .string()
+  .regex(LED_PATTERN, "Not an LED setting: auto, none, gpio:<n> or ws2812:<n>, e.g. gpio:2.")
+  .describe("auto, none, gpio:<n> or ws2812:<n>.")
+  .meta({ id: "LedSetting" });
+export type LedSetting = z.infer<typeof LedSettingSchema>;
+
+/** What the cleanup after a lease does (docs/spec.md, "Cleanup after a lease"): the full wipe, or a reset only. */
+export const CleanupSettingSchema = z.enum(["full", "reset"]).meta({ id: "CleanupSetting" });
+export type CleanupSetting = z.infer<typeof CleanupSettingSchema>;
+
+const NoteSchema = z.string().trim().max(NOTE_MAX_LENGTH);
+
+/**
+ * A board's settings (docs/spec.md, "Data model": board_settings; plan U26). They are keyed by the board, whose ID
+ * comes from its fingerprint, so they follow a board with a strong fingerprint to any slot and stay with the slot
+ * for a weak one (`scope`, plan KTD4).
+ */
+export const BoardSettingsSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    scope: z
+      .enum(["fingerprint", "slot"])
+      .describe("`slot` for a weak fingerprint: the settings stay with the slot, not the board."),
+    tags: z.array(TagSchema),
+    note: z.string().nullable(),
+    efuseProtection: z
+      .boolean()
+      .describe("false makes the board efuse_writable: only selectors with allowEfuseWritable match it."),
+    keepPowered: z.boolean().describe("Don't power off: idlePowerOff (after 1.0) never switches the board off."),
+    cleanup: CleanupSettingSchema,
+    excluded: z.boolean().describe("Excluded from the pool: agents get no lease on the board."),
+    led: LedSettingSchema,
+    autoLedPins: z
+      .array(z.int().nonnegative())
+      .describe("The GPIOs led=auto drives on this board's chip; empty when the board has no idle firmware."),
+    updatedAt: TimestampSchema,
+  })
+  .meta({ id: "BoardSettings" });
+export type BoardSettings = z.infer<typeof BoardSettingsSchema>;
+
+/** Body of `PATCH /boards/:id/settings`: the fields to change; `tags` replaces the whole list. */
+export const BoardSettingsUpdateSchema = z
+  .strictObject({
+    tags: z
+      .array(TagSchema)
+      .max(TAGS_MAX)
+      .refine((tags) => new Set(tags).size === tags.length, "A tag is listed twice.")
+      .optional(),
+    note: NoteSchema.nullable().optional().describe("null or an empty string removes the note."),
+    efuseProtection: z.boolean().optional(),
+    keepPowered: z.boolean().optional(),
+    cleanup: CleanupSettingSchema.optional(),
+    excluded: z.boolean().optional(),
+    led: LedSettingSchema.optional(),
+  })
+  .meta({ id: "BoardSettingsUpdate" });
+export type BoardSettingsUpdate = z.infer<typeof BoardSettingsUpdateSchema>;
+
+/**
+ * Statuses of a board without a lease that a manual hold can take (plan U26): in the pool, out of it by the owner's
+ * choice (`disabled`), or unplugged (`offline`). The server decides with them; the web UI greys its button out.
+ */
+export const HOLDABLE_STATUSES: ReadonlySet<BoardStatus> = new Set<BoardStatus>([
+  "free",
+  "unidentified",
+  "disabled",
+  "powered_off",
+  "offline",
+]);
+
+/** Body of `POST /boards/:id/hold` (plan R9, U26). */
+export const HoldRequestSchema = z
+  .strictObject({
+    note: NoteSchema.optional().describe("Why the owner holds the board, e.g. on my desk."),
+    forceRelease: z
+      .boolean()
+      .default(false)
+      .describe("End an agent's lease on the board first (revoked_by_user); without it such a board is refused."),
+  })
+  .meta({ id: "HoldRequest" });
+export type HoldRequest = z.infer<typeof HoldRequestSchema>;

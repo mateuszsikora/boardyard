@@ -13,6 +13,9 @@ import {
   type BoardList,
   BoardListSchema,
   BoardSchema,
+  type BoardSettings,
+  BoardSettingsSchema,
+  type BoardSettingsUpdate,
   BoardyardError,
   type CleanMode,
   ErrorBodySchema,
@@ -28,8 +31,12 @@ import {
   type IdentifyRequest,
   type IdentifyResult,
   IdentifyResultSchema,
+  type Lease,
   type LeaseList,
   LeaseListSchema,
+  type LeaseRequestResult,
+  LeaseRequestResultSchema,
+  LeaseSchema,
   type LeaseSettings,
   LeaseSettingsSchema,
   type LeaseSettingsUpdate,
@@ -278,6 +285,33 @@ export const api = {
   /** The deep flash test; resolves when it has ended. */
   flashTest(id: string): Promise<FlashTestResult> {
     return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/flash-test`, FlashTestResultSchema);
+  },
+
+  boardSettings(id: string, options: CallOptions = {}): Promise<BoardSettings> {
+    return request("GET", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/settings`, BoardSettingsSchema, options);
+  },
+
+  updateBoardSettings(id: string, body: BoardSettingsUpdate): Promise<BoardSettings> {
+    return request("PATCH", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/settings`, BoardSettingsSchema, {
+      body,
+    });
+  },
+
+  /** The owner's manual hold on a board; `forceRelease` ends an agent's lease on it first. */
+  holdBoard(id: string, body: { note?: string; forceRelease?: boolean }): Promise<Lease> {
+    return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/hold`, LeaseSchema, { body });
+  },
+
+  /** Releases a lease of the owner's, such as a manual hold (`DELETE /leases/:id`). */
+  releaseLease(leaseId: string): Promise<Lease> {
+    return request("DELETE", `${API_BASE_PATH}/leases/${encodeURIComponent(leaseId)}`, LeaseSchema);
+  },
+
+  /** An ordinary lease request of the owner for one board: a lease at once, or a ticket in the queue (FIFO). */
+  requestBoard(boardId: string): Promise<LeaseRequestResult> {
+    return request("POST", `${API_BASE_PATH}/leases`, LeaseRequestResultSchema, {
+      body: { selector: { boardId } },
+    });
   },
 
   identify(id: string, body: IdentifyRequest): Promise<IdentifyResult> {

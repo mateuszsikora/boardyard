@@ -146,6 +146,7 @@ export const LeaseSchema = z
     mode: LeaseModeSchema,
     owner: OwnerSchema,
     label: z.string().nullable(),
+    note: z.string().nullable().describe("The owner's note on a manual hold, e.g. on my desk; null otherwise."),
     createdAt: TimestampSchema,
     claimedAt: TimestampSchema.nullable().describe("First call that named the lease; null while unclaimed."),
     idleTimeout: SecondsSchema.nullable().describe(

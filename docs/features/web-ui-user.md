@@ -57,16 +57,28 @@ Every status has a badge: `free` is green; a board between states (`cleaning`, `
 
 `/boards/<id>` shows one board: its ID, chip, status badge and the reason it cannot be leased, then these sections.
 
-- **Lease**: the holder, lease ID, mode, since when, **Ends in** (the time left before the deadline activity cannot move, as on the Boards page) and **Idle deadline** (the time the lease ends without activity, as the page last read it; the agent's activity moves it later without telling the page), with **Force release**; `No lease.` otherwise.
+- **Lease**: the holder, lease ID, mode, since when, **Ends in** (the time left before the deadline activity cannot move, as on the Boards page) and **Idle deadline** (the time the lease ends without activity, as the page last read it; the agent's activity moves it later without telling the page), with **Force release**; `No lease.` otherwise. A manual hold shows the mode `manual hold` and its note. The hold buttons depend on the lease ([holds](leases-user.md#hold-a-board-for-yourself)):
+  - no lease: **Hold for me**, which asks for an optional note (`on my desk`) and keeps the board for you, with no deadline, until you release it; it is greyed out, with the reason as its tooltip, for a board being cleaned, probed or power-cycled, or one in `error`, `unreachable` or `tainted`;
+  - your hold: **Release hold**, after confirmation; the board is cleaned and returns to the pool;
+  - an agent's lease: **Force release and hold** (after confirmation, the agent's lease ends `revoked_by_user` and the board goes straight to you; when that lease holds other boards, the dialog names them, since it ends on them too) and **Queue for this board**, an ordinary ticket behind the agents already waiting; a toast gives its position. When it is granted you get an ordinary lease, which ends after its idle timeout unless you hold the board: **Hold for me** on a board under your own lease turns it into a hold.
 - **Actions**: **Identify**, **Exclude from pool** or **Return to pool**, **Retry** for a board in `error` or `unreachable` (it probes the board again and cleans it), **Re-baseline** for a `tainted` board (the eFuses as they are become its baseline, then it is cleaned; only once you know why they changed), and **Cleanup by hand**: choose **The board's cleanup setting**, **Full: erase and idle firmware**, **Reset only (power cycle)** or **Idle firmware**, then **Run cleanup**. A cleanup runs only on a board without a lease; the board shows `cleaning`, then `free`, or `error` when a step fails ([cleanup](cleanup-user.md)).
 - **Where it is**: the hub and port (`Hub 1-1 (1a86:8091), port 5 (1-1:5).`), the hub's ports with this board's port outlined, and the [unplug check](#identify-and-the-unplug-check).
 - **Serial preview**: what the board prints, live ([below](#the-serial-preview)).
+- **Settings**: the board's settings ([board settings](boards-user.md#board-settings)), with **Save settings**, which sends only what changed (`Nothing changed.` when nothing did):
+  - **Tags**, separated by spaces or commas; a word that is not a tag is refused before anything is sent, for example `BME280 is not a tag: lowercase letters, digits and @._:/+-, e.g. bme280@i2c.`;
+  - **Note**;
+  - **Cleanup after a lease**: **Full: erase and idle firmware** or **Reset only**;
+  - **LED for identify**: **auto**, **none**, **a plain LED on GPIO…** or **a WS2812 on GPIO…** with the pin number; below it, the pins `auto` drives on this chip (`auto drives GPIO8 on this chip.`), or that the board runs no idle firmware. A pin the server refuses (a flash, PSRAM, USB or UART0 pin) shows its reason in a toast, and nothing is saved;
+  - **Protection against permanent damage**, with what on and off mean; greyed out while the board is leased (not held); until the cleanup after a lease has run, saving a change of it is refused with a toast;
+  - **Don't power off**, greyed out on a slot that cannot cut power.
+
+  For a board with a weak fingerprint it says that the settings stay with its slot. The pool is the **Exclude from pool** button of **Actions**.
 - **Details**: family, chip, fingerprint, flash size, whether it is recoverable (it has a UART bridge), its capabilities, eFuse protection, tags, note, and its interfaces (type, slot, USB ID, serial number, device, or `absent`).
 - **Odometer**: first seen, leases, hours leased and powered, flash writes, erase cycles, cleanups, resets, power cycles and failures by kind; for a board with a weak fingerprint it says the counts stay with the slot.
 - **Flash health**: the estimated wear the farm caused (a lower bound: writes through the tunnel are not counted), the last verify, the last self-test (flash, and PSRAM when the idle firmware found some) and the last flash test, each `passed` or `failed` with its time, or `never`; and **Flash test**, the deep test on demand for an ESP board without a lease: it writes, reads back and erases the flash ranges the farm uses and flashes the idle firmware again, which takes from seconds to a few minutes (18 s on an ESP32-C3 with 4 MB). A toast says whether it passed; a failed test leaves the board in `error` (`flash_worn`).
 - **Recent leases**: the board's last 20 leases with owner, mode, start, end and end reason, each with **Download log**.
 
-Tags, note and eFuse protection are shown under **Details**; editing them, and the cleanup after a lease and the LED for identify, comes with a later version.
+Tags, note and eFuse protection are also shown under **Details**.
 
 ### Identify and the unplug check
 

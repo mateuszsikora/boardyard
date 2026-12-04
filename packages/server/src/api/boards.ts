@@ -238,6 +238,7 @@ export function boardViews(
         idleExpiresAt: active.idleExpiresAt,
         hardExpiresAt: active.hardExpiresAt,
         until: active.until,
+        note: active.note,
       });
     }
   }

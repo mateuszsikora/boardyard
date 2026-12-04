@@ -7,7 +7,7 @@ services:
   boardyard:
     # Each release sets its version here (scripts/release-version.ts); BOARDYARD_IMAGE in .env runs another image,
     # for example one built locally.
-    image: ${BOARDYARD_IMAGE:-ghcr.io/mateuszsikora/boardyard:0.0.0}
+    image: ${BOARDYARD_IMAGE:-ghcr.io/mateuszsikora/boardyard:0.1.0}
     container_name: boardyard
     restart: unless-stopped
     # tini as PID 1: passes SIGTERM on to the server, which shuts down cleanly and keeps its leases.

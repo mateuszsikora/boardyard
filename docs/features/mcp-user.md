@@ -45,11 +45,12 @@ It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it can
 
 ## Keep the lease alive
 
-A lease ends after `idleTimeout` seconds without a call that names it: `get_lease`, `renew`, `flash`, `reset`, `power`, `read_serial`, `write_serial`, `open_tunnel` and `release` name it, and bytes through a connected tunnel count too. Listing boards, leases or events does not, nor does an open tunnel with no tool connected, nor the board printing on its own. The MCP server never renews a lease in the background. So:
+A lease ends after `idleTimeout` seconds without a call that names it: `get_lease`, `renew`, `flash`, `reset`, `power`, `read_serial`, `write_serial`, `open_tunnel` and `release` name it, and bytes through a connected tunnel count too. Listing boards, leases or events does not, nor does an open tunnel with no tool connected, nor the board printing while no tool is connected. The MCP server never renews a lease in the background. So:
 
 - Build the firmware before `acquire`.
 - Ask for an `idleTimeout` that covers your edit, build and flash loop, up to 1800 s (30 minutes).
 - Call `renew` before a build that may take longer than that.
+- Close a tunnel whose tool reads a chatty board when you are done: its traffic keeps the lease, up to `maxDuration` (2 hours by default), after which the lease ends `expired_max` however active.
 
 ## Wait in the queue
 

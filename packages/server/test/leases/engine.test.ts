@@ -169,13 +169,6 @@ describe("requesting a lease", () => {
     for (let i = 0; i < 3; i++) ticketOf(t.engine.requestLease(OWNER, C6));
   });
 
-  it("refuses mode long until long leases exist", async () => {
-    const t = await setup();
-    t.addBoard({ id: "c6-000001" });
-    const error = caught(() => t.engine.requestLease(AGENT, { ...C6, mode: "long", until: "2026-11-28T10:00:00Z" }));
-    expect(error.code).toBe("invalid_request");
-  });
-
   it("refuses an invalid request with invalid_request", async () => {
     const t = await setup();
     const error = caught(() => t.engine.requestLease(AGENT, { selector: { chip: "esp32c6" }, idleTimeout: 1 }));

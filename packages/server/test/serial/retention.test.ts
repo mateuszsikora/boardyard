@@ -139,7 +139,10 @@ it("preserves omitted limits across partial and empty updates", async () => {
   const patch = (body: object) => call("PATCH", "/settings/logs", { as: "owner", body });
   await patch({ maxBytes: 1500 });
   for (const body of [{ maxAgeDays: 5 }, {}]) {
-    expect(await patch(body)).toEqual({ status: 200, body: { maxBytes: 1500, maxAgeDays: 5 } });
+    expect(await patch(body)).toEqual({
+      status: 200,
+      body: { maxBytes: 1500, maxAgeDays: 5, longLeaseMaxBytes: 1_000_000_000 },
+    });
   }
 });
 

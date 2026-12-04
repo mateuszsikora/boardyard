@@ -20,9 +20,10 @@ import { emptyLogCursors } from "../../src/api/leases.ts";
 import { createApp } from "../../src/app.ts";
 import { hub, slot } from "../../src/db/schema.ts";
 import { EventBus } from "../../src/events/bus.ts";
+import { LONG_LEASE_LIMIT_KEY } from "../../src/leases/settings.ts";
 import { LogRetention } from "../../src/serial/retention.ts";
 import { MemoryLogger } from "../helpers.ts";
-import { setup, types } from "../leases/helpers.ts";
+import { flush, setup, types } from "../leases/helpers.ts";
 import { ALICE, apiSetup, bearerResolver } from "./helpers.ts";
 
 const C6 = { selector: { chip: "esp32c6" } };
@@ -192,5 +193,34 @@ describe("PATCH /settings", () => {
       expect(over.status, name).toBe(400);
       expect(errorOf(over.body).code).toBe("invalid_request");
     }
+  });
+
+  it("sets and removes the long-lease cap, and a removed cap grants the long ticket it kept waiting", async () => {
+    const t = await apiSetup();
+    t.addBoard({ id: "c6-000001" });
+    t.addBoard({ id: "c6-000002" });
+    const until = new Date(t.clock.now().getTime() + 86_400_000).toISOString();
+    const long = { selector: { chip: "esp32c6" }, mode: "long", until };
+    const request = async (body: object) =>
+      LeaseRequestResultSchema.parse((await t.call("POST", "/leases", { as: "owner", body })).body);
+    await request(long);
+    const normal = await request({ ...C6, idleTimeout: 1800 });
+    // Queued while no cap is set; the owner's tickets need no heartbeat.
+    const waiting = await request(long);
+    if (normal.kind !== "lease" || waiting.kind !== "ticket") throw new Error("expected a lease and a ticket");
+
+    const capped = await t.call("PATCH", "/settings", { as: "owner", body: { longLeaseLimitPerChip: 1 } });
+    expect(LeaseSettingsSchema.parse(capped.body).longLeaseLimitPerChip).toBe(1);
+    expect((await t.call("DELETE", `/leases/${normal.lease.id}`, { as: "owner" })).status).toBe(200);
+    t.cleanup.finish(normal.lease.items[0]?.board.id as string);
+    await flush();
+    const ticketState = async () =>
+      TicketSchema.parse((await t.call("GET", `/tickets/${waiting.ticket.id}`, { as: "owner" })).body).state;
+    expect(await ticketState()).toBe("waiting");
+
+    const removed = await t.call("PATCH", "/settings", { as: "owner", body: { longLeaseLimitPerChip: null } });
+    expect(LeaseSettingsSchema.parse(removed.body).longLeaseLimitPerChip).toBeNull();
+    expect(t.repo.getSetting(LONG_LEASE_LIMIT_KEY)).toBeUndefined();
+    expect(await ticketState()).toBe("granted");
   });
 });

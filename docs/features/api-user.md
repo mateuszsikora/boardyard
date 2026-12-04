@@ -22,7 +22,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has but Better Auth's; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
 | `GET /api/v1/status` | The owner's view: active leases of every mode and the number of waiting tickets. |
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
-| `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. Each is a positive whole number up to a maximum: `maxDuration` 604800 s (7 days), `ticketTtl` 3600 s, `leaseLimitPerToken` 100; more is `400` `invalid_request`. |
+| `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. Each is a positive whole number up to a maximum: `maxDuration` 604800 s (7 days), `ticketTtl` 3600 s, `leaseLimitPerToken` 100, `starvationTimeout` 86400 s, `longLeaseMaxDuration` 2592000 s (30 days), `longLeaseLimitPerChip` 100; more is `400` `invalid_request`. `longLeaseLimitPerChip` is null by default (no cap on [long leases](leases-user.md#long-leases)), and `{"longLeaseLimitPerChip": null}` removes it. |
 | `GET /api/v1/slots` | The owner's view of the hub: every slot the farm has seen, empty ones included, by hub and port, with its power (`backend`, `verdict`, `state`) and the board in it now (`boardId`, null when empty). |
 | `GET /api/v1/tickets`, `POST /api/v1/tickets/<id>/remove` | The owner's queue: every waiting ticket, first in line first, and removing anyone's ticket (it ends `cancelled` by `owner`; a second remove answers `ticket_cancelled` with reason `owner`). |
 | `GET /api/v1/leases/<id>/session-log` | The owner's read of any lease's serial log, an ended lease's included, with the query and answer of `GET /api/v1/leases/<id>/log`; it never extends the lease. |
@@ -126,7 +126,7 @@ The owner's notifications are the events the owner should see: a board in `error
 
 ## Session log storage
 
-An owner can read `GET /api/v1/settings/logs` to see the bytes used by session logs (`totalBytes`), bytes available on the data volume (`freeBytes`), and the current limits. Send `PATCH /api/v1/settings/logs` with `{"maxAgeDays":14,"maxBytes":1000000000}` to change them. Either field can be omitted. Both take positive whole numbers. Changes apply on the next sweep.
+An owner can read `GET /api/v1/settings/logs` to see the bytes used by session logs (`totalBytes`), bytes available on the data volume (`freeBytes`), and the current limits. Send `PATCH /api/v1/settings/logs` with `{"maxAgeDays":14,"maxBytes":1000000000}` to change them. Any field can be omitted; all take positive whole numbers. Changes apply on the next sweep. `longLeaseMaxBytes` (1000000000 by default) is the cap of one board's log in a long lease ([the serial logs](serial-logs-user.md)), read whenever one of its segments closes.
 
 ## See also
 

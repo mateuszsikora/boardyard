@@ -48,6 +48,17 @@ export function tokenOwnerCheck(q: Queryable, owner: Owner): void {
   });
 }
 
+/**
+ * The lease engine's owner expiry (`LeaseEngine.setOwnerExpiry`): when the key of a token owner expires, null for a
+ * key without expiry, an unknown key, and any other owner. A long lease's `until` may not pass it (plan U27).
+ */
+export function tokenExpiry(q: Queryable, owner: Owner): Date | null {
+  if (owner.kind !== "token") return null;
+  return (
+    q.select({ expiresAt: apikey.expiresAt }).from(apikey).where(eq(apikey.name, owner.name)).get()?.expiresAt ?? null
+  );
+}
+
 /** Where the server is reached, for the addresses a new token's command names. */
 export type ServerOrigin = {
   /** The port the server listens on. */

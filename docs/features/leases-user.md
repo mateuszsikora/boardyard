@@ -20,6 +20,8 @@ The body takes:
 | `items` | | Instead of `selector`, up to 8 selectors to get several boards at once, all or nothing. |
 | `idleTimeout` | `300` | Seconds without activity before the lease ends, from 10 to 1800. |
 | `label` | | Up to 100 characters, to recognize the lease later. |
+| `mode` | `normal` | `long` for a [long lease](#long-leases) that ends at `until` instead of on idleness or `maxDuration`. |
+| `until` | | With `mode` `long` only, and required with it: when the long lease ends, an ISO 8601 time. |
 
 The answer is one of:
 
@@ -30,7 +32,7 @@ The answer is one of:
 
 Send an `Idempotency-Key` (1 to 255 visible ASCII characters, such as a UUID made once per request) whenever you might send the request again, after a timeout or a dropped connection. For 10 minutes, the same key with the same body returns the same lease or ticket, as it is now, instead of a second one, even across a server restart. The same key with another body is refused: `The Idempotency-Key <key> was used for another request in the last 10 minutes; send a new key with a new request.`
 
-`"mode": "long"` is refused for now: `Long leases are not supported by this server yet; request mode normal.`
+A long request can also be refused `409` `long_lease_limit` or `400` `invalid_request` for its `until` ([long leases](#long-leases)).
 
 ## Wait in the queue
 
@@ -68,7 +70,7 @@ A ticket for several boards could wait forever while single-board requests take 
 | Request | What it does |
 |---|---|
 | `GET /api/v1/leases/<id>` | The lease now. Counts as activity. |
-| `POST /api/v1/leases/<id>/renew` | Counts as activity, with no body; answers the lease with its new `idleExpiresAt`. |
+| `POST /api/v1/leases/<id>/renew` | Counts as activity, with no body; answers the lease with its new `idleExpiresAt`. On a long lease, `{"until": "<time>"}` moves its end. |
 | `DELETE /api/v1/leases/<id>` | Releases the lease; the answer is the ended lease. |
 | `GET /api/v1/leases?owner=me&active=true` | Your active leases, oldest first, to find a lease again after losing its ID (`label` helps). Not activity. Without `active` it lists ended leases too; `active=false` only those. At most the newest `limit` (100 by default, up to 1000). |
 
@@ -79,13 +81,31 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `released` | You released it. |
 | `expired_idle` | Nothing named it for `idleTimeout` seconds. |
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
+| `expired_until` | A long lease reached its `until`. |
 | `revoked_by_user` | The farm owner ended it, or your token ended: `end.detail` is `token_revoked` when the owner revoked the token and `token_expired` when it expired. |
 | `board_error` | A board failed, including when a leased simulator could not start or its process exited; `ended.boardId` names it. |
 | `board_removed` | One of its boards was unplugged; `ended.boardId` names it. |
 | `board_replaced` | Another board appeared in the slot of one of its boards while it was away; `ended.boardId` names the board that was replaced. |
 | `server_restart` | One of its boards was not plugged in when the server started again; `ended.detail` is `board_missing` and `ended.boardId` names the board. |
 
-The contract also defines `expired_until`.
+## Long leases
+
+A long lease is for a test that runs for hours or days, such as an overnight soak test: you take the board, start the test, disconnect, and come back later. Ask for it with `mode` `long` and `until`:
+
+```bash
+curl -X POST http://boardyard.local/api/v1/leases -H "Authorization: Bearer $BOARDYARD_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"selector": {"chip": "esp32c6"}, "mode": "long", "until": "2026-12-05T08:00:00Z", "label": "soak"}'
+```
+
+- It is allocated like any other request: at once when a matching board is free, otherwise as a ticket in the same queue, which needs its heartbeat like any ticket. A long ticket still waiting at its `until` expires (`ticket_expired`, `reason` `until`, `The ticket expired: its until passed before a board was free.`), also when its `until` passed while the server was down: it is never granted a lease that would already be over.
+- It has no idle deadline and no `maxDuration`: `idleTimeout`, `idleExpiresAt` and `hardExpiresAt` are null, and the lease ends at `until` with `expired_until`, whatever its activity. A long lease granted from a ticket still has to be claimed within its `idleTimeout`, like any granted lease; the claim ends that window.
+- `until` must be in the future, at most `longLeaseMaxDuration` (7 days by default, set by the owner) after the lease is granted, and not after your token expires. Otherwise the request is `400` `invalid_request` with `details.field` `until`, for example `until may be at most 604800 s (longLeaseMaxDuration) after the lease started: 2026-12-11T10:00:00.000Z at the latest.` or `until may not be after the token expires, at <time>.`
+- `POST /api/v1/leases/<id>/renew` with `{"until": "<time>"}` moves the end, later or earlier, within the same limits counted from the grant. `until` on a lease of another mode is `400` `invalid_request`: `until can only be renewed on a long lease; this lease is mode normal.`
+- The server records the serial output of the board all the time, with or without a tunnel. Come back with the same token and the lease ID, from any session: `GET /api/v1/leases?owner=me&active=true` finds it again, and the serial log reads from any time ([flash, reset and the serial log](api-user.md#flash-reset-and-the-serial-log)).
+- A board's log in a long lease has its own limit, 1 GB by default, set by the owner. Past it, the oldest 16 MiB segments of the log are deleted, except the first, which holds the start of the test; the log then has a `gap` marker such as `log cap of 1000000000 bytes reached; segments 2 to 5 (67108864 bytes) deleted, the first segment kept`.
+- The farm owner can cap how many boards of one chip long leases hold at once. No cap applies by default: two agents get two long leases whenever two boards are free. With a cap, a long request that only boards of chips at the cap could serve, or that needs more boards of one chip than the cap leaves (two C6 boards under a cap of one), is refused at once with `409` `long_lease_limit` (`Long leases may hold at most <n> boards of each chip at once; the limit is reached for esp32c6.`, `details.limit` and `details.chips`) instead of waiting; request a normal lease or try again later. A long ticket already waiting gets only boards of a chip that still has room, and keeps waiting while the cap leaves it none.
+- The owner sees long leases highlighted in the web UI and can end one; it then ends with `revoked_by_user`.
 
 ### When the server restarts
 
@@ -93,6 +113,7 @@ An update, a crash or a reboot of the Raspberry Pi does not end your lease or ta
 
 - Your lease and your ticket get at least 2 minutes after the start: `idleExpiresAt` and `heartbeatExpiresAt` are no earlier than that, so the downtime alone ends neither. Call the lease or heartbeat the ticket within those 2 minutes.
 - Your board is not reset: the server finds it again by its USB slot and serial number without probing it, and the serial log of the lease marks the gap.
+- A long lease keeps its `until`: it ends at that time even when the server was down then, as soon as the clock can be trusted, as below.
 - `maxDuration` still counts the downtime. When only the server restarted (an update or a crash, without a reboot), your lease keeps its `hardExpiresAt` exactly, unless it was restored after a power loss and the clock has not synchronized since: then it waits for the clock again, as after the power loss. After a power loss the Raspberry Pi's clock is wrong until it synchronizes with NTP, so a lease that ran out while the server was down ends `expired_max` once the clock is synchronized, at most 15 minutes after the start. Without internet, the server then trusts its clock as it is, and the farm owner gets the notification `The system clock did not synchronize within 15 minutes of the server start; lease deadlines from before the restart are enforced on the clock as it is, which may lag behind.` Your lease then runs later than its `hardExpiresAt` until the clock synchronizes; a lease granted while the clock was synchronized ends at its real `hardExpiresAt` from then on, at once if that time has passed. When no lease from before the restart waited for the clock, the notification says `The system clock did not synchronize within 15 minutes of the server start; times the server shows and stores may lag behind.` instead.
 - A flash or reset that was running answers nothing more: its `lease.operation.finished` event says `interrupted` (`The operation was interrupted by a server restart.`). The lease stays active; run the operation again.
 - A board missing after the restart ends its lease with `server_restart`.

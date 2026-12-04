@@ -1,5 +1,5 @@
 // Lease parameters read from the `setting` table, with the spec's defaults (docs/spec.md, "Default parameters";
-// plan U4, U9). Documented in docs/features/leases-technical.md.
+// plan U4, U9, U27). Documented in docs/features/leases-technical.md.
 
 import type { Queryable, Repository } from "../db/repository.ts";
 
@@ -13,9 +13,17 @@ export const LEASE_SETTINGS = {
   leaseLimitPerToken: { key: "leaseLimitPerToken", default: 4 },
   /** A multi-item ticket waiting this long starts starving, and free boards it can use are reserved for it: 5 min. */
   starvationTimeout: { key: "starvationTimeout", default: 300 },
+  /** A long lease's `until` is at most this long after its grant: 7 days (docs/spec.md, "Long lease"; plan U27). */
+  longLeaseMaxDuration: { key: "longLeaseMaxDuration", default: 604_800 },
 } as const;
 
-export type LeaseSettings = { [K in keyof typeof LEASE_SETTINGS]: number };
+/** The key of the optional cap on boards per chip that long leases hold at once (plan R10); absent or null: none. */
+export const LONG_LEASE_LIMIT_KEY = "longLeaseLimitPerChip";
+
+export type LeaseSettings = { [K in keyof typeof LEASE_SETTINGS]: number } & {
+  /** Most boards of one chip that long leases may hold at once; null for no cap, the default. */
+  longLeaseLimitPerChip: number | null;
+};
 
 /**
  * The current lease settings. A stored value that is not a positive whole number is ignored in favour of the
@@ -26,17 +34,23 @@ export function readLeaseSettings(
   q: Queryable = repo.db,
   onInvalid: (key: string, value: unknown) => void = () => {},
 ): LeaseSettings {
+  const isPositive = (value: unknown): value is number =>
+    typeof value === "number" && Number.isInteger(value) && value > 0;
   const read = (spec: { key: string; default: number }): number => {
     const value = repo.getSetting(spec.key, q);
     if (value === undefined) return spec.default;
-    if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+    if (isPositive(value)) return value;
     onInvalid(spec.key, value);
     return spec.default;
   };
+  const cap = repo.getSetting(LONG_LEASE_LIMIT_KEY, q);
+  if (cap !== undefined && cap !== null && !isPositive(cap)) onInvalid(LONG_LEASE_LIMIT_KEY, cap);
   return {
     maxDuration: read(LEASE_SETTINGS.maxDuration),
     ticketTtl: read(LEASE_SETTINGS.ticketTtl),
     leaseLimitPerToken: read(LEASE_SETTINGS.leaseLimitPerToken),
     starvationTimeout: read(LEASE_SETTINGS.starvationTimeout),
+    longLeaseMaxDuration: read(LEASE_SETTINGS.longLeaseMaxDuration),
+    longLeaseLimitPerChip: isPositive(cap) ? cap : null,
   };
 }

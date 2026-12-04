@@ -1,9 +1,10 @@
 // The writer of one board's session log in a lease (plan U8, KTD7): timestamps every chunk with the log's µs
 // clock, appends records to the current segment in batches, rotates segments by size, indexes them, marks a
-// server restart at the start of the first segment of a new run, and stops recording with gap markers while the
-// disk guard says space is low. Documented in docs/features/serial-logs-technical.md.
+// server restart at the start of the first segment of a new run, stops recording with gap markers while the
+// disk guard says space is low, and keeps a long lease's log under its cap by deleting the oldest segments except
+// the first (plan U27). Documented in docs/features/serial-logs-technical.md.
 
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { LogCursor, LogDirection, LogMarkerKind } from "@boardyard/shared";
 import type { Clock, TimeoutHandle } from "../clock.ts";
@@ -49,6 +50,11 @@ export type SessionLogOptions = {
   runId: string;
   segmentBytes?: number;
   flushIntervalMs?: number;
+  /**
+   * The cap of this log in bytes, read after every segment that closes (a long lease's, plan U27): past it, the
+   * oldest closed segments except the first are deleted. No cap when absent.
+   */
+  maxBytes?: () => number;
   /** Failed writes, which have no caller to throw to. */
   onError?: (error: unknown) => void;
 };
@@ -128,7 +134,10 @@ export async function openSessionLog(options: SessionLogOptions): Promise<Sessio
       restart = segment.runId !== options.runId;
     }
   }
-  const writer = new SessionLogWriter(options, relativeDir, (last?.seq ?? 0) + 1, startUs);
+  const closed = options.index
+    .list(options.leaseId, options.boardId)
+    .map((segment) => ({ seq: segment.seq, path: segment.path, size: segment.sizeBytes }));
+  const writer = new SessionLogWriter(options, relativeDir, (last?.seq ?? 0) + 1, startUs, closed);
   if (restart) writer.mark("restart", RESTART_DETAIL);
   return writer;
 }
@@ -155,8 +164,25 @@ export class SessionLogWriter {
   /** Encoded records discarded while the index refused a new segment. */
   #rotationLoss = 0;
   #closed = false;
+  /** The segments the cap deleted so far: always those right after the first (plan U27). */
+  #trimmed: { from: number; to: number; bytes: number | null } | undefined;
+  /** The closed segments in the index, oldest first, for the cap (`maxBytes`). */
+  readonly #finished: { seq: number; path: string; size: number }[];
 
-  constructor(options: SessionLogOptions, relativeDir: string, firstSeq: number, startUs: number) {
+  constructor(
+    options: SessionLogOptions,
+    relativeDir: string,
+    firstSeq: number,
+    startUs: number,
+    finished: { seq: number; path: string; size: number }[] = [],
+  ) {
+    this.#finished = finished;
+    // An earlier run of the server may have deleted segments already: the gap after the first segment in the index.
+    // Their sizes are gone with them.
+    const [first, second] = finished;
+    if (first !== undefined && second !== undefined && second.seq > first.seq + 1) {
+      this.#trimmed = { from: first.seq + 1, to: second.seq - 1, bytes: null };
+    }
     this.leaseId = options.leaseId;
     this.boardId = options.boardId;
     this.#options = options;
@@ -377,6 +403,55 @@ export class SessionLogWriter {
         segment.lostBytes ? { bytes: segment.lostBytes, us: segment.lastUs } : undefined,
       );
       this.#open.shift();
+      this.#finished.push({ seq: segment.seq, path: segment.path, size: segment.written });
+      await this.#trim();
     }
+  }
+
+  /**
+   * Keeps the log under `maxBytes` (plan U27): while the closed segments and the current one pass it, deletes the
+   * oldest closed segment after the first, which holds the start of the test, from the index and the disk. A `gap`
+   * marker in the current segment then says which segments are gone so far, those of earlier server runs included:
+   * they are always the ones right after the first. Their total size is in it while this run deleted them all. The
+   * marker never starts a segment of its own, so it cannot make the log rotate and trim again. The newest segment, the
+   * one being written or after the close the last one, is never deleted.
+   */
+  async #trim(): Promise<void> {
+    const max = this.#options.maxBytes?.();
+    if (max === undefined) return;
+    // After the close, the current segment is among the finished ones.
+    const current = this.#finished.at(-1)?.seq === this.#current.seq ? 0 : this.#current.size;
+    let total = this.#finished.reduce((sum, segment) => sum + segment.size, 0) + current;
+    let deleted = false;
+    // The first segment stays, and so does the newest: the current one, or after the close the last finished one.
+    const keep = current === 0 ? 2 : 1;
+    while (total > max && this.#finished.length > keep) {
+      const victim = this.#finished[1] as { seq: number; path: string; size: number };
+      this.#options.index.remove(this.leaseId, this.boardId, victim.seq);
+      this.#finished.splice(1, 1);
+      await rm(join(this.#options.dataDir, victim.path), { force: true });
+      this.#trimmed = {
+        from: this.#trimmed?.from ?? victim.seq,
+        to: victim.seq,
+        bytes:
+          this.#trimmed === undefined
+            ? victim.size
+            : this.#trimmed.bytes === null
+              ? null
+              : this.#trimmed.bytes + victim.size,
+      };
+      deleted = true;
+      total -= victim.size;
+    }
+    if (!deleted || this.#closed || this.#current.done || this.#trimmed === undefined) return;
+    const { from, to, bytes } = this.#trimmed;
+    const which = from === to ? `segment ${from}` : `segments ${from} to ${to}`;
+    this.#queue(
+      encodeMarker(
+        "gap",
+        this.now(),
+        `log cap of ${max} bytes reached; ${which}${bytes === null ? "" : ` (${bytes} bytes)`} deleted, the first segment kept`,
+      ),
+    );
   }
 }

@@ -1,11 +1,14 @@
-// The Sessions view (plan U25, R14; docs/spec.md, "UI"; docs/features/web-ui-user.md): every owner's leases, active
-// ones first, then the ended ones with their end reason, newest first, and the serial log of each of their boards
-// to download (`GET /api/v1/leases?owner=all`, `GET /api/v1/leases/:id/session-log`).
+// The Sessions view (plan U25, U27, R14; docs/spec.md, "UI"; docs/features/web-ui-user.md): every owner's leases,
+// active ones first, then the ended ones with their end reason, newest first, and the serial log of each of their
+// boards to download (`GET /api/v1/leases?owner=all`, `GET /api/v1/leases/:id/session-log`). Long leases are
+// highlighted with their until, and an active one can be ended (`POST /api/v1/leases/:id/force-release`).
 
 import type { Lease } from "@boardyard/shared";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { leasesQuery, SESSION_LIST_LIMIT } from "../api/queries.ts";
+import { api } from "../api/client.ts";
+import { FARM_KEY, leasesQuery, SESSION_LIST_LIMIT } from "../api/queries.ts";
+import { ConfirmAction } from "../components/confirm.tsx";
 import { DownloadLogButton } from "../components/download-log.tsx";
 import { QueryState } from "../components/query-state.tsx";
 import { formatOwner, formatRemaining, formatTime, hardDeadline, useNow } from "../lib/format.ts";
@@ -19,20 +22,66 @@ export function sessionOrder(leases: readonly Lease[]): Lease[] {
   ];
 }
 
+/** Ends an active long lease as the owner, after confirmation (reason `revoked_by_user`). */
+function EndLongLeaseButton({ lease }: { lease: Lease }) {
+  const queryClient = useQueryClient();
+  const end = useMutation({
+    mutationFn: api.forceRelease,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: FARM_KEY }),
+  });
+  return (
+    <ConfirmAction
+      title={`End long lease ${lease.id}?`}
+      description={
+        <>
+          The long lease of <strong>{formatOwner(lease.owner)}</strong> ends now with the reason{" "}
+          <code>revoked_by_user</code> instead of at its until, and its boards are cleaned before they return to the
+          pool. Its logs are kept.
+        </>
+      }
+      confirm="End lease"
+      onConfirm={() => end.mutateAsync(lease.id)}
+    >
+      End
+    </ConfirmAction>
+  );
+}
+
 function SessionRow({ lease, now }: { lease: Lease; now: number }) {
   const deadline = lease.ended === null ? hardDeadline(lease) : null;
+  const long = lease.mode === "long";
   return (
-    <tr className="border-t align-top" data-lease={lease.id}>
+    <tr
+      className={long ? "border-t align-top bg-amber-50 dark:bg-amber-950/30" : "border-t align-top"}
+      data-lease={lease.id}
+      data-mode={lease.mode}
+    >
       <td className="px-4 py-2 font-mono text-xs">{lease.id}</td>
       <td className="px-4 py-2">{formatOwner(lease.owner)}</td>
-      <td className="px-4 py-2">{lease.mode}</td>
+      <td className="px-4 py-2">
+        {long ? (
+          <span className="rounded bg-amber-200 px-1.5 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-800 dark:text-amber-50">
+            long
+          </span>
+        ) : (
+          lease.mode
+        )}
+      </td>
       <td className="px-4 py-2">{lease.label ?? "–"}</td>
       <td className="px-4 py-2">{formatTime(lease.createdAt)}</td>
       <td className="px-4 py-2">
         {lease.ended === null ? (
-          <span className="tabular-nums">
-            active{deadline === null ? "" : `, ends in ${formatRemaining(deadline, now)} at most`}
-          </span>
+          <div className="grid justify-items-start gap-1">
+            <span className="tabular-nums">
+              active
+              {deadline === null
+                ? ""
+                : long
+                  ? `, until ${formatTime(deadline)} (in ${formatRemaining(deadline, now)})`
+                  : `, ends in ${formatRemaining(deadline, now)} at most`}
+            </span>
+            {long ? <EndLongLeaseButton lease={lease} /> : null}
+          </div>
         ) : (
           formatTime(lease.ended.at)
         )}

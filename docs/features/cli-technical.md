@@ -1,6 +1,6 @@
 # The `by` CLI: how it works
 
-How `packages/cli` (`@kolektiv/boardyard`, the `by` bin) is built (plan U17, plan U18, plan KTD8, plan KTD10, plan KTD11, plan KTD17, plan KTD18): what a command does from its arguments to its exit code, how it talks to the server, how the tunnel commands (`attach`, `monitor`, `exec`) pipe a local RFC2217 client to the server, and how `by run` and `by exec` keep their promise to release. What users see is in [the user document](cli-user.md). The MCP server (`by mcp`) is not built yet.
+How `packages/cli` (`@boardyard/cli`, the `by` bin) is built (plan U17, plan U18, plan KTD8, plan KTD10, plan KTD11, plan KTD17, plan KTD18): what a command does from its arguments to its exit code, how it talks to the server, how the tunnel commands (`attach`, `monitor`, `exec`) pipe a local RFC2217 client to the server, and how `by run` and `by exec` keep their promise to release. What users see is in [the user document](cli-user.md). The MCP server (`by mcp`) is not built yet.
 
 ## Data flow
 

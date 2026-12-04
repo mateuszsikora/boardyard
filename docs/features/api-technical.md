@@ -6,7 +6,7 @@ The server's routes that serve it so far, the event store and bus behind `/event
 
 ## Data flow
 
-`packages/shared/src/index.ts` re-exports every module below. The package has no build step: `package.json` exports `./src/index.ts`, Node 24 strips the types when the server or CLI imports it, and Vite and `bun build` compile it themselves. `@boardyard/server` and `@kolektiv/boardyard` depend on it as `workspace:*`. Its only dependency is `zod` 4.6.7.
+`packages/shared/src/index.ts` re-exports every module below. The package has no build step: `package.json` exports `./src/index.ts`, Node 24 strips the types when the server or CLI imports it, and Vite and `bun build` compile it themselves. `@boardyard/server` and `@boardyard/cli` depend on it as `workspace:*`. Its only dependency is `zod` 4.6.7.
 
 | Module | What it holds |
 |---|---|

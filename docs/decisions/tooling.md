@@ -122,7 +122,7 @@ Status: decided (#21)
 
 Status: decided (#21)
 
-The npm package `@kolektiv/boardyard` holds `dist/by.js`, which `bun build --target=node` bundles from `src/main.ts` with `@boardyard/shared`, `ws`, `smol-toml` and `zod` inside, as [the shared package decision](api.md#the-shared-package-ships-typescript-source-with-no-build-step) requires. Its `package.json` therefore lists those packages as development dependencies, and the packed package has no `dependencies`: `npm install` of the tarball adds one package and nothing else. `publishConfig.bin` points `by` at `dist/by.js` in the packed manifest, while `bin` stays `src/main.ts` in the workspace, where Node runs the TypeScript sources.
+The npm package of the CLI (`@boardyard/cli` in the workspace) holds `dist/by.js`, which `bun build --target=node` bundles from `src/main.ts` with `@boardyard/shared`, `ws`, `smol-toml` and `zod` inside, as [the shared package decision](api.md#the-shared-package-ships-typescript-source-with-no-build-step) requires. Its `package.json` therefore lists those packages as development dependencies, and the packed package has no `dependencies`: `npm install` of the tarball adds one package and nothing else. `publishConfig.bin` points `by` at `dist/by.js` in the packed manifest, while `bin` stays `src/main.ts` in the workspace, where Node runs the TypeScript sources.
 
 **Rejected:** keeping them as dependencies next to the bundle, because npm would install packages the bundle already carries, and `@boardyard/shared`, which is not on npm, would make the install fail.
 

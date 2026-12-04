@@ -1,0 +1,78 @@
+// The per-board operations of `by mcp` (plan U33, KTD19, KTD22): flash, reset and power, each on the board of a
+// lease, named with `board` when the lease holds several. Each answer carries the board's log cursor, from which
+// read_serial continues. Documented in docs/features/mcp-user.md.
+
+import { resolve } from "node:path";
+import {
+  BoardParamSchema,
+  CAPTURE_RULES,
+  captureShape,
+  FlashResultSchema,
+  LeaseIdSchema,
+  PowerRequestSchema,
+  PowerResultSchema,
+  ResetRequestSchema,
+  ResetResultSchema,
+  refineCaptureOptions,
+} from "@boardyard/shared";
+import { z } from "zod";
+import { flashImage } from "../../commands/flash.ts";
+import { resetBoard } from "../../commands/reset.ts";
+import { loadImage } from "../../image.ts";
+import { CHANGES, defineTool, type Tool } from "./tool.ts";
+
+const CAPTURE =
+  "With `capture` (seconds), the board's output from the reset on is recorded and returned as `capture.log`, which is bounded by its duration; continue reading with read_serial from `logCursor` or the capture's cursor.";
+
+export const boardTools: Tool[] = [
+  defineTool({
+    name: "flash",
+    description: `Flash an image onto the leased board on the server, verify it, and reset the board. \`image\` is a path on this machine: an ESP-IDF build directory (or its flasher_args.json), or a single .bin. A .bin goes to \`offset\`; without it, an application image goes to 0x10000 and a merged image (bootloader first) to 0x0. ${CAPTURE}`,
+    input: z
+      .strictObject({
+        leaseId: LeaseIdSchema,
+        image: z
+          .string()
+          .min(1)
+          .describe("Path of the image on this machine: a build directory, its flasher_args.json, or a .bin."),
+        offset: z
+          .string()
+          .optional()
+          .describe("Flash offset of a single .bin, decimal or 0x hexadecimal, e.g. 0x10000."),
+        board: BoardParamSchema,
+        ...captureShape("json"),
+      })
+      .superRefine(refineCaptureOptions, CAPTURE_RULES),
+    output: FlashResultSchema,
+    annotations: { ...CHANGES, destructiveHint: true },
+    run: async ({ leaseId, image: path, offset, board, ...capture }, { session }) => {
+      const ctx = session.ctx;
+      const image = await loadImage(resolve(ctx.cwd, path), offset);
+      return flashImage(ctx, leaseId, image, capture, board);
+    },
+  }),
+  defineTool({
+    name: "reset",
+    description: `Reset the leased board, normally or (mode bootloader) into its download mode. ${CAPTURE}`,
+    input: z
+      .strictObject({ leaseId: LeaseIdSchema, ...ResetRequestSchema.shape })
+      .superRefine(refineCaptureOptions, CAPTURE_RULES),
+    output: ResetResultSchema,
+    annotations: CHANGES,
+    run: async ({ leaseId, board, mode, ...capture }, { session }) =>
+      resetBoard(session.ctx, leaseId, capture, { mode, board }),
+  }),
+  defineTool({
+    name: "power",
+    description:
+      "Switch the power of the leased board's slot off or on, or cycle it. On a slot that cannot cut its power, cycle resets the board through RTS instead and the answer says `emulated: true`.",
+    input: z.strictObject({ leaseId: LeaseIdSchema, ...PowerRequestSchema.shape }),
+    output: PowerResultSchema,
+    annotations: { ...CHANGES, destructiveHint: true },
+    run: async ({ leaseId, action, board }, { session }) =>
+      session.ctx.client.call("powerBoard", PowerResultSchema, {
+        params: { id: leaseId },
+        json: { action, ...(board === undefined ? {} : { board }) },
+      }),
+  }),
+];

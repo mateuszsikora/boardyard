@@ -10,10 +10,12 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   isDoneAnswer,
   type Lease,
+  LeaseListSchema,
   type LeaseRequest,
   type LeaseRequestResult,
   LeaseRequestResultSchema,
   LeaseSchema,
+  MAX_LEASE_LIST,
   type Ticket,
   TicketSchema,
 } from "@boardyard/shared";
@@ -51,6 +53,27 @@ export async function releaseLease(ctx: Context, leaseId: string): Promise<Lease
 }
 
 /**
+ * Releases a lease and returns it ended. A lease that was already released is looked up among the caller's ended
+ * leases (listing leases is not activity on them), with `already` set; when it is not among the newest
+ * MAX_LEASE_LIST, this throws `lease_ended` (exit 5) without reason `released`, which would read as success.
+ */
+export async function releasedLease(ctx: Context, leaseId: string): Promise<{ lease: Lease; already: boolean }> {
+  const lease = await releaseLease(ctx, leaseId);
+  if (lease !== null) return { lease, already: false };
+  const list = await ctx.client.call("listLeases", LeaseListSchema, {
+    query: { owner: "me", active: "false", limit: String(MAX_LEASE_LIST) },
+  });
+  const ended = list.leases.find((each) => each.id === leaseId);
+  if (ended === undefined) {
+    throw new BoardyardError("lease_ended", {
+      message: `Lease ${leaseId} was released long ago; it is not among your newest ${MAX_LEASE_LIST} leases.`,
+      details: { endReason: "released" },
+    });
+  }
+  return { lease: ended, already: true };
+}
+
+/**
  * Leaves the queue: cancels the ticket and, when the answer says it was granted meanwhile, releases that lease
  * (plan KTD11). Never throws; what went wrong is noted on stderr.
  */
@@ -81,7 +104,7 @@ export async function giveUp(ctx: Context, ticketId: string): Promise<void> {
  * released or cancelled. When the first request never arrived, this creates the lease only to release it. Never
  * throws; what went wrong is noted on stderr.
  */
-async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, headers: Record<string, string>) {
+export async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, headers: Record<string, string>) {
   let answer: LeaseRequestResult;
   try {
     answer = await ctx.client.call("createLease", LeaseRequestResultSchema, {
@@ -90,7 +113,7 @@ async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, headers
       signal: AbortSignal.timeout(ctx.cleanupTimeoutMs),
     });
   } catch (error) {
-    if (!(error instanceof BoardyardError && !error.retryable && error.status !== null && error.status < 500)) {
+    if (!isRefusal(error)) {
       ctx.out.note(
         `Could not check whether the interrupted lease request created a lease: ${(error as Error).message}`,
       );
@@ -106,8 +129,13 @@ async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, headers
   }
 }
 
+/** True for a server's answer that refused a request for good (a non-retryable 4xx), so it created nothing. */
+export function isRefusal(error: unknown): boolean {
+  return error instanceof BoardyardError && !error.retryable && error.status !== null && error.status < 500;
+}
+
 /** Throws the error a ticket that left the queue without a lease ended with. */
-function endedTicket(ticket: Ticket): never {
+export function endedTicket(ticket: Ticket): never {
   if (ticket.state === "expired") throw new BoardyardError("ticket_expired");
   const error = ticket.ended?.error;
   if (error) throw BoardyardError.fromBody({ error });
@@ -115,7 +143,12 @@ function endedTicket(ticket: Ticket): never {
   throw new BoardyardError("no_matching_board", { message: `The ticket ended ${ticket.state}.` });
 }
 
-const waitingStates = new Set<Ticket["state"]>(["waiting", "starving", "allocating"]);
+/** The states of a ticket still in the queue. */
+export const waitingStates: ReadonlySet<Ticket["state"]> = new Set<Ticket["state"]>([
+  "waiting",
+  "starving",
+  "allocating",
+]);
 
 /** The errors of a heartbeat on a ticket that left the queue. */
 const TICKET_GONE = new Set(["ticket_expired", "ticket_cancelled", "not_found"]);

@@ -16,6 +16,7 @@ import { attachCommand } from "./commands/attach.ts";
 import { boardsCommand } from "./commands/boards.ts";
 import { execCommand } from "./commands/exec.ts";
 import { flashCommand } from "./commands/flash.ts";
+import { mcpCommand } from "./commands/mcp.ts";
 import { monitorCommand } from "./commands/monitor.ts";
 import { powerCommand } from "./commands/power.ts";
 import { releaseCommand } from "./commands/release.ts";
@@ -42,6 +43,7 @@ export const COMMANDS: readonly Command[] = [
   releaseCommand,
   runCommand,
   execCommand,
+  mcpCommand,
 ];
 
 export type MainIo = Io & {
@@ -99,7 +101,8 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
     return EXIT_CODES.ok;
   }
   const command = COMMANDS.find((each) => each.name === name);
-  const out = new Output(io, flags(rest).includes("--json"));
+  // `by mcp` owns stdout for the protocol, so nothing of its own may go there, an error body neither.
+  const out = new Output(io, command !== mcpCommand && flags(rest).includes("--json"));
   if (command === undefined) {
     out.error(
       new BoardyardError("invalid_request", {

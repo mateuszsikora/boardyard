@@ -1,0 +1,554 @@
+// The tools of `by mcp` (plan U33) against the real server with the fake driver: an MCP client of the official SDK
+// talks to createMcpServer() over an in-memory transport, so every answer is also checked against the tool's
+// output schema by the SDK's client. The session measures the agent's activity with the server's fake clock.
+
+import {
+  type ErrorDetail,
+  ErrorDetailSchema,
+  FlashResultSchema,
+  LeaseListSchema,
+  LeaseSchema,
+  ResetResultSchema,
+  TicketSchema,
+} from "@boardyard/shared";
+import { Client as McpClient } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { Client, type FetchLike } from "../../src/client.ts";
+import type { Context } from "../../src/context.ts";
+import { CLIENT_VERSION } from "../../src/main.ts";
+import { type BoardyardMcp, createMcpServer, TOOLS } from "../../src/mcp/server.ts";
+import { AcquireResultSchema } from "../../src/mcp/tools/leases.ts";
+import { ReadSerialResultSchema, WriteSerialResultSchema } from "../../src/mcp/tools/serial.ts";
+import { TunnelResultSchema } from "../../src/mcp/tools/tunnels.ts";
+import { Output } from "../../src/output.ts";
+import { BANNER, by, eventually, type Farm, FIRST_BOOT, startFarm, WARM_BOOT } from "../helpers.ts";
+import { appFile } from "../images.ts";
+
+const open: BoardyardMcp[] = [];
+afterEach(async () => {
+  for (const mcp of open.splice(0)) await mcp.close();
+});
+
+const realSleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Polls `check` every 20 ms until it returns a value, and fails after `timeoutMs`. */
+async function until<T>(check: () => Promise<T | undefined> | T | undefined, timeoutMs: number): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await realSleep(20);
+  }
+}
+
+/** An agent connected to a new `by mcp` of the token `as`, with what the server wrote to stderr. */
+async function agent(farm: Farm, as = "alice", fetch?: FetchLike) {
+  const notes: string[] = [];
+  const controller = new AbortController();
+  const ctx: Context = {
+    client: new Client({
+      server: new URL(`${farm.server.url}/`),
+      token: as,
+      version: CLIENT_VERSION,
+      signal: controller.signal,
+      ...(fetch === undefined ? {} : { fetch }),
+    }),
+    out: new Output({ stdout: () => {}, stderr: (text) => notes.push(text) }, false),
+    signal: controller.signal,
+    cwd: process.cwd(),
+    heartbeatCapMs: 200,
+    cleanupTimeoutMs: 10_000,
+    childStdio: "pipe",
+    tunnel: { delays: [50, 100, 200] },
+  };
+  const mcp = createMcpServer(ctx, { version: CLIENT_VERSION, now: () => farm.clock.now().getTime() });
+  open.push(mcp);
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverSide);
+  const client = new McpClient({ name: "test-agent", version: "1.0.0" });
+  await client.connect(clientSide);
+  // The SDK's client checks structured content against the output schemas it lists.
+  await client.listTools();
+
+  /** Calls a tool that must succeed, and parses its structured content with `schema`. */
+  async function call<S extends z.ZodType>(
+    name: string,
+    args: Record<string, unknown>,
+    schema: S,
+  ): Promise<z.output<S>> {
+    const result = await client.callTool({ name, arguments: args });
+    if (result.isError) throw new Error(`${name} failed: ${JSON.stringify(result.content)}`);
+    const text = (result.content as { type: string; text: string }[])[0]?.text ?? "";
+    expect(JSON.parse(text)).toEqual(result.structuredContent);
+    return schema.parse(result.structuredContent);
+  }
+
+  /** Calls a tool that must fail, and returns its error body. */
+  async function fail(name: string, args: Record<string, unknown>): Promise<ErrorDetail> {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    const text = (result.content as { type: string; text: string }[])[0]?.text ?? "";
+    return z.object({ error: ErrorDetailSchema }).parse(JSON.parse(text)).error;
+  }
+
+  return { mcp, client, call, fail, notes, ctx };
+}
+
+/** The ticket as the server has it, read as its owner without a heartbeat. */
+async function ticketOf(farm: Farm, id: string, as = "alice") {
+  return TicketSchema.parse((await farm.api("GET", `/tickets/${id}`, as)).body);
+}
+
+describe("by mcp: the tool list", () => {
+  it("lists the tools of KTD19 with object schemas for input and output", async () => {
+    const farm = await startFarm();
+    const { client } = await agent(farm);
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "list_boards",
+      "get_board",
+      "get_events",
+      "acquire",
+      "wait_ticket",
+      "get_lease",
+      "list_my_leases",
+      "renew",
+      "release",
+      "flash",
+      "reset",
+      "power",
+      "read_serial",
+      "write_serial",
+      "open_tunnel",
+      "close_tunnel",
+    ]);
+    for (const tool of tools) {
+      expect(tool.inputSchema.type).toBe("object");
+      expect(tool.outputSchema?.type).toBe("object");
+      expect(tool.outputSchema?.properties).toBeDefined();
+    }
+    const acquire = tools.find((tool) => tool.name === "acquire");
+    expect(acquire?.description).toContain("Build your firmware BEFORE you acquire");
+    expect(acquire?.description).toContain("up to 30 minutes");
+    expect(acquire?.description).toContain("never renews a lease in the background");
+    expect(acquire?.description).toContain("call `renew` before a long build");
+    expect(TOOLS).toHaveLength(tools.length);
+  });
+
+  it("answers bad arguments and unknown tools with an invalid_request error body", async () => {
+    const farm = await startFarm();
+    const { fail } = await agent(farm);
+    const bad = await fail("read_serial", { leaseId: "l_1", maxBytes: 0 });
+    expect(bad).toMatchObject({ code: "invalid_request", retryable: false });
+    expect(bad.message).toContain("maxBytes");
+    const unknown = await fail("frobnicate", {});
+    expect(unknown.code).toBe("invalid_request");
+    const pattern = await fail("read_serial", { leaseId: "l_1", since: "c_1", untilPattern: "(" });
+    expect(pattern.message).toContain("untilPattern is not a regular expression");
+  });
+});
+
+describe("by mcp: a lease from acquire to release", () => {
+  it("acquires, flashes with a capture, waits for a pattern, resets, reads from the cursor, and releases", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const boards = await call("list_boards", {}, z.object({ boards: z.array(z.unknown()) }));
+    expect(boards.boards).toHaveLength(3);
+
+    const acquired = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    expect(acquired.ticket).toBeNull();
+    const lease = LeaseSchema.parse(acquired.lease);
+    expect(lease.items[0]?.board.chip).toBe("esp32");
+
+    const flash = await call("flash", { leaseId: lease.id, image: appFile(), capture: 2 }, FlashResultSchema);
+    expect(flash.written).toEqual([{ offset: 0x10000, size: 4096 }]);
+    expect(flash.capture?.log.format).toBe("lines");
+
+    const booted = await call(
+      "read_serial",
+      { leaseId: lease.id, since: flash.logCursor, untilPattern: "first boot|warm boot" },
+      ReadSerialResultSchema,
+    );
+    expect(booted.matched).toBe(true);
+    expect(booted.log.format).toBe("lines");
+    const text = booted.log.format === "lines" ? booted.log.entries.map((e) => (e.kind === "line" ? e.text : "")) : [];
+    expect(text).toContain(BANNER);
+    expect(text.some((line) => line === FIRST_BOOT || line === WARM_BOOT)).toBe(true);
+
+    const reset = await call("reset", { leaseId: lease.id }, ResetResultSchema);
+    const after = await call(
+      "read_serial",
+      { leaseId: lease.id, since: reset.logCursor, untilPattern: "warm boot" },
+      ReadSerialResultSchema,
+    );
+    expect(after.matched).toBe(true);
+    const afterLines = after.log.format === "lines" ? after.log.entries : [];
+    // Only what came after the reset: one banner, then the warm boot.
+    expect(afterLines.filter((entry) => entry.kind === "line" && entry.text === BANNER)).toHaveLength(1);
+    expect(afterLines.some((entry) => entry.kind === "line" && entry.text === WARM_BOOT)).toBe(true);
+
+    const released = await call("release", { leaseId: lease.id }, LeaseSchema);
+    expect(released.ended?.reason).toBe("released");
+    const again = await call("release", { leaseId: lease.id }, LeaseSchema);
+    expect(again.id).toBe(lease.id);
+  });
+
+  it("returns a truncated read and a cursor for the rest when maxBytes cuts it", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    await call("reset", { leaseId, capture: 1 }, ResetResultSchema);
+
+    const first = await call("read_serial", { leaseId, maxBytes: 20 }, ReadSerialResultSchema);
+    expect(first.log.truncated).toBe(true);
+    expect(first.matched).toBeNull();
+    const rest = await call("read_serial", { leaseId, since: first.log.cursor }, ReadSerialResultSchema);
+    expect(rest.log.truncated).toBe(false);
+    const lines = [first, rest].flatMap((read) =>
+      read.log.format === "lines" ? read.log.entries.flatMap((e) => (e.kind === "line" ? [e.text] : [])) : [],
+    );
+    expect(lines).toContain(BANNER);
+
+    const raw = await call("read_serial", { leaseId, format: "raw", maxBytes: 10 }, ReadSerialResultSchema);
+    expect(raw.log.truncated).toBe(true);
+    expect(raw.log.format === "raw" ? Buffer.from(raw.log.data, "base64").length : 0).toBe(10);
+  });
+
+  it("writes to the board through the tunnel and gives the cursor before the write", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const tty = "/dev/ttyUSB0";
+    const before = farm.transports.calls.length;
+    const written = await call("write_serial", { leaseId, data: "help\r\n" }, WriteSerialResultSchema);
+    expect(written.bytes).toBe(6);
+    await eventually(async () => {
+      const read = await call("read_serial", { leaseId, since: written.logCursor }, ReadSerialResultSchema);
+      const entries = read.log.format === "lines" ? read.log.entries : [];
+      return entries.some((entry) => entry.kind === "line" && entry.dir === "tx" && entry.text === "help");
+    }, 5000);
+    expect(Buffer.from(farm.transports.written(tty)).toString()).toContain("help\r\n");
+    // The write changed no line to a level that resets the board, and no baud rate.
+    const changes = farm.transports.calls.slice(before).filter((each) => each.path === tty);
+    expect(changes.filter((each) => each.op === "baud")).toEqual([]);
+    expect(changes.filter((each) => each.op === "lines" && (each.lines.dtr || each.lines.rts))).toEqual([]);
+  });
+
+  it("opens one tunnel per board, returns the same URL again, and closes it on release", async () => {
+    const farm = await startFarm();
+    const { call, mcp } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const tunnel = await call("open_tunnel", { leaseId }, TunnelResultSchema);
+    expect(tunnel.url).toBe(`rfc2217://localhost:${tunnel.port}`);
+    expect(await call("open_tunnel", { leaseId }, TunnelResultSchema)).toEqual(tunnel);
+    expect(mcp.session.tunnelsOf(leaseId)).toHaveLength(1);
+    await call("release", { leaseId }, LeaseSchema);
+    expect(mcp.session.tunnelsOf(leaseId)).toHaveLength(0);
+    const closed = await call("close_tunnel", { leaseId }, z.object({ closed: z.array(z.unknown()) }));
+    expect(closed.closed).toEqual([]);
+  });
+
+  it("answers lease_ended with revoked_by_user and retryable false after the owner revoked the lease", async () => {
+    const farm = await startFarm();
+    const { call, fail } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    farm.server.engine.endLease(leaseId, "revoked_by_user", { detail: "force_release" });
+    const error = await fail("reset", { leaseId });
+    expect(error).toMatchObject({ code: "lease_ended", reason: "revoked_by_user", retryable: false });
+  });
+
+  it("lets a new MCP process find a lease with list_my_leases and read its log from a time", async () => {
+    const farm = await startFarm();
+    const first = await agent(farm);
+    const { lease } = await first.call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    await first.call("reset", { leaseId, capture: 1 }, ResetResultSchema);
+    await first.mcp.close();
+    // Closing the MCP server leaves the lease to its idleTimeout.
+    expect(farm.leaseNow(leaseId)?.ended).toBeNull();
+
+    const second = await agent(farm);
+    const mine = await second.call("list_my_leases", {}, LeaseListSchema);
+    const found = mine.leases.find((each) => each.id === leaseId);
+    expect(found).toBeDefined();
+    const read = await second.call(
+      "read_serial",
+      { leaseId, since: found?.createdAt, untilPattern: "rst:0x1" },
+      ReadSerialResultSchema,
+    );
+    expect(read.matched).toBe(true);
+  });
+});
+
+describe("by mcp: lifetimes (KTD19)", () => {
+  it("heartbeats its ticket only while the agent calls tools, so an abandoned granted lease ends", async () => {
+    const farm = await startFarm();
+    const held = await farm.lease("bob", { chip: "esp32c6" });
+    const { call, mcp } = await agent(farm);
+    const { ticket } = await call(
+      "acquire",
+      { selector: { chip: "esp32c6" }, idleTimeout: 10, wait: 0 },
+      AcquireResultSchema,
+    );
+    const ticketId = TicketSchema.parse(ticket).id;
+    expect(mcp.session.ticketIds()).toEqual([ticketId]);
+    await farm.api("DELETE", `/leases/${held.id}`, "bob");
+    const granted = await until(async () => {
+      const now = await ticketOf(farm, ticketId);
+      return now.state === "granted" ? now : undefined;
+    }, 5000);
+    const leaseId = granted.leaseId ?? "";
+    // The agent makes no call: after its idleTimeout the server ends the granted, unclaimed lease, although the MCP
+    // server is still running.
+    const ended = await until(() => farm.leaseNow(leaseId)?.ended ?? undefined, 10_000);
+    expect(ended.reason).toBe("expired_idle");
+    expect(farm.leaseNow(leaseId)?.claimedAt).toBeNull();
+  });
+
+  it("keeps a ticket past ticketTtl while the agent is busy within idleTimeout, so it is claimable on the next turn", {
+    timeout: 30_000,
+  }, async () => {
+    const farm = await startFarm();
+    farm.pause(true);
+    const held = await farm.lease("bob", { chip: "esp32c6" });
+    const { call, mcp } = await agent(farm);
+    const { ticket } = await call(
+      "acquire",
+      { selector: { chip: "esp32c6" }, idleTimeout: 600, wait: 0 },
+      AcquireResultSchema,
+    );
+    const ticketId = TicketSchema.parse(ticket).id;
+    /** Moves the server's clock by `seconds` in 10 s steps, giving the session time to heartbeat between them. */
+    const pass = async (seconds: number) => {
+      for (let i = 0; i < seconds / 10; i++) {
+        farm.clock.advance(10_000);
+        await realSleep(60);
+      }
+    };
+    // Busy for 120 s, twice the ticketTtl of 60 s, without a tool call: the ticket stays in the queue.
+    await pass(120);
+    expect((await ticketOf(farm, ticketId)).state).toBe("waiting");
+    await farm.api("DELETE", `/leases/${held.id}`, "bob");
+    await pass(10);
+    const granted = await ticketOf(farm, ticketId);
+    expect(granted.state).toBe("granted");
+    // Busy again, for 120 s: the heartbeats keep the granted lease, which nothing has claimed yet.
+    await pass(120);
+    const leaseId = granted.leaseId ?? "";
+    expect(farm.leaseNow(leaseId)?.ended).toBeNull();
+    // The next turn claims it.
+    const claimed = await call("wait_ticket", { ticketId, wait: 0 }, AcquireResultSchema);
+    expect(LeaseSchema.parse(claimed.lease).id).toBe(leaseId);
+    expect(mcp.session.ticketIds()).toEqual([]);
+    // Once claimed, only the agent's calls keep it: it ends at idleTimeout although the MCP server runs on.
+    await pass(620);
+    expect(farm.leaseNow(leaseId)?.ended?.reason).toBe("expired_idle");
+  });
+
+  it("leaves a ticket to expire within ticketTtl when the MCP process is killed, and a lease to idleTimeout even while the board prints", {
+    timeout: 20_000,
+  }, async () => {
+    const farm = await startFarm();
+    await farm.lease("bob", { chip: "esp32c6" });
+    const { call, mcp } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" }, idleTimeout: 10 }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const { ticket } = await call(
+      "acquire",
+      { selector: { chip: "esp32c6" }, idleTimeout: 1800, wait: 0 },
+      AcquireResultSchema,
+    );
+    const ticketId = TicketSchema.parse(ticket).id;
+    // Heartbeated while the agent is active.
+    await until(
+      async () => (await ticketOf(farm, ticketId)).heartbeatExpiresAt !== ticket?.heartbeatExpiresAt || undefined,
+      5000,
+    );
+    await mcp.session.kill();
+    const killedAt = farm.clock.now().getTime();
+    // The leased board prints on: the server records it, which is no activity on the lease (plan KTD10).
+    let printed = 0;
+    const printer = setInterval(() => {
+      for (const tty of ["/dev/ttyUSB0", "/dev/ttyUSB1"]) {
+        if (!farm.transports.isOpen(tty)) continue;
+        farm.transports.emit(tty, "I (1000) app: still alive\r\n");
+        printed++;
+      }
+    }, 20);
+    try {
+      const ended = await until(() => farm.leaseNow(leaseId)?.ended ?? undefined, 10_000);
+      expect(ended.reason).toBe("expired_idle");
+      expect(printed).toBeGreaterThan(0);
+    } finally {
+      clearInterval(printer);
+    }
+    const expired = await until(async () => {
+      const now = await ticketOf(farm, ticketId);
+      return now.state === "expired" ? now : undefined;
+    }, 10_000);
+    // Within the default ticketTtl of 60 s after the kill, though the request's idleTimeout is 30 min.
+    expect(Date.parse(expired.ended?.at ?? "") - killedAt).toBeLessThanOrEqual(60_000);
+  });
+
+  it("cancels its waiting tickets and closes its tunnels when it closes, leaving leases to idleTimeout", async () => {
+    const farm = await startFarm();
+    const { call, mcp } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32c6" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    await call("open_tunnel", { leaseId }, TunnelResultSchema);
+    const { ticket } = await call("acquire", { selector: { chip: "esp32c6" }, wait: 0 }, AcquireResultSchema);
+    const ticketId = TicketSchema.parse(ticket).id;
+    await mcp.close();
+    expect((await ticketOf(farm, ticketId)).state).toBe("cancelled");
+    expect(mcp.session.tunnelsOf(leaseId)).toEqual([]);
+    expect(farm.leaseNow(leaseId)?.ended).toBeNull();
+  });
+
+  it("stops an acquire that is still waiting when it closes, and cancels its ticket", async () => {
+    const farm = await startFarm();
+    await farm.lease("bob", { chip: "esp32c6" });
+    const { client, mcp } = await agent(farm);
+    const waiting = client.callTool({ name: "acquire", arguments: { selector: { chip: "esp32c6" }, wait: 300 } });
+    const ticketId = await until(() => mcp.session.ticketIds()[0], 5000);
+    const started = Date.now();
+    await mcp.close();
+    await waiting.catch(() => {});
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect((await ticketOf(farm, ticketId)).state).toBe("cancelled");
+  });
+
+  it("waits for a grant within acquire and claims the lease", async () => {
+    const farm = await startFarm();
+    const held = await farm.lease("bob", { chip: "esp32c6" });
+    const { call, mcp } = await agent(farm);
+    setTimeout(() => void farm.api("DELETE", `/leases/${held.id}`, "bob"), 300);
+    const result = await call("acquire", { selector: { chip: "esp32c6" }, wait: 10 }, AcquireResultSchema);
+    const lease = LeaseSchema.parse(result.lease);
+    expect(result.ticket).toBeNull();
+    expect(lease.claimedAt).not.toBeNull();
+    expect(mcp.session.ticketIds()).toEqual([]);
+  });
+});
+
+describe("by mcp: review cases", () => {
+  it("keeps heartbeating a granted ticket after a call that failed before reaching the server", async () => {
+    const farm = await startFarm();
+    const held = await farm.lease("bob", { chip: "esp32c6" });
+    const { call, fail, mcp } = await agent(farm);
+    const { ticket } = await call("acquire", { selector: { chip: "esp32c6" }, wait: 0 }, AcquireResultSchema);
+    const ticketId = TicketSchema.parse(ticket).id;
+    await farm.api("DELETE", `/leases/${held.id}`, "bob");
+    const granted = await until(async () => {
+      const now = await ticketOf(farm, ticketId);
+      return now.state === "granted" ? now : undefined;
+    }, 5000);
+    const leaseId = granted.leaseId ?? "";
+    // The image does not exist: nothing is sent, so the server has not claimed the lease.
+    expect((await fail("flash", { leaseId, image: "/nonexistent/fw.bin" })).code).toBe("invalid_request");
+    // close_tunnel acts locally only.
+    await call("close_tunnel", { leaseId }, z.object({ closed: z.array(z.unknown()) }));
+    expect(mcp.session.ticketIds()).toEqual([ticketId]);
+    expect(farm.leaseNow(leaseId)?.claimedAt).toBeNull();
+    // A call the server answers claims it, also when it fails there.
+    await fail("power", { leaseId, action: "off", board: "c6-000000" });
+    expect(mcp.session.ticketIds()).toEqual([]);
+  });
+
+  it("needs since with untilPattern, and finds a prompt without a line ending only in raw", async () => {
+    const farm = await startFarm();
+    const { call, fail } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const parsed = LeaseSchema.parse(lease);
+    const leaseId = parsed.id;
+    const noSince = await fail("read_serial", { leaseId, untilPattern: "ready" });
+    expect(noSince).toMatchObject({ code: "invalid_request", details: { field: "since" } });
+    const since = parsed.items[0]?.logCursor;
+    const tty = parsed.items[0]?.board.slot === "1-2:3" ? "/dev/ttyUSB1" : "/dev/ttyUSB0";
+    await until(() => farm.transports.isOpen(tty) || undefined, 5000);
+    farm.transports.emit(tty, "esp32> ");
+    const lines = await call(
+      "read_serial",
+      { leaseId, since, untilPattern: "esp32> ", timeout: 1 },
+      ReadSerialResultSchema,
+    );
+    expect(lines.matched).toBe(false);
+    const raw = await call(
+      "read_serial",
+      { leaseId, since, format: "raw", untilPattern: "esp32> ", timeout: 5 },
+      ReadSerialResultSchema,
+    );
+    expect(raw.matched).toBe(true);
+  });
+
+  it("opens one tunnel for two calls at once, and refuses another port for it", async () => {
+    const farm = await startFarm();
+    const { call, fail, mcp } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const [first, second] = await Promise.all([
+      call("open_tunnel", { leaseId }, TunnelResultSchema),
+      call("open_tunnel", { leaseId }, TunnelResultSchema),
+    ]);
+    expect(second).toEqual(first);
+    expect(mcp.session.tunnelsOf(leaseId)).toHaveLength(1);
+    const moved = await fail("open_tunnel", { leaseId, port: first.port === 65000 ? 65001 : 65000 });
+    expect(moved).toMatchObject({ code: "invalid_request", details: { field: "port", url: first.url } });
+  });
+
+  it("gives back the lease a request created when its answer was lost", async () => {
+    const farm = await startFarm();
+    let lost = 0;
+    // Every try of the first request (with the client's two resends) reaches the server, but its answer is lost.
+    const fetchLike: FetchLike = async (url, init) => {
+      const response = await fetch(url, init);
+      if (init.method === "POST" && url.pathname === "/api/v1/leases" && lost < 3) {
+        lost++;
+        throw new TypeError("fetch failed", { cause: new Error("socket hang up") });
+      }
+      return response;
+    };
+    const { fail, notes } = await agent(farm, "alice", fetchLike);
+    const error = await fail("acquire", { selector: { chip: "esp32" } });
+    expect(error.code).toBe("server_unreachable");
+    const leases = await farm.leasesOf("alice");
+    expect(leases).toHaveLength(1);
+    expect(leases[0]?.ended?.reason).toBe("released");
+    expect(notes.join("")).toContain(`Released lease ${leases[0]?.id}, granted to the interrupted request.`);
+  });
+
+  it("gives the ticket back when the MCP client cancels a waiting acquire", async () => {
+    const farm = await startFarm();
+    await farm.lease("bob", { chip: "esp32c6" });
+    const { client, mcp } = await agent(farm);
+    const controller = new AbortController();
+    const waiting = client.callTool(
+      { name: "acquire", arguments: { selector: { chip: "esp32c6" }, wait: 300 } },
+      { signal: controller.signal },
+    );
+    waiting.catch(() => {});
+    const ticketId = await until(() => mcp.session.ticketIds()[0], 5000);
+    // The client sends notifications/cancelled; the server aborts the call, which cancels its ticket.
+    controller.abort();
+    const cancelled = await until(async () => {
+      const now = await ticketOf(farm, ticketId);
+      return now.state === "cancelled" ? now : undefined;
+    }, 5000);
+    expect(cancelled.state).toBe("cancelled");
+    expect(mcp.session.ticketIds()).toEqual([]);
+  });
+
+  it("refuses --json, which would write outside the protocol", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["mcp", "--json"]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("by mcp takes no --json: stdout carries the MCP protocol only.");
+  });
+});

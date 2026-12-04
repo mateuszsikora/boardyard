@@ -2,7 +2,7 @@
 
 `by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
 
-This milestone ships the commands `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run` and `exec`; the MCP server (`by mcp`) is not built yet. `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@boardyard/cli` package once it is linked). Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The npm package is not published yet.
+The commands are `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec` and `mcp`, the MCP server for agents ([its user document](mcp-user.md)). `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@boardyard/cli` package once it is linked). Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The npm package is not published yet.
 
 ## Point `by` at the farm
 
@@ -45,6 +45,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by release LEASE` | Ends the lease; releasing it again succeeds too. | nothing |
 | `by run [selector] IMAGE [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
 | `by exec [selector] [--port PORT] -- COMMAND [ARGS…]` | Acquire, open a local serial port, run COMMAND with it in `BY_PORT`, release. | COMMAND's output |
+| `by mcp` | Runs the MCP server on stdin and stdout until the MCP client closes stdin ([the MCP server](mcp-user.md)); it takes no `--json`. | the MCP messages |
 
 `by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
 
@@ -229,6 +230,7 @@ The error codes behind these exits are listed in [the API technical document](ap
 ## See also
 
 - [The CLI technical document](cli-technical.md)
+- [The MCP server, `by mcp`](mcp-user.md)
 - [The serial tunnel](tunnel-user.md)
 - [Leases, tickets and the queue](leases-user.md)
 - [The HTTP API](api-user.md)

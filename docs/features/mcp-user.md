@@ -1,0 +1,97 @@
+# The MCP server (`by mcp`)
+
+`by mcp` is a local MCP server that lets an agent use the farm through tools instead of a shell: list the boards, lease one, flash it, read its serial output a bounded piece at a time, write to it, reset or power it, open a local serial port for esptool or idf.py, and release it. It runs on the agent's machine, speaks MCP on stdin and stdout, and reaches the farm with the same server address and token as every other `by` command. The server holds no hidden lease lifetime: a lease stays alive only while the agent's own calls name it.
+
+## Register it with your agent
+
+`by mcp` takes no arguments besides the global `--server` and `--token` (`--json` is refused, exit 2, since stdout carries only the protocol); it finds the server and token as every `by` command does ([point `by` at the farm](cli-user.md#point-by-at-the-farm)): flags, then `BOARDYARD_SERVER` and `BOARDYARD_TOKEN`, then `~/.config/boardyard/config.toml`. For Claude Code:
+
+```sh
+claude mcp add boardyard -- by mcp
+```
+
+or, with the values in the MCP configuration instead of the config file:
+
+```sh
+claude mcp add boardyard -e BOARDYARD_SERVER=boardyard.local -e BOARDYARD_TOKEN=<token> -- by mcp
+```
+
+Other MCP hosts start it the same way: command `by`, argument `mcp`. When it starts, it checks the server's version first and exits before serving anything when the server cannot be reached (exit 1, `by: The server at <origin> could not be reached: …`) or does not support this `by` (exit 7); the host then reports that the server failed to start. Once it serves, it writes `by mcp: serving the boardyard farm at <origin> on stdio.` to stderr, and later notes (tunnel drops and reconnects) go there too.
+
+It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it cancels the tickets it is still waiting with, closes its local tunnels, and exits (0 after stdin closes, 130 or 143 after a signal). Leases it does not release itself end after their `idleTimeout`, so restarting the MCP server in the middle of a task does not lose the board: the new process finds it with `list_my_leases`.
+
+## Tools
+
+| Tool | What it does | Arguments (defaults) |
+|---|---|---|
+| `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder and expiry, and `unavailableReason`. | none |
+| `get_board` | One board with its health, `recoverable` and recent leases. | `boardId` |
+| `get_events` | Farm events after a cursor, oldest first. | `since`, `limit` (100, at most 1000) |
+| `acquire` | Leases a board, or one board per item; waits a bounded time, then returns a ticket. | `selector` or `items`, `idleTimeout` (300 s, 10 to 1800), `label`, `wait` (30 s, 0 to 300) |
+| `wait_ticket` | Waits for the lease of a ticket. | `ticketId`, `wait` (30 s, 0 to 300) |
+| `get_lease` | The lease with its absolute expiry times and each board's log cursor. | `leaseId` |
+| `list_my_leases` | Your own leases, to find one again. | `active` (true), `limit` (100, at most 1000) |
+| `renew` | Moves the idle deadline to now plus `idleTimeout`. | `leaseId` |
+| `release` | Ends the lease and closes its local tunnels; releasing again returns the ended lease. | `leaseId` |
+| `flash` | Uploads an image from this machine (a build directory, its `flasher_args.json`, or a `.bin`; a relative path is resolved in the MCP server's working directory); the server flashes, verifies and resets the board. | `leaseId`, `image`, `offset`, `board`, capture options |
+| `reset` | Resets the board, or into the bootloader. | `leaseId`, `mode` (`normal` or `bootloader`), `board`, capture options |
+| `power` | Switches the slot's power off or on, or cycles it. | `leaseId`, `action` (`off`, `on`, `cycle`), `board` |
+| `read_serial` | Reads the board's session log from a cursor or a time, bounded, optionally until a pattern appears. | `leaseId`, `board`, `since`, `format` (`lines`), `maxBytes` (8192, at most 1048576), `untilPattern`, `timeout` (10 s, at most 300) |
+| `write_serial` | Sends bytes to the board's serial port. | `leaseId`, `board`, `data`, `encoding` (`utf8` or `base64`) |
+| `open_tunnel` | Opens `rfc2217://localhost:<port>` for the board, for esptool, idf.py or pySerial. | `leaseId`, `board`, `port` (a free one) |
+| `close_tunnel` | Closes that local port; the lease stays. | `leaseId`, `board` |
+
+`board` names the board of a lease that holds several (`acquire` with `items`); it is needed then and may be left out otherwise. The selector, capture options, and every answer have the same fields as the HTTP API ([the API](api-user.md)), and each tool's description and JSON Schema in `tools/list` say the same as this table.
+
+## Keep the lease alive
+
+A lease ends after `idleTimeout` seconds without a call that names it: `get_lease`, `renew`, `flash`, `reset`, `power`, `read_serial`, `write_serial`, `open_tunnel` and `release` name it, and bytes through a connected tunnel count too. Listing boards, leases or events does not, nor does an open tunnel with no tool connected, nor the board printing on its own. The MCP server never renews a lease in the background. So:
+
+- Build the firmware before `acquire`.
+- Ask for an `idleTimeout` that covers your edit, build and flash loop, up to 1800 s (30 minutes).
+- Call `renew` before a build that may take longer than that.
+
+## Wait in the queue
+
+When every matching board is busy, `acquire` waits up to `wait` seconds and then answers `{"lease": null, "ticket": {…}}` with the ticket's `position`. The MCP server keeps the ticket in the queue (it heartbeats it) as long as you have called some tool within the request's `idleTimeout`; call `wait_ticket` with the ticket's `id` to wait again and get the lease. A ticket granted while you were busy stays yours on the next turn, as long as that turn comes within `idleTimeout`; after that, the ticket or the granted lease is dropped even though the MCP server is still running. A ticket answers its own error once it leaves the queue without a lease: `ticket_expired`, `ticket_cancelled`, or `no_matching_board`.
+
+## Read the serial output
+
+The server records the board's output for the whole lease, also while nobody reads. `read_serial` returns at most `maxBytes` of it, so a chatty board never floods the agent's context:
+
+- `since` is a log cursor or a UTC time (`2026-11-27T10:00:00Z`); without it the read starts at the beginning of the lease's log. Every operation answers with `logCursor`, the position at its reset or start, and `get_lease` has each board's current one.
+- The answer is `{"log": {…}, "matched": …}`. `log` is the API's log read: `entries` (lines with `us`, `at`, `dir` and `text`, and markers such as `reset`) for `format: "lines"`, or base64 `data` for `format: "raw"`, plus `cursor` and `truncated`. `truncated: true` means there is more: read again with `since` set to `log.cursor`.
+- With `untilPattern`, a regular expression, `since` is required (`invalid_request` without it), so output from before the cursor cannot match. The call reads on until a line from the board matches it (`raw`: the text read so far), until `timeout` seconds pass, or until `maxBytes` is reached, and `matched` says whether it appeared. Without a pattern `matched` is `null` and the call returns what the log holds now. `lines` returns a line only once its line ending arrives, so wait for a prompt without one, such as `esp32> `, with `format: "raw"`.
+
+A typical loop: `flash` with `capture` (seconds), then `read_serial` from the flash's `logCursor` with `untilPattern` set to what the firmware prints when it is ready, then `write_serial` a command and `read_serial` from the `logCursor` it returns.
+
+`write_serial` opens the board's tunnel for a moment, sends the bytes (text in UTF-8 unless `encoding` is `base64`, at most 65536 bytes; add the line ending the firmware expects, such as `\r\n`), and closes it; it changes neither the baud rate nor the DTR and RTS lines. While a tool is connected to the board's local tunnel, it fails with `tunnel_in_use`. While a `flash`, `reset` or `power` of the lease is still running, the server drops what is written although `write_serial` answers with the byte count, so write after that call has answered.
+
+## Use esptool, idf.py or a serial monitor
+
+`open_tunnel` answers `{"url": "rfc2217://localhost:<port>", "port", "leaseId", "boardId"}`. The port listens on 127.0.0.1 and takes one connection at a time, so pass the URL to one tool:
+
+```sh
+esptool --port 'rfc2217://localhost:<port>?timeout=30' chip-id
+idf.py -p rfc2217://localhost:<port> monitor
+```
+
+Calling `open_tunnel` again for the same board returns the same URL; naming another `port` then fails with `invalid_request` until `close_tunnel`. The port closes with `close_tunnel`, `release`, the end of the lease, or the end of the MCP server. Tunnel drops, reconnects and the end of the lease are noted on the MCP server's stderr; what the tunnel does meanwhile is in [the serial tunnel](tunnel-user.md).
+
+## Errors
+
+A failed tool call is an MCP tool result with `isError: true` whose text is the API's error body:
+
+```json
+{"error": {"code": "lease_ended", "message": "The lease has ended: revoked_by_user.", "reason": "revoked_by_user", "retryable": false, "hint": "A lease never comes back; request a new one. reason says why it ended.", "details": {"end": {…}}}}
+```
+
+Do not repeat a call whose error has `retryable: false`: `lease_ended` with reason `revoked_by_user` (the owner took the board back) or `tainted` will fail again. `no_matching_board` carries in `details` the chips, families, tags and interfaces that exist and the closest boards with why each does not match. Arguments that do not fit the tool's schema answer `invalid_request` with the fields named in `message` and `details.issues`, and so does an unknown tool. The codes are listed in [the API technical document](api-technical.md#failure-modes).
+
+## See also
+
+- [The MCP technical document](mcp-technical.md)
+- [The `by` CLI](cli-user.md): the same operations as commands, and `by run` and `by exec`
+- [Leases, tickets and the queue](leases-user.md)
+- [The serial tunnel](tunnel-user.md)
+- [The HTTP API](api-user.md)

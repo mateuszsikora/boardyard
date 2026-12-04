@@ -64,7 +64,7 @@ starvationTimeout   300
 | `maxDuration` | `7200` | Seconds a normal lease may last from its grant, however active. Applies to leases granted after the change. |
 | `ticketTtl` | `60` | Seconds a waiting ticket survives without a heartbeat. A ticket's next heartbeat uses the new value; until then, its deadline from the old value stands. |
 | `leaseLimitPerToken` | `4` | Leases plus waiting tickets one token may hold at once; a lease of several boards counts once, and holds do not count. Each agent token has its own count ([authentication](auth-user.md#agent-tokens)); the owner's session has no limit. |
-| `starvationTimeout` | `300` | Seconds a ticket for several boards waits before free boards it can use are reserved for it, so requests for one board stop overtaking it ([several boards in one lease](leases-user.md#several-boards-in-one-lease)). Applies to tickets created after the change, and to waiting ones after a restart. |
+| `starvationTimeout` | `300` | Seconds a ticket for several boards waits before free boards it can use are reserved for it, so requests for one board stop overtaking it ([leases, tickets and the queue](leases-user.md), "Several boards in one lease"). Applies to tickets created after the change, and to waiting ones after a restart. |
 
 A value must be a positive whole number. The settings are stored in the database in the data directory, so they survive restarts and updates.
 

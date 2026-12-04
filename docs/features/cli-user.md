@@ -66,7 +66,7 @@ Durations are written `10` or `10s` (seconds), `500ms`, `5m`, `1.5m` or `2h`.
 
 ### Several boards in one lease (`acquire --item`)
 
-`by acquire` takes `--item SELECTOR` once per board instead of the selector options, and gets all the boards in one lease, all at once or not at all ([several boards in one lease](leases-user.md#several-boards-in-one-lease)):
+`by acquire` takes `--item SELECTOR` once per board instead of the selector options, and gets all the boards in one lease, all at once or not at all ([leases, tickets and the queue](leases-user.md), "Several boards in one lease"):
 
 ```bash
 LEASE=$(by acquire --item chip=esp32c6 --item chip=esp32c6,tag=psram)

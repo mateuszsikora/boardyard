@@ -64,7 +64,7 @@ The answer (`201`) is the only one that ever holds the token:
 {
   "token": { "id": "…", "name": "laptop-claude", "start": "by_AbC", "createdAt": "…", "lastUsedAt": null, "lastIp": null, "expiresAt": "2027-06-30T00:00:00.000Z", "activeLeases": [] },
   "key": "by_…",
-  "servers": ["http://boardyard.local", "http://wro-s3.local", "http://192.168.24.253"],
+  "servers": ["http://boardyard.local", "http://farm-pi.local", "http://192.168.1.20"],
   "configCommand": "mkdir -p ~/.config/boardyard && (umask 077 && printf …) && chmod 600 ~/.config/boardyard/config.toml"
 }
 ```

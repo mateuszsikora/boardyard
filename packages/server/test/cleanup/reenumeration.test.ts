@@ -12,7 +12,7 @@ import type { Driver, DriverCall, DriverTarget } from "../../src/drivers/contrac
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { eventually, startTestServer } from "../helpers.ts";
 
-const MAC = "44:1b:f6:ec:e7:a8";
+const MAC = "44:1b:f6:12:34:56";
 /** The ROM's USB-OTG CDC console of an ESP32-S3 app, with the MAC as its USB serial, in slot 1-2.1:2. */
 const CDC = { usbPath: "1-2.1.2", vid: "303a", pid: "0009", serial: MAC, tty: "ttyACM0" };
 

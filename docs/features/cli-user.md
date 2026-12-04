@@ -155,8 +155,8 @@ The port listens on `127.0.0.1` only; any other address is refused, because whoe
 The local connection stays open. `by` reconnects to the server after 250 ms, 1 s, 2 s, and then every 5 s, and says so on stderr:
 
 ```text
-The tunnel to c3-8b7f44 closed (1001: Server shutdown.); reconnecting; meanwhile, by answers the client's settings itself and drops its data.
-The tunnel to c3-8b7f44 is open again; the latest baud rate and line levels were sent on; 15 bytes the client sent meanwhile were dropped.
+The tunnel to c3-6a7b8c closed (1001: Server shutdown.); reconnecting; meanwhile, by answers the client's settings itself and drops its data.
+The tunnel to c3-6a7b8c is open again; the latest baud rate and line levels were sent on; 15 bytes the client sent meanwhile were dropped.
 ```
 
 Meanwhile `by` answers the tool's baud rate, control line, purge and other settings itself, at once, so pySerial and esptool do not fail with a timeout; what the tool sends to the board is dropped, and nothing from the board arrives. When the tunnel is back, `by` sends on the last baud rate and DTR and RTS levels the tool asked for during the gap, in the order of their last change, so the board ends up as the tool expects. A tool that was mid-command (esptool talking to the bootloader) usually still fails and has to be run again; a monitor or a script just goes on reading. After a server restart the lease is still active ([leases](leases-user.md)), and the session log marks the gap.

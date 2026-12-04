@@ -408,56 +408,56 @@ describe("token management", () => {
 });
 
 describe("serverAddresses", () => {
-  const lan = () => ["192.168.24.253"];
+  const lan = () => ["192.168.1.20"];
   it("names the request's origin, the host name and the LAN addresses, with the port unless it is 80", () => {
     expect(
       serverAddresses({
         port: 80,
         request: { host: "boardyard.lan", tls: false },
-        hostname: () => "wro-s3",
+        hostname: () => "farm-pi",
         addresses: lan,
       }),
-    ).toEqual(["http://boardyard.lan", "http://wro-s3.local", "http://192.168.24.253"]);
-    expect(serverAddresses({ port: 8080, hostname: () => "wro-s3.home.arpa", addresses: lan })).toEqual([
-      "http://wro-s3.local:8080",
-      "http://192.168.24.253:8080",
+    ).toEqual(["http://boardyard.lan", "http://farm-pi.local", "http://192.168.1.20"]);
+    expect(serverAddresses({ port: 8080, hostname: () => "farm-pi.home.arpa", addresses: lan })).toEqual([
+      "http://farm-pi.local:8080",
+      "http://192.168.1.20:8080",
     ]);
     expect(
       serverAddresses({
         port: 80,
         request: { host: "farm.example", tls: true },
-        hostname: () => "wro-s3",
+        hostname: () => "farm-pi",
         addresses: () => [],
       }),
-    ).toEqual(["https://farm.example", "http://wro-s3.local"]);
+    ).toEqual(["https://farm.example", "http://farm-pi.local"]);
   });
 
   it("leaves out loopback names and duplicates, and falls back to the loopback address", () => {
     for (const host of ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"]) {
       expect(
         serverAddresses({ port: 8080, request: { host, tls: false }, hostname: () => "pi", addresses: lan }),
-      ).toEqual(["http://pi.local:8080", "http://192.168.24.253:8080"]);
+      ).toEqual(["http://pi.local:8080", "http://192.168.1.20:8080"]);
     }
     expect(
       serverAddresses({ port: 80, request: { host: "pi.local", tls: false }, hostname: () => "pi", addresses: lan }),
-    ).toEqual(["http://pi.local", "http://192.168.24.253"]);
+    ).toEqual(["http://pi.local", "http://192.168.1.20"]);
     expect(serverAddresses({ port: 8080, hostname: () => "localhost", addresses: () => [] })).toEqual([
       "http://127.0.0.1:8080",
     ]);
   });
 
   it("builds a command that writes the CLI's configuration with mode 0600, also over an existing file", () => {
-    const command = configCommand("http://wro-s3.local", "by_abc");
+    const command = configCommand("http://farm-pi.local", "by_abc");
     expect(command).toBe(
       'mkdir -p ~/.config/boardyard && (umask 077 && printf \'server = "%s"\\ntoken = "%s"\\n\' ' +
-        "'http://wro-s3.local' 'by_abc' > ~/.config/boardyard/config.toml) && chmod 600 ~/.config/boardyard/config.toml",
+        "'http://farm-pi.local' 'by_abc' > ~/.config/boardyard/config.toml) && chmod 600 ~/.config/boardyard/config.toml",
     );
     const home = tempDir("boardyard-home-");
     const file = join(home, ".config", "boardyard", "config.toml");
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, "old", { mode: 0o644 });
     execFileSync("sh", ["-c", command], { env: { PATH: process.env.PATH, HOME: home } });
-    expect(readFileSync(file, "utf8")).toBe('server = "http://wro-s3.local"\ntoken = "by_abc"\n');
+    expect(readFileSync(file, "utf8")).toBe('server = "http://farm-pi.local"\ntoken = "by_abc"\n');
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });

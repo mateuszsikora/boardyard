@@ -61,6 +61,9 @@ export const LeaseSettingsSchema = z
       .int()
       .nonnegative()
       .describe("Active leases plus queued tickets one token may hold; holds and the owner are not counted."),
+    starvationTimeout: SecondsSchema.describe(
+      "A multi-item ticket waiting this long starts starving: free boards it can use are reserved for it.",
+    ),
   })
   .meta({ id: "LeaseSettings" });
 export type LeaseSettings = z.infer<typeof LeaseSettingsSchema>;
@@ -71,6 +74,7 @@ export const LeaseSettingsUpdateSchema = z
     maxDuration: positive.optional(),
     ticketTtl: positive.optional(),
     leaseLimitPerToken: positive.optional(),
+    starvationTimeout: positive.optional(),
   })
   .meta({ id: "LeaseSettingsUpdate" });
 export type LeaseSettingsUpdate = z.infer<typeof LeaseSettingsUpdateSchema>;

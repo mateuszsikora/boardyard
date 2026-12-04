@@ -3,7 +3,8 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { boardViews } from "../../src/api/boards.ts";
 import { boardSettings } from "../../src/db/schema.ts";
-import { OTHER, setup } from "../leases/helpers.ts";
+import { LEASE_SETTINGS } from "../../src/leases/settings.ts";
+import { AGENT, OTHER, OWNER, setup } from "../leases/helpers.ts";
 
 describe("GET /boards views", () => {
   it("shows the holder, the queue length and why a board cannot be granted", async () => {
@@ -56,6 +57,30 @@ describe("GET /boards views", () => {
       message:
         "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the " +
         "board. Only a board without auto-reset needs BOOT held while it resets.",
+    });
+  });
+
+  it("shows a free board reserved for a starving ticket as reserved", async () => {
+    const { engine, repo, addBoard, clock, cleanup } = await setup();
+    addBoard({ id: "c6-aaaaaa" });
+    addBoard({ id: "c6-bbbbbb" });
+    const lease = engine.requestLease(AGENT, { selector: { chip: "esp32c6" }, idleTimeout: 1800 });
+    engine.requestLease(AGENT, { selector: { chip: "esp32c6" }, idleTimeout: 1800 });
+    engine.requestLease(OWNER, { items: [{ chip: "esp32c6" }, { chip: "esp32c6" }] });
+    if (lease.kind !== "lease") throw new Error("expected a lease");
+    clock.advance(LEASE_SETTINGS.starvationTimeout.default * 1000);
+    engine.releaseLease(AGENT, lease.lease.id);
+    cleanup.finish("c6-aaaaaa");
+    await engine.settled();
+
+    const [reserved] = boardViews(repo.db, engine);
+    expect(reserved).toMatchObject({
+      id: "c6-aaaaaa",
+      status: "free",
+      unavailableReason: {
+        code: "reserved",
+        message: "The board is reserved for a multi-item request that has waited too long.",
+      },
     });
   });
 });

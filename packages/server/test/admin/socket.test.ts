@@ -118,14 +118,21 @@ describe("the admin socket", () => {
     insertBoard(server.repo, { id: "c6-000002", port: 2 });
     const set = await admin(dataDir, "settings", "set", "leaseLimitPerToken", "1");
     expect(set.code).toBe(EXIT_CODES.ok);
-    expect(set.stdout).toBe("maxDuration         7200\nticketTtl           60\nleaseLimitPerToken  1\n");
+    expect(set.stdout).toBe(
+      "maxDuration         7200\nticketTtl           60\nleaseLimitPerToken  1\nstarvationTimeout   300\n",
+    );
     const owner = TEST_PRINCIPAL.owner;
     expect(server.engine.requestLease(owner, { selector: { chip: "esp32c6" } }).kind).toBe("lease");
     expect(() => server.engine.requestLease(owner, { selector: { chip: "esp32c6" } })).toThrow(
       expect.objectContaining({ code: "lease_limit" }),
     );
     const shown = await admin(dataDir, "settings", "--json");
-    expect(JSON.parse(shown.stdout)).toEqual({ maxDuration: 7200, ticketTtl: 60, leaseLimitPerToken: 1 });
+    expect(JSON.parse(shown.stdout)).toEqual({
+      maxDuration: 7200,
+      ticketTtl: 60,
+      leaseLimitPerToken: 1,
+      starvationTimeout: 300,
+    });
   });
 
   it("serves owner routes only", async () => {

@@ -161,3 +161,27 @@ Status: decided (#17)
 Restart recovery ends the lease of a board the first scan did not find with `server_restart`, as the spec says, and sets the board `offline` first, as the board registry does for an unplug. The lease's end then gives the board `needs_cleanup` without starting a cleanup that would wait for an absent interface, and the cleanup runs when the board comes back. A board whose slot its lease switched off (`lease_item.power_slot_id`) is not looked for: it is absent by the agent's choice, and power recovery restores or verifies it. The board and the lease end change in one command, so a failure cannot leave a lease on a board marked `offline`. The decision is made at once after the scan, without the 10 s re-enumeration window a running server gives a leased board: the board had the whole downtime to come back, and the API waits for recovery.
 
 **Rejected:** ending the lease with the board still `leased`, because the end would move it to `cleaning` and its cleanup would fail on the missing board after its presence wait. **Rejected:** waiting `REENUMERATION_GRACE_MS` for boards with a native USB interface, because firmware that keeps re-enumerating for the whole restart would only delay the answer.
+
+## Only the oldest starving ticket reserves boards, and nobody else gets them
+
+Status: decided (#32)
+
+Plan U32 says only the oldest starving ticket reserves freed resources. Each pass over the queue (`planQueue`) serves the tickets up to that ticket in queue order as before; when that ticket is not served, it reserves every free board it can use, for as many items as the boards allow (a maximum matching that keeps the boards it already reserved), and the younger tickets are served from what is left. A reserved board stays `free` with `ticket_item.reserved_board_id` set, and no request or ticket other than the reserving one gets it, older tickets included: an older ticket that could use the board would have been served when it freed, so this only matters after a restart or a lowered `starvationTimeout`, and one rule is simpler to read in the board list (`reserved`). When the reserving ticket is granted or leaves the queue, the next starving ticket takes its place in the same pass, so two starving tickets never split the boards both need.
+
+**Rejected:** every starving ticket reserving boards, because two tickets for two boards each, with one board reserved by each, wait for each other forever. **Rejected:** reserving only boards freed after the ticket started starving, because a board already free when it starts would go to the next single request, which is the overtaking the reservation is for.
+
+## starvationTimeout counts from the ticket's creation
+
+Status: decided (#32)
+
+A multi-item ticket starts starving `starvationTimeout` (default 300 s, a lease setting) after its `created_at`, armed as a monotonic timer when the ticket is created and again from `created_at` when the engine starts. After a restart the deadline is never later than a full `starvationTimeout` from the start: the Raspberry Pi has no RTC, so after a power loss the wall clock lags (by hours, from fake-hwclock) until NTP synchronizes it, and unlike an idle or heartbeat deadline, which the agent moves, nothing would bring this one back. A changed setting applies to tickets created afterwards and to waiting tickets after a restart. A `starving` ticket ends `unsatisfiable` like a `waiting` one when no matchable boards could serve it for 60 s, and its reserved boards return to the queue then; the plan's ticket diagram shows that edge only from `waiting`. Single-item tickets never starve: the queue already gives each freed board to the oldest ticket it can serve.
+
+**Rejected:** arming the timers again when the clock synchronizes (`clockSynchronized`), because the cap already bounds the delay and the earlier deadline it would compute matters only for the few minutes after a restart. **Rejected:** re-reading the setting for every waiting ticket on each change, because it needs a pass over the queue on a settings write for a parameter that is rarely changed.
+
+## A multi-board lease whose board is unplugged ends board_removed
+
+Status: decided (#32)
+
+Plan U32 says a failure of one board ends the whole lease with `board_error` and the board ID. An unplugged board ends its lease `board_removed` (and a different board in its slot `board_replaced`), as it does for a single-board lease, with `end.boardId` naming it; the other boards of the lease enter cleanup. `board_error` stays the end for a board that is present but fails (a power cycle that does not bring it back, a simulator that exits). One board's end reason does not depend on how many boards the lease holds.
+
+**Rejected:** `board_error` for an unplugged board of a multi-board lease, because the same event would end a lease with a different reason depending on its size, and clients would have to treat both as removal.

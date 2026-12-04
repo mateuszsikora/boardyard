@@ -3817,12 +3817,18 @@
             "type": "integer",
             "minimum": 0,
             "description": "Active leases plus queued tickets one token may hold; holds and the owner are not counted."
+          },
+          "starvationTimeout": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "A multi-item ticket waiting this long starts starving: free boards it can use are reserved for it."
           }
         },
         "required": [
           "maxDuration",
           "ticketTtl",
-          "leaseLimitPerToken"
+          "leaseLimitPerToken",
+          "starvationTimeout"
         ]
       },
       "LeaseSettingsUpdate": {
@@ -3837,6 +3843,10 @@
             "exclusiveMinimum": 0
           },
           "leaseLimitPerToken": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "starvationTimeout": {
             "type": "integer",
             "exclusiveMinimum": 0
           }

@@ -36,7 +36,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | Command | What it does | stdout without `--json` |
 |---|---|---|
 | `by boards` | Lists the boards: ID, chip, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. | the table |
-| `by acquire [selector] [--wait DURATION]` | Leases a board that matches the selector. | the lease ID |
+| `by acquire [selector \| --item SELECTOR…] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once. | the lease ID |
 | `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
 | `by flash LEASE IMAGE [--offset OFFSET] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
@@ -63,6 +63,18 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `--wait DURATION` | how long to wait in the queue when every matching board is busy; 10 min by default (also for `--wait` alone), `--wait 0` does not queue |
 
 Durations are written `10` or `10s` (seconds), `500ms`, `5m`, `1.5m` or `2h`.
+
+### Several boards in one lease (`acquire --item`)
+
+`by acquire` takes `--item SELECTOR` once per board instead of the selector options, and gets all the boards in one lease, all at once or not at all ([leases, tickets and the queue](leases-user.md), "Several boards in one lease"):
+
+```bash
+LEASE=$(by acquire --item chip=esp32c6 --item chip=esp32c6,tag=psram)
+by attach "$LEASE" --board c6-a1b2c3 &
+by flash "$LEASE" build/ --board c6-d4e5f6
+```
+
+SELECTOR is `key=value` pairs separated by commas, with the keys `chip`, `family`, `tag` (repeat it for several tags), `interface`, `board`, and `allow-efuse-writable` without a value. `--item` cannot be combined with `--chip`, `--family`, `--tag`, `--interface`, `--board` or `--allow-efuse-writable`; `--idle-timeout`, `--label` and `--wait` apply to the whole lease. At most 8 items. The note on stderr lists every board, for example `Leased c6-a1b2c3 (esp32c6), c6-d4e5f6 (esp32c6) as lease_…; ends after 300 s without activity, …`, and `--json` prints the lease with one entry per board in `items`. Use the board IDs with `--board` on `attach`, `monitor`, `flash`, `reset` and `power`: each board has its own tunnel. A farm that could never serve all items at once exits 3 (`The farm has too few boards to serve all 3 items at once.`). For the first `starvationTimeout` (5 minutes by default) of its wait, requests for single boards can take the boards it needs; after that, free boards it can use are reserved for it, so they stop overtaking it.
 
 ### Capture options (`flash`, `reset`, `run`)
 

@@ -146,6 +146,24 @@ it("ends the lease after 30 seconds without the board", async () => {
   expect(t.lease()?.ended?.reason).toBe("board_error");
 });
 
+it("ends a two-board lease board_error naming the board that did not come back, and cleans the other", async () => {
+  const t = await setup(true, false, true);
+  const [failed, other] = t.boards;
+  if (failed === undefined || other === undefined) throw new Error("expected two boards");
+  await t.power("off", failed.id);
+  t.unplug();
+  const result = t.power("on", failed.id);
+  await eventually(() => t.state() === "on");
+  t.clock.advance(30_000);
+  expect((await result).ok).toBe(false);
+  expect(t.lease()?.ended).toMatchObject({ reason: "board_error", boardId: failed.id });
+  expect(t.events.filter((event) => event.type === "lease.ended")).toHaveLength(1);
+  const status = (id: string) => t.server.repo.db.select().from(boardTable).where(eq(boardTable.id, id)).get()?.status;
+  // The board that stayed plugged in is cleaned and returns to the pool.
+  await eventually(() => status(other.id) === "free");
+  expect(status(failed.id)).not.toBe("leased");
+});
+
 it("rejects a chip with a different MAC behind the same USB bridge", async () => {
   const t = await setup(true);
   await t.power("off");

@@ -73,7 +73,10 @@ describe("operation registry", () => {
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
     const withDone = OPERATIONS.filter((o: OperationSpec) => o.doneAnswer !== undefined).map((o) => o.id);
-    expect(withDone).toEqual(["releaseLease", "cancelTicket", "forceReleaseLease", "revokeToken"]);
+    expect(withDone).toEqual(["releaseLease", "cancelTicket", "forceReleaseLease", "revokeToken", "removeTicket"]);
+    const remove = getOperation("removeTicket");
+    expect(isDoneAnswer(remove, { code: "ticket_cancelled", reason: "owner" })).toBe(true);
+    expect(isDoneAnswer(remove, { code: "ticket_cancelled", reason: "client" })).toBe(false);
     const revoke = getOperation("revokeToken");
     expect(isDoneAnswer(revoke, { code: "not_found", reason: "token_revoked" })).toBe(true);
     // Expired, or never known: not this revocation's success.
@@ -132,6 +135,11 @@ describe("operation registry", () => {
       "listTokens",
       "createToken",
       "revokeToken",
+      "listSlots",
+      "previewBoard",
+      "listTickets",
+      "removeTicket",
+      "readSessionLog",
       "resetPassword",
     ]);
   });

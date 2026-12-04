@@ -7,14 +7,48 @@ import {
   type Account,
   API_BASE_PATH,
   AUTH_BASE_PATH,
+  type Board,
+  type BoardDetail,
+  BoardDetailSchema,
   type BoardList,
   BoardListSchema,
+  BoardSchema,
   BoardyardError,
+  type CleanMode,
   ErrorBodySchema,
   type FirstRunRequest,
   FirstRunResponseSchema,
   type FirstRunStatus,
   FirstRunStatusSchema,
+  type FlashTestResult,
+  FlashTestResultSchema,
+  type IdentifyRequest,
+  type IdentifyResult,
+  IdentifyResultSchema,
+  type LeaseList,
+  LeaseListSchema,
+  type LeaseSettings,
+  LeaseSettingsSchema,
+  type LeaseSettingsUpdate,
+  type LeaseSummary,
+  LeaseSummarySchema,
+  LogLimitsSchema,
+  type LogRead,
+  LogReadSchema,
+  LogUsageSchema,
+  type SlotList,
+  SlotListSchema,
+  type Ticket,
+  type TicketList,
+  TicketListSchema,
+  TicketSchema,
+  type TokenCreated,
+  TokenCreatedSchema,
+  type TokenCreateRequest,
+  type TokenList,
+  TokenListSchema,
+  type TokenRevoked,
+  TokenRevokedSchema,
 } from "@boardyard/shared";
 import { z } from "zod";
 
@@ -133,4 +167,95 @@ export const api = {
   boards(options: CallOptions = {}): Promise<BoardList> {
     return request("GET", `${API_BASE_PATH}/boards`, BoardListSchema, options);
   },
+
+  board(id: string, options: CallOptions = {}): Promise<BoardDetail> {
+    return request("GET", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}`, BoardDetailSchema, options);
+  },
+
+  slots(options: CallOptions = {}): Promise<SlotList> {
+    return request("GET", `${API_BASE_PATH}/slots`, SlotListSchema, options);
+  },
+
+  /** Every owner's leases, the newest `limit`, oldest first (`GET /leases?owner=all`). */
+  leases(limit: number, options: CallOptions = {}): Promise<LeaseList> {
+    return request("GET", `${API_BASE_PATH}/leases?owner=all&limit=${limit}`, LeaseListSchema, options);
+  },
+
+  forceRelease(leaseId: string): Promise<LeaseSummary> {
+    return request("POST", `${API_BASE_PATH}/leases/${encodeURIComponent(leaseId)}/force-release`, LeaseSummarySchema);
+  },
+
+  /** One page of a lease's session log for one board, as lines, from `since` (the start when absent). */
+  sessionLog(leaseId: string, boardId: string, since?: string, options: CallOptions = {}): Promise<LogRead> {
+    const query = new URLSearchParams({ board: boardId, format: "lines", limit: String(LOG_PAGE_BYTES) });
+    if (since !== undefined) query.set("since", since);
+    return request(
+      "GET",
+      `${API_BASE_PATH}/leases/${encodeURIComponent(leaseId)}/session-log?${query}`,
+      LogReadSchema,
+      options,
+    );
+  },
+
+  tickets(options: CallOptions = {}): Promise<TicketList> {
+    return request("GET", `${API_BASE_PATH}/tickets`, TicketListSchema, options);
+  },
+
+  removeTicket(ticketId: string): Promise<Ticket> {
+    return request("POST", `${API_BASE_PATH}/tickets/${encodeURIComponent(ticketId)}/remove`, TicketSchema);
+  },
+
+  tokens(options: CallOptions = {}): Promise<TokenList> {
+    return request("GET", `${API_BASE_PATH}/tokens`, TokenListSchema, options);
+  },
+
+  createToken(body: TokenCreateRequest): Promise<TokenCreated> {
+    return request("POST", `${API_BASE_PATH}/tokens`, TokenCreatedSchema, { body });
+  },
+
+  revokeToken(tokenId: string): Promise<TokenRevoked> {
+    return request("DELETE", `${API_BASE_PATH}/tokens/${encodeURIComponent(tokenId)}`, TokenRevokedSchema);
+  },
+
+  settings(options: CallOptions = {}): Promise<LeaseSettings> {
+    return request("GET", `${API_BASE_PATH}/settings`, LeaseSettingsSchema, options);
+  },
+
+  updateSettings(body: LeaseSettingsUpdate): Promise<LeaseSettings> {
+    return request("PATCH", `${API_BASE_PATH}/settings`, LeaseSettingsSchema, { body });
+  },
+
+  logUsage(options: CallOptions = {}) {
+    return request("GET", `${API_BASE_PATH}/settings/logs`, LogUsageSchema, options);
+  },
+
+  updateLogLimits(body: { maxAgeDays?: number; maxBytes?: number }) {
+    return request("PATCH", `${API_BASE_PATH}/settings/logs`, LogLimitsSchema, { body });
+  },
+
+  /** An owner board action without a body: `retry`, `rebaseline`, `enable` or `disable`. */
+  boardAction(id: string, action: "retry" | "rebaseline" | "enable" | "disable"): Promise<Board> {
+    return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/${action}`, BoardSchema);
+  },
+
+  /** A cleanup by hand in `mode`, or the board's cleanup setting without one; answers the board, cleaning. */
+  cleanBoard(id: string, mode?: CleanMode): Promise<Board> {
+    return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/clean`, BoardSchema, {
+      body: mode === undefined ? {} : { mode },
+    });
+  },
+
+  /** The deep flash test; resolves when it has ended. */
+  flashTest(id: string): Promise<FlashTestResult> {
+    return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/flash-test`, FlashTestResultSchema);
+  },
+
+  identify(id: string, body: IdentifyRequest): Promise<IdentifyResult> {
+    return request("POST", `${API_BASE_PATH}/boards/${encodeURIComponent(id)}/identify`, IdentifyResultSchema, {
+      body,
+    });
+  },
 };
+
+/** How many bytes of log data one page of a log download asks for: the route's maximum. */
+export const LOG_PAGE_BYTES = 1_048_576;

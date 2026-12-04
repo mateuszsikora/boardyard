@@ -130,9 +130,14 @@ describe("GET /events", () => {
     expect(alice.events.map((event) => event.type)).toEqual(["board.status", "lease.renewed"]);
     expect(alice.cursor).toBe(alice.events.at(-1)?.id);
     const bob = EventListSchema.parse((await call("GET", "/events", { as: "bob" })).body);
-    expect(bob.events.map((event) => event.type)).toEqual(["board.status", "ticket.cancelled"]);
+    expect(bob.events.map((event) => event.type)).toEqual(["board.status", "ticket.queued", "ticket.cancelled"]);
     const owner = EventListSchema.parse((await call("GET", "/events", { as: "owner" })).body);
-    expect(owner.events.map((event) => event.type)).toEqual(["board.status", "ticket.cancelled", "lease.renewed"]);
+    expect(owner.events.map((event) => event.type)).toEqual([
+      "board.status",
+      "ticket.queued",
+      "ticket.cancelled",
+      "lease.renewed",
+    ]);
 
     const first = EventListSchema.parse((await call("GET", "/events?limit=1")).body);
     expect(first.events.map((event) => event.type)).toEqual(["board.status"]);

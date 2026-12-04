@@ -231,3 +231,43 @@ Status: decided (#14)
 `POST /leases/:id/flash` reads its multipart body with `@fastify/busboy` (MIT, no dependencies), part by part, writing each file to the upload's own directory under a name the server picks. A `Content-Length` over the limit is refused before anything is read, and a body without one once more than the limit has arrived, so an oversized upload is never held in memory (plan U13). The route's body schema in the OpenAPI document is a plain JSON Schema object rather than a zod schema, so `@hono/zod-openapi` adds no form validator, which would parse the whole form into memory before the handler runs. The limit is the 16 MiB image limit plus 64 KiB for the multipart framing and the text fields, so a merged image of exactly 16 MiB still fits; the parts themselves are held to 16 MiB by the image check.
 
 **Rejected:** Hono's `parseBody` and its `bodyLimit` middleware, because both buffer the body (`bodyLimit` reads a chunked body into memory before the route runs). **Rejected:** a multipart parser of our own, because the format's edge cases (boundaries split across chunks, quoted parameters, `filename*`) are what a maintained parser is for. **Rejected:** a limit exactly equal to the image limit, because a 16 MiB image could then never be uploaded.
+
+## The owner's views read owner routes of their own
+
+Status: decided (#26)
+
+The web UI's views (plan U25) need what no agent route answers, so each gets an owner route that does not overlap an agent one: `GET /slots` (every recorded slot, empty ones included, so the board grid is laid out by slot), `GET /tickets` and `POST /tickets/:id/remove` (the queue, and the engine's existing `removeTicket`), `GET /leases/:id/session-log` (a lease's log for the owner) and `WS /boards/:id/preview` (the serial preview). The log read is a route of its own rather than the agent's `GET /leases/:id/log` with owner scope, because every agent operation on a lease checks ownership and counts as activity (the leases decision on owner operations), while the owner must read any lease's log, an ended one included, without keeping it alive. The removal is a `POST` on its own path, as force release is, because one path keeps one scope; a repeat answers `ticket_cancelled` with reason `owner`, its done answer.
+
+**Rejected:** `/boards/slots`, which overlaps `GET /boards/:id` (the registry decision). **Rejected:** letting the owner's session through the agent's ticket and log routes, because the owner would then need an exception in every ownership check, and a UI action would count as the agent's activity.
+
+## The owner lists every lease with owner=all on the agent's route
+
+Status: decided (#26)
+
+The Sessions view lists every owner's leases, active and ended, with `GET /api/v1/leases?owner=all`, which the agent's route answers only to a principal with owner scope; an agent token gets `forbidden`. The route already filters, limits and builds the `Lease` answers the view needs, and the decision on agent lease lists kept `owner` in the contract so that another value could be added beside `me` without changing it. `GET /status` stays the list of active leases before an update.
+
+**Rejected:** a separate owner path such as `/leases/all`, which overlaps `GET /leases/:id`. **Rejected:** answering every owner's leases to the owner without `owner=all`, because `owner=me` and no `owner` mean the caller's own leases for every principal.
+
+## Lease settings have maxima in the shared schema
+
+Status: decided (#26)
+
+`LeaseSettingsUpdateSchema` bounds each setting with `LEASE_SETTING_MAX`: `maxDuration` at 604 800 s (7 days, the spec's default maximum of a long lease: a normal lease should not outlast one), `ticketTtl` at 3 600 s, `leaseLimitPerToken` at 100 and `starvationTimeout` at 86 400 s (a day). The spec gives no maxima for these four, so the bounds are ours, chosen far above any useful value so that only a typo (a value in milliseconds, an extra zero) is refused. The web UI's Settings view checks the same constant before it sends, and the server refuses more with `invalid_request` whoever sends it.
+
+**Rejected:** bounds in the web UI only, because `boardyard admin` and a hand-written request would still store a value that makes no lease end for years. **Rejected:** minima above 1, because a test farm may want a ticket to expire within seconds.
+
+## Preview frames are JSON text with the board's bytes decoded on the server
+
+Status: decided (#26)
+
+`WS /boards/:id/preview` sends JSON text frames: `source` when the preview's source changes, and `data` with the bytes decoded as UTF-8 by a streaming decoder per source and the server's time of the read. The plan's log view shows one row per line with its Raspberry Pi timestamp, so the time is taken where the bytes are read, and a decoder that streams on the server keeps a character split across two reads whole. The `source` frame tells the browser why there is nothing to show (unplugged, being cleaned, blinking) instead of leaving it to guess.
+
+**Rejected:** binary frames of raw bytes, because the browser would have to stamp them with its own clock and the reason for silence would need a second channel. **Rejected:** replaying the session log first, because a board no lease holds has no session log, and the view is a live preview, not the log, which the Sessions view downloads.
+
+## The owner's power action waits for a power backend that cuts VBUS
+
+Status: postponed
+
+The spec's Boards view lists a power action for the owner, but every v1 slot has the `none` backend (plan Key Decisions, KTD14): a power cycle is an RTS reset, and `off` and `on` are `capability_missing`. An owner route would only reset a board, which the manual cleanup and identify already cover, so neither the route nor the button is built; the Settings view shows each slot's power read-only. They come with the uhubctl backend and the power verification after 1.0 (plan U29), on a hub that cuts VBUS.
+
+**Rejected:** an owner route that resets a free board as its "power cycle", because the owner would read a reset as a power cycle that never happened.

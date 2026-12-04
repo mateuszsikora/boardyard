@@ -333,13 +333,50 @@ describe("applyEvent", () => {
     expect(applyEvent(queryClient, event("lease.renewed", { leaseId: "l-1", idleExpiresAt: later, until: null }))).toBe(
       "patched",
     );
-    expect(applyEvent(queryClient, event("board.removed", { boardId: "c6-a1b2c3" }))).toBe("patched");
+    expect(
+      queryClient.getQueryData<BoardList>(queryKeys.boards)?.boards.find((each) => each.id === "c6-a1b2c3")?.holder
+        ?.idleExpiresAt,
+    ).toBe(later);
+    // An unplugged board stays, as GET /boards keeps it, with every interface absent; its status and its slot's
+    // power come with the refetch.
+    queryClient.setQueryData<BoardList>(queryKeys.boards, (list) =>
+      list === undefined
+        ? list
+        : {
+            boards: list.boards.map((each) =>
+              each.id === "c6-a1b2c3"
+                ? {
+                    ...each,
+                    interfaces: [
+                      {
+                        type: "uart",
+                        slot: "1-2:1",
+                        vid: "1a86",
+                        pid: "55d3",
+                        serial: null,
+                        tty: "/dev/ttyACM0",
+                        present: true,
+                      },
+                    ],
+                  }
+                : each,
+            ),
+          },
+    );
+    expect(applyEvent(queryClient, event("board.removed", { boardId: "c6-a1b2c3" }))).toBe("refetch");
     const list = queryClient.getQueryData<BoardList>(queryKeys.boards);
-    expect(list?.boards.map((each) => [each.id, each.chip])).toEqual([["c6-d4e5f6", "esp32"]]);
+    expect(list?.boards.map((each) => [each.id, each.chip])).toEqual([
+      ["c6-a1b2c3", "esp32c6"],
+      ["c6-d4e5f6", "esp32"],
+    ]);
+    expect(list?.boards[0]?.interfaces).toEqual([
+      { type: "uart", slot: "1-2:1", vid: "1a86", pid: "55d3", serial: null, tty: null, present: false },
+    ]);
 
     // A status of a board the list does not hold: the list is behind, read it again.
     expect(applyEvent(queryClient, statusEvent("c6-999999", "free", "probing"))).toBe("refetch");
     expect(applyEvent(queryClient, event("lease.ended", { leaseId: "l-1" }))).toBe("refetch");
+    expect(applyEvent(queryClient, event("ticket.queued", { ticketId: "t-1" }))).toBe("refetch");
     expect(applyEvent(queryClient, event("lease.operation.started", { leaseId: "l-1" }))).toBe("ignored");
   });
 

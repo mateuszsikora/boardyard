@@ -117,7 +117,7 @@ describe("responses", () => {
 });
 
 /** WebSocket routes, which OpenAPI cannot describe: none of them is in the document. */
-const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents"];
+const WEBSOCKET_ROUTES = ["openTunnel", "subscribeEvents", "previewBoard"];
 
 /** Better Auth's routes, which Better Auth's handler serves and documents: none of them is in the document. */
 const BETTER_AUTH_ROUTES = ["signIn", "signOut", "getSession"];

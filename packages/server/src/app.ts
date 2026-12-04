@@ -17,8 +17,10 @@ import { type LogCursorSource, registerLeaseRoutes } from "./api/leases.ts";
 import { registerLogRoute } from "./api/log.ts";
 import { registerOpenApiRoute } from "./api/openapi.ts";
 import { registerPowerRoute } from "./api/power.ts";
+import { registerPreviewRoute } from "./api/preview.ts";
 import { registerResetRoute } from "./api/reset.ts";
 import { registerSimBoards } from "./api/sim-boards.ts";
+import { registerSlotRoutes } from "./api/slots.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerTokenRoutes } from "./api/tokens.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
@@ -36,6 +38,7 @@ import type { BoardOperations } from "./leases/board-operations.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import type { PowerService } from "./power/service.ts";
+import type { SerialPreview } from "./serial/preview.ts";
 import type { LogRetention } from "./serial/retention.ts";
 import type { SerialEndpoint } from "./tunnel/endpoint.ts";
 import { registerTunnel } from "./tunnel/ws-tunnel.ts";
@@ -85,6 +88,8 @@ export type Services = {
   presence?: BoardPresence;
   /** The owner's board actions (plan U15); absent in route tests that do not need them. */
   boardActions?: BoardActions;
+  /** The owner's serial preview (plan U25); without it, `WS /boards/:id/preview` answers `board_unavailable`. */
+  preview?: SerialPreview;
   /** Accounts and tokens (plan U22, U23): Better Auth, the sign-in limit, the WebSockets by credential, tokens. */
   auth?: AuthServices;
 };
@@ -159,6 +164,8 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
   registerBoardActionRoutes(app, services);
+  registerSlotRoutes(app, services);
+  registerPreviewRoute(app, services);
   registerOpenApiRoute(app);
 
   checkRoutesRegistered(app.routes, operations);

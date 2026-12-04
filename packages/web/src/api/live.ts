@@ -5,7 +5,14 @@
 // after a drop, the farm's queries are refetched once, so whatever happened while no socket listened is read again.
 // The connection state (`connecting`, `live`, `reconnecting`, `stale`) is what the layout shows.
 
-import { API_BASE_PATH, type Board, type BoardList, type FarmEvent, safeParseEvent } from "@boardyard/shared";
+import {
+  API_BASE_PATH,
+  type Board,
+  type BoardDetail,
+  type BoardList,
+  type FarmEvent,
+  safeParseEvent,
+} from "@boardyard/shared";
 import type { QueryClient } from "@tanstack/react-query";
 import { FARM_KEY, queryKeys } from "./queries.ts";
 
@@ -84,6 +91,21 @@ function patchBoards(queryClient: QueryClient, patch: (boards: Board[]) => Board
   return fetching ? "refetch" : "patched";
 }
 
+/** Applies `patch` to the cached detail of board `id` (the Board view's query), when it is cached. */
+function patchDetail(queryClient: QueryClient, id: string, patch: (board: BoardDetail) => BoardDetail): void {
+  const detail = queryClient.getQueryData<BoardDetail>(queryKeys.board(id));
+  if (detail !== undefined) queryClient.setQueryData<BoardDetail>(queryKeys.board(id), patch(detail));
+}
+
+/** A board whose last interface is gone, as `GET /boards` shows it: every interface absent, no slot power. */
+function unplugged<B extends Board>(board: B): B {
+  return {
+    ...board,
+    interfaces: board.interfaces.map((each) => ({ ...each, present: false, tty: null })),
+    power: null,
+  };
+}
+
 /**
  * Writes one event into the cache. Board events patch the cached board list (a board the list does not hold, a
  * status to or from `leased`, whose holder the event does not carry, and a list being fetched ask for a refetch
@@ -94,6 +116,7 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
   switch (event.type) {
     case "board.status": {
       const { boardId, status, previous, unavailableReason } = event.data;
+      patchDetail(queryClient, boardId, (board) => ({ ...board, status, unavailableReason }));
       const applied = patchBoards(queryClient, (boards) =>
         boards.some((board) => board.id === boardId)
           ? boards.map((board) => (board.id === boardId ? { ...board, status, unavailableReason } : board))
@@ -105,6 +128,7 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
     }
     case "board.added": {
       const added = event.data.board;
+      patchDetail(queryClient, added.id, (board) => ({ ...added, recentLeases: board.recentLeases }));
       return patchBoards(queryClient, (boards) =>
         boards.some((board) => board.id === added.id)
           ? boards.map((board) => (board.id === added.id ? added : board))
@@ -112,17 +136,32 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
       );
     }
     case "board.removed": {
+      // The board stays in the list, as `GET /boards` keeps it: unplugged, then `offline` with its own
+      // board.status. The refetch reads what else changed (its status, its slot's power).
       const { boardId } = event.data;
-      return patchBoards(queryClient, (boards) => boards.filter((board) => board.id !== boardId));
+      patchDetail(queryClient, boardId, unplugged);
+      const applied = patchBoards(queryClient, (boards) =>
+        boards.some((board) => board.id === boardId)
+          ? boards.map((board) => (board.id === boardId ? unplugged(board) : board))
+          : undefined,
+      );
+      return applied === "ignored" ? applied : "refetch";
     }
     case "lease.renewed": {
       const { leaseId, idleExpiresAt, until } = event.data;
+      for (const query of queryClient.getQueriesData<BoardDetail>({ queryKey: [...FARM_KEY, "board"] })) {
+        const [key, detail] = query;
+        if (detail?.holder?.leaseId === leaseId) {
+          queryClient.setQueryData<BoardDetail>(key, { ...detail, holder: { ...detail.holder, idleExpiresAt, until } });
+        }
+      }
       return patchBoards(queryClient, (boards) =>
         boards.map((board) =>
           board.holder?.leaseId === leaseId ? { ...board, holder: { ...board.holder, idleExpiresAt, until } } : board,
         ),
       );
     }
+    case "ticket.queued":
     case "ticket.granted":
     case "ticket.expired":
     case "ticket.cancelled":

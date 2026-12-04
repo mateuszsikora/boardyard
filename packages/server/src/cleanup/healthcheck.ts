@@ -3,7 +3,9 @@
 // re-flash (a cleanup in mode `idle`), whose failure makes the board `error`. A board without idle firmware (a
 // reset-only ESP board, a chip the firmware is not built for) is probed every 10 min instead; a failed probe gets a
 // reset and a second probe, then `error`. Generic-serial boards need nothing: the port being there is their health.
-// The healthcheck also owns each board's console, so identify (plan R35) never talks over a check. Documented in
+// The healthcheck also owns each board's console, so identify (plan R35) never talks over a check, and the owner's
+// serial preview of a board no lease holds (plan U25) reads the console only while nothing else needs it; a
+// heartbeat check then listens to the preview's bytes instead of opening the port again. Documented in
 // docs/features/cleanup-technical.md.
 
 import { SIM_FAMILY } from "@boardyard/shared";
@@ -14,8 +16,9 @@ import { board, boardSettings } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
 import { recordFailure } from "./flash-health.ts";
-import { waitForHeartbeat } from "./idle-console.ts";
+import { HEARTBEAT_TIMEOUT_MS, waitForHeartbeat } from "./idle-console.ts";
 import type { IdleImages } from "./idle-firmware.ts";
+import { type IdleHeartbeat, parseIdleHeartbeat } from "./idle-heartbeat.ts";
 import type { CleanupBoards, CleanupPipeline } from "./pipeline.ts";
 
 /** How often the free boards with idle firmware are listened to. */
@@ -41,6 +44,29 @@ export type HealthcheckOptions = {
   probeIntervalMs?: number;
 };
 
+/**
+ * Who holds a board's console: a check (heartbeat or probe), identify, or the owner's serial preview. A check and
+ * the preview give way to identify; the preview gives way to a probe check; a lease start, a cleanup and a shutdown
+ * stop every one of them.
+ */
+export type ConsoleKind = "check" | "identify" | "preview";
+
+/** What the serial preview hears from the console it holds (`FreeBoardHealthcheck.preview`). */
+export type PreviewHandlers = {
+  /** The port is open and the preview holds it. */
+  opened(): void;
+  /** Bytes from the board. */
+  data(chunk: Uint8Array): void;
+};
+
+type ConsoleEntry = {
+  abort: AbortController;
+  done: Promise<unknown>;
+  kind: ConsoleKind;
+  /** The preview's bytes, for a heartbeat check that listens to them instead of opening the port. */
+  taps: Set<(chunk: Uint8Array) => void>;
+};
+
 /** How a board is checked, if at all. */
 export type CheckKind = "heartbeat" | "probe" | null;
 
@@ -62,10 +88,10 @@ export class FreeBoardHealthcheck {
   readonly #intervalMs: number;
   readonly #probeIntervalMs: number;
   /**
-   * Who uses each board's port now: a heartbeat check, a probe check (`check`), or identify. One at a time per
-   * board; a lease start, a cleanup (`release`) and a shutdown stop them all.
+   * Who uses each board's port now (ConsoleKind). One at a time per board; a lease start, a cleanup (`release`) and
+   * a shutdown stop them all.
    */
-  readonly #consoles = new Map<string, { abort: AbortController; done: Promise<unknown>; check: boolean }>();
+  readonly #consoles = new Map<string, ConsoleEntry>();
   /** Monotonic time of each board's last probe check. */
   readonly #probedAt = new Map<string, number>();
   /**
@@ -134,9 +160,22 @@ export class FreeBoardHealthcheck {
   async check(boardId: string): Promise<void> {
     const row = this.#row(boardId);
     if (row === undefined || row.status !== "free" || row.needsCleanup || !this.#options.present(boardId)) return;
-    if (this.#consoles.has(boardId)) return;
     const kind = checkKind(row, this.#options.images);
     if (kind === "heartbeat" && this.#blinks(boardId)) return;
+    const running = this.#consoles.get(boardId);
+    if (running !== undefined) {
+      // A check or identify already uses the port. The preview's console carries the heartbeat a check listens for;
+      // a probe needs the port to itself, and the preview opens it again afterwards.
+      if (running.kind !== "preview" || kind === null) return;
+      if (kind === "heartbeat") {
+        await this.#heartbeatFromPreview(boardId, running);
+        return;
+      }
+      if (!this.#probeDue(boardId)) return;
+      running.abort.abort(new Error("a probe check needs the port"));
+      await running.done.catch(() => {});
+      if (this.#consoles.has(boardId)) return;
+    }
     if (kind === "heartbeat") await this.#heartbeat(boardId);
     else if (kind === "probe") await this.#probe(boardId);
   }
@@ -149,6 +188,11 @@ export class FreeBoardHealthcheck {
   blinking(boardId: string, seconds: number | null): void {
     if (seconds === null || this.#row(boardId)?.status !== "free") this.#blinkingUntil.delete(boardId);
     else this.#blinkingUntil.set(boardId, this.#options.clock.monotonic() + seconds * 1000);
+  }
+
+  /** Whether the board blinks for identify now (`blinking`); the serial preview leaves its port alone meanwhile. */
+  isBlinking(boardId: string): boolean {
+    return this.#blinks(boardId);
   }
 
   #blinks(boardId: string): boolean {
@@ -165,10 +209,79 @@ export class FreeBoardHealthcheck {
    */
   async withConsole<T>(boardId: string, use: (signal: AbortSignal) => Promise<T>): Promise<T> {
     for (let running = this.#consoles.get(boardId); running !== undefined; running = this.#consoles.get(boardId)) {
-      if (running.check) running.abort.abort(new Error("the console is needed"));
+      if (running.kind !== "identify") running.abort.abort(new Error("the console is needed"));
       await running.done.catch(() => {});
     }
-    return this.#own(boardId, false, use);
+    return this.#own(boardId, "identify", use);
+  }
+
+  /**
+   * The owner's serial preview of a board no lease holds (plan U25): waits, without stopping them, for a check or
+   * identify that uses the port to finish, then, if `allowed()` still holds, opens the board's console and passes
+   * its bytes to `handlers` until `signal` aborts, the port goes away, or someone who needs the port takes it
+   * (identify, a probe check, a cleanup's `release`, a lease start, `stop`). Resolves once the port is closed again;
+   * never rejects. A heartbeat check meanwhile reads the heartbeat from these bytes.
+   */
+  async preview(
+    boardId: string,
+    handlers: PreviewHandlers,
+    signal: AbortSignal,
+    allowed: () => boolean = () => true,
+  ): Promise<void> {
+    for (let running = this.#consoles.get(boardId); running !== undefined; running = this.#consoles.get(boardId)) {
+      if (signal.aborted || this.#stopped) return;
+      await Promise.race([running.done.catch(() => {}), abortedPromise(signal)]);
+    }
+    if (signal.aborted || this.#stopped || !allowed()) return;
+    const taps = new Set<(chunk: Uint8Array) => void>();
+    await this.#own(
+      boardId,
+      "preview",
+      (own) => this.#previewOwned(boardId, handlers, taps, AbortSignal.any([own, signal])),
+      taps,
+    ).catch(() => {});
+  }
+
+  /** Holds the board's console for the preview until `signal` aborts or the port closes on its own. */
+  #previewOwned(
+    boardId: string,
+    handlers: PreviewHandlers,
+    taps: Set<(chunk: Uint8Array) => void>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let closed = false;
+      const transport = this.#options.boards.console(boardId)({
+        data(chunk) {
+          if (closed) return;
+          handlers.data(chunk);
+          for (const tap of [...taps]) tap(chunk);
+        },
+        closed() {
+          closed = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      });
+      const onAbort = () => {
+        void transport.then(
+          (open) => open.close(),
+          () => {},
+        );
+      };
+      transport.then(
+        () => {
+          if (signal.aborted) onAbort();
+          else if (!closed) handlers.opened();
+        },
+        () => {
+          closed = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      );
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   /**
@@ -184,10 +297,15 @@ export class FreeBoardHealthcheck {
     }
   }
 
-  async #own<T>(boardId: string, check: boolean, use: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async #own<T>(
+    boardId: string,
+    kind: ConsoleKind,
+    use: (signal: AbortSignal) => Promise<T>,
+    taps: Set<(chunk: Uint8Array) => void> = new Set(),
+  ): Promise<T> {
     const abort = new AbortController();
     const done = use(abort.signal);
-    const entry = { abort, done, check };
+    const entry: ConsoleEntry = { abort, done, kind, taps };
     this.#consoles.set(boardId, entry);
     try {
       return await done;
@@ -197,16 +315,53 @@ export class FreeBoardHealthcheck {
   }
 
   async #heartbeat(boardId: string): Promise<void> {
-    const { boards, clock, logger, pipeline, engine } = this.#options;
+    const { boards, clock } = this.#options;
     let heartbeat: Awaited<ReturnType<typeof waitForHeartbeat>>;
     try {
-      heartbeat = await this.#own(boardId, true, (signal) =>
+      heartbeat = await this.#own(boardId, "check", (signal) =>
         waitForHeartbeat({ open: boards.console(boardId), clock, signal }),
       );
     } catch {
       return; // Leased, needed by identify or a cleanup, or the server stops.
     }
-    if (heartbeat !== null) return;
+    if (heartbeat === null) this.#noHeartbeat(boardId);
+  }
+
+  /**
+   * The heartbeat check of a board whose console the preview holds: listens to the preview's bytes for up to
+   * HEARTBEAT_TIMEOUT_MS instead of opening the port. A preview that ends first skips this round.
+   */
+  async #heartbeatFromPreview(boardId: string, preview: ConsoleEntry): Promise<void> {
+    const { clock } = this.#options;
+    const heartbeat = await new Promise<IdleHeartbeat | null | "ended">((resolve) => {
+      let pending = "";
+      let settled = false;
+      const finish = (outcome: IdleHeartbeat | null | "ended") => {
+        if (settled) return;
+        settled = true;
+        clock.clearTimeout(deadline);
+        preview.taps.delete(tap);
+        resolve(outcome);
+      };
+      const tap = (chunk: Uint8Array) => {
+        pending += Buffer.from(chunk).toString("latin1");
+        for (let end = pending.indexOf("\n"); end >= 0 && !settled; end = pending.indexOf("\n")) {
+          const found = parseIdleHeartbeat(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          if (found !== null) finish(found);
+        }
+        if (pending.length > 4096) pending = pending.slice(-512);
+      };
+      const deadline = clock.setTimeout(() => finish(null), HEARTBEAT_TIMEOUT_MS);
+      preview.taps.add(tap);
+      void preview.done.catch(() => {}).finally(() => finish("ended"));
+    });
+    if (heartbeat === null) this.#noHeartbeat(boardId);
+  }
+
+  /** A free board sent no heartbeat: count the failure and re-flash the idle firmware, unless it changed meanwhile. */
+  #noHeartbeat(boardId: string): void {
+    const { logger, pipeline, engine } = this.#options;
     const row = this.#row(boardId);
     if (row?.status !== "free" || row.needsCleanup || !this.#options.present(boardId)) return;
     logger.warn(`healthcheck: no heartbeat from free board ${boardId}; flashing the idle firmware again`);
@@ -220,12 +375,16 @@ export class FreeBoardHealthcheck {
     }
   }
 
-  async #probe(boardId: string): Promise<void> {
-    const { clock } = this.#options;
+  /** Whether the board's probe check is due: its last one was PROBE_CHECK_INTERVAL_MS ago or longer. */
+  #probeDue(boardId: string): boolean {
     const last = this.#probedAt.get(boardId);
-    if (last !== undefined && clock.monotonic() - last < this.#probeIntervalMs) return;
-    this.#probedAt.set(boardId, clock.monotonic());
-    await this.#own(boardId, true, (signal) => this.#probeOwned(boardId, signal)).catch(() => {});
+    return last === undefined || this.#options.clock.monotonic() - last >= this.#probeIntervalMs;
+  }
+
+  async #probe(boardId: string): Promise<void> {
+    if (!this.#probeDue(boardId)) return;
+    this.#probedAt.set(boardId, this.#options.clock.monotonic());
+    await this.#own(boardId, "check", (signal) => this.#probeOwned(boardId, signal)).catch(() => {});
   }
 
   /** The probe check while it holds the board's port; a lease, a cleanup or a shutdown aborts it. */
@@ -288,4 +447,12 @@ export class FreeBoardHealthcheck {
       .where(eq(board.id, boardId))
       .get();
   }
+}
+
+/** Resolves when `signal` aborts (at once if it has). */
+function abortedPromise(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
 }

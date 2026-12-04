@@ -143,3 +143,20 @@ it("records an HTTP lease without a tunnel, resumes after a restart and finalize
   });
   expect(after).toMatchObject({ entries });
 });
+
+it("opens the lease's port only once the healthcheck has given the board's console back", async () => {
+  const transports = new FakeTransports();
+  const { server } = await start(transports);
+  let giveBack = () => {};
+  const release = vi
+    .spyOn(server.healthcheck, "release")
+    .mockImplementation(() => new Promise<void>((resolve) => (giveBack = resolve)));
+  const { leaseId, boardId } = await grantLease(server.url);
+  await eventually(() => release.mock.calls.some(([id]) => id === boardId));
+  // The console (a check, identify, the owner's preview) still closes: the tty stays shut.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(transports.isOpen(tty)).toBe(false);
+  giveBack();
+  expect((await server.recordings.readyPort(leaseId, boardId))?.state).toBe("open");
+  expect(transports.isOpen(tty)).toBe(true);
+});

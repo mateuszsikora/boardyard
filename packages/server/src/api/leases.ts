@@ -1,9 +1,11 @@
 // The agent's lease routes (docs/spec.md, "API"; plan U11, plan R5, plan R22, plan KTD11): request a lease
-// (idempotent with `Idempotency-Key`), list the caller's leases, read, renew and release one. The routes validate
+// (idempotent with `Idempotency-Key`), list the caller's leases (every owner's for the farm owner, plan U25), read,
+// renew and release one. The routes validate
 // with the shared schemas and call the lease engine, whose errors are already the shared ones; each answer is the
 // whole `Lease`, with a log cursor per board. Documented in docs/features/api-technical.md.
 
 import {
+  BoardyardError,
   IdempotencyKeySchema,
   type Lease,
   LeaseIdSchema,
@@ -56,7 +58,10 @@ const createLease = defineRoute("createLease", {
 const listLeases = defineRoute("listLeases", {
   request: { query: LeaseListQuerySchema },
   responses: {
-    200: json(LeaseListSchema, "The caller's newest leases (limit), oldest first. Not activity on any of them."),
+    200: json(
+      LeaseListSchema,
+      "The caller's newest leases (limit), or every owner's with owner=all, oldest first. Not activity on any of them.",
+    ),
   },
 });
 
@@ -187,8 +192,19 @@ export function registerLeaseRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
 
   app.openapi(listLeases, (c) => {
     const { repo, engine, logCursor, presence = null } = services();
-    const { active, limit } = c.req.valid("query");
-    const leases = engine.listLeases(callerOf(c).owner, active === undefined ? { limit } : { active, limit });
+    const { owner, active, limit } = c.req.valid("query");
+    const caller = callerOf(c);
+    // Every owner's leases are the farm owner's view (the Sessions page, plan U25); an agent sees its own only.
+    if (owner === "all" && !caller.scopes.has("owner")) {
+      throw new BoardyardError("forbidden", {
+        message: "Only the farm owner can list every owner's leases (owner=all).",
+        hint: "Leave owner out, or send owner=me, to list this token's own leases.",
+      });
+    }
+    const leases = engine.listLeases(
+      owner === "all" ? undefined : caller.owner,
+      active === undefined ? { limit } : { active, limit },
+    );
     return c.json({ leases: leaseResponses(repo.db, leases, logCursor, presence) }, 200);
   });
 

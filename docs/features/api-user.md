@@ -14,7 +14,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length and flash health. |
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
-| `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. |
+| `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. The owner lists every owner's leases with `GET /api/v1/leases?owner=all`; an agent token gets `403` `forbidden`. |
 | `POST /api/v1/leases/<id>/flash`, `POST /api/v1/leases/<id>/reset`, `GET /api/v1/leases/<id>/log` | Flash a leased board, reset it, and read its serial log ([below](#flash-reset-and-the-serial-log)). |
 | `WS /api/v1/leases/<id>/tunnel` | Bidirectional RFC2217 serial stream for a board in your lease. See [Serial tunnel](tunnel-user.md). |
 | `GET /api/v1/tickets/<id>`, `POST /api/v1/tickets/<id>/heartbeat`, `DELETE /api/v1/tickets/<id>` | Read a ticket, keep it in the queue, leave the queue. |
@@ -22,10 +22,14 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every route the server has but Better Auth's; each operation's `x-boardyard-scope` says who may call it. The same document is in the repository as `packages/server/openapi.json`. |
 | `GET /api/v1/status` | The owner's view: active leases of every mode and the number of waiting tickets. |
 | `POST /api/v1/leases/<id>/force-release` | Ends a lease as the owner (reason `revoked_by_user`). |
-| `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. |
+| `GET /api/v1/settings`, `PATCH /api/v1/settings` | The lease settings; `PATCH` with for example `{"leaseLimitPerToken": 6}` changes them. Each is a positive whole number up to a maximum: `maxDuration` 604800 s (7 days), `ticketTtl` 3600 s, `leaseLimitPerToken` 100; more is `400` `invalid_request`. |
+| `GET /api/v1/slots` | The owner's view of the hub: every slot the farm has seen, empty ones included, by hub and port, with its power (`backend`, `verdict`, `state`) and the board in it now (`boardId`, null when empty). |
+| `GET /api/v1/tickets`, `POST /api/v1/tickets/<id>/remove` | The owner's queue: every waiting ticket, first in line first, and removing anyone's ticket (it ends `cancelled` by `owner`; a second remove answers `ticket_cancelled` with reason `owner`). |
+| `GET /api/v1/leases/<id>/session-log` | The owner's read of any lease's serial log, an ended lease's included, with the query and answer of `GET /api/v1/leases/<id>/log`; it never extends the lease. |
+| `WS /api/v1/boards/<id>/preview` | The owner's live, read-only view of what a board prints ([below](#the-serial-preview)). |
 | `POST /api/v1/boards/<id>/retry`, `…/rebaseline`, `…/enable`, `…/disable`, `…/clean`, `…/flash-test`, `…/identify` | The owner's board actions: get a board out of `error`, `tainted` or `unreachable`, take it out of the pool or back, clean it by hand (`{"mode":"full"}`, `"reset"` or `"idle"`), test its flash, or make it blink (`{"on":true,"seconds":30}`). See [cleanup and board health](cleanup-user.md#owner-commands). |
 
-How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings`, the board actions and the token routes are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and over HTTP they need the owner's session. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
+How to get, keep and release a board with the lease and ticket routes is in [leases, tickets and the queue](leases-user.md). `status`, `force-release`, `settings`, the board actions, the slots, the queue, `session-log`, the preview and the token routes are owner operations: [`boardyard admin`](admin-cli-user.md) is the way to call them, and over HTTP they need the owner's session. For power actions see [Power control](power-user.md). `GET /api/v1/openapi.json` always lists what is there.
 
 For example:
 
@@ -69,7 +73,7 @@ Read the serial log of a board of your lease: `GET /api/v1/leases/<id>/log?forma
 
 ## Events
 
-The server records what happens on the farm as events: `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID), `board.flash_health` (a write that did not verify, a self-test warning, a wear warning, or worn-out flash; [the cleanup user document](cleanup-user.md#flash-health)), and `server.clock_unsynchronized` (the clock of the Raspberry Pi did not synchronize within 15 minutes of a server start, so the times the server shows and stores may lag, and so may the deadlines of leases from before a power loss; `data.message` says which; [leases](leases-user.md), "When the server restarts") so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
+The server records what happens on the farm as events: `ticket.queued` (a lease request joined the queue), `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID), `board.flash_health` (a write that did not verify, a self-test warning, a wear warning, or worn-out flash; [the cleanup user document](cleanup-user.md#flash-health)), and `server.clock_unsynchronized` (the clock of the Raspberry Pi did not synchronize within 15 minutes of a server start, so the times the server shows and stores may lag, and so may the deadlines of leases from before a power loss; `data.message` says which; [leases](leases-user.md), "When the server restarts") so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
 
 ```json
 {"id":"42","type":"ticket.granted","at":"2026-11-27T10:00:05.000Z","level":"info","data":{"ticketId":"ticket_0XjZ…","leaseId":"lease_Hq2n…"}}
@@ -87,6 +91,12 @@ websocat -H "Authorization: Bearer $BOARDYARD_TOKEN" ws://boardyard.local/api/v1
 ```
 
 The stream closes with code `4401` when the token expires (or, from plan U23, is revoked), or the owner's session that opened it ends.
+
+## The serial preview
+
+`WS /api/v1/boards/<id>/preview` is what the web UI's serial preview reads: the owner's session opens it, an agent token gets `403` `forbidden`, and an unknown board `404` `not_found`. Each text frame is JSON. `{"type":"source","source":"lease","reason":null}` says where the bytes come from now: `lease` (the board is leased; you see what its tunnel and session log get), `console` (no lease holds the board, so the server reads its port itself, for example the idle firmware's heartbeat), or `none` with a `reason`: `absent` (not plugged in), `unreachable`, `powered_off`, `busy` (being cleaned, probed or checked; the preview goes on by itself afterwards), `simulated` (a simulated board's simulator runs only during a lease) or `blinking` (the board blinks for identify, and opening its port could stop the blink). `{"type":"data","at":"2026-12-03T10:00:00.123Z","text":"I (31) boot: ESP-IDF v5.5\n"}` carries what the board printed, with the time the Raspberry Pi read it.
+
+The preview sends nothing to the board, whatever you send on the socket, and does not extend the lease. It closes with `1001` when the server stops, `1013` when you read too slowly, and `4401` when the session ends.
 
 ## Errors
 

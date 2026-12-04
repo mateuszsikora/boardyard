@@ -38,6 +38,7 @@ const event = <T extends string, D extends z.ZodType>(type: T, data: D) =>
 
 export const EventSchema = z
   .discriminatedUnion("type", [
+    event("ticket.queued", z.object({ ticketId: TicketIdSchema })),
     event("ticket.granted", z.object({ ticketId: TicketIdSchema, leaseId: LeaseIdSchema })),
     event("ticket.expired", z.object({ ticketId: TicketIdSchema })),
     event(

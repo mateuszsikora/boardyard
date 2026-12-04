@@ -1,6 +1,7 @@
-// The web UI's routes (plan U24; docs/features/web-ui-technical.md), with TanStack Router: `/setup` and `/login`
-// outside the layout, and every other page inside the `_app` layout, which only a signed-in owner reaches. A visit
-// without a session goes to `/setup` while the owner account does not exist, and to `/login` once it does.
+// The web UI's routes (plan U24, U25; docs/features/web-ui-technical.md), with TanStack Router: `/setup` and `/login`
+// outside the layout, and every other page (the views of the spec's UI table) inside the `_app` layout, which only a
+// signed-in owner reaches. A visit without a session goes to `/setup` while the owner account does not exist, and to
+// `/login` once it does.
 
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -12,19 +13,31 @@ import {
   type RouterHistory,
   redirect,
 } from "@tanstack/react-router";
-import type { LiveEvents } from "./api/live.ts";
+import type { LiveEvents, LiveSocket } from "./api/live.ts";
 import { firstRunQuery, sessionQuery } from "./api/queries.ts";
 import { Layout } from "./components/layout.tsx";
 import { RouteError } from "./components/route-error.tsx";
 import { Toaster } from "./components/toaster.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { safeRedirect } from "./lib/redirect.ts";
-import { HomePage } from "./routes/home.tsx";
+import { BoardPage } from "./routes/board.tsx";
+import { BoardsPage } from "./routes/boards.tsx";
 import { LoginPage } from "./routes/login.tsx";
+import { QueuePage } from "./routes/queue.tsx";
+import { SessionsPage } from "./routes/sessions.tsx";
+import { SettingsPage } from "./routes/settings.tsx";
 import { SetupPage } from "./routes/setup.tsx";
+import { TokensPage } from "./routes/tokens.tsx";
 
-/** What every route's `beforeLoad` and component can read. */
-export type RouterContext = { queryClient: QueryClient; live: LiveEvents };
+/**
+ * What every route's `beforeLoad` and component can read. `connectPreview` opens the serial preview's socket; the
+ * browser's WebSocket when absent, a fake in tests.
+ */
+export type RouterContext = {
+  queryClient: QueryClient;
+  live: LiveEvents;
+  connectPreview?: ((url: string) => LiveSocket) | undefined;
+};
 
 function NotFound() {
   return (
@@ -95,10 +108,36 @@ export const appRoute = createRoute({
   },
 });
 
-export const homeRoute = createRoute({
+export const boardsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/",
-  component: HomePage,
+  component: BoardsPage,
+});
+
+export const boardRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/boards/$boardId",
+  component: function BoardRoute() {
+    const { boardId } = boardRoute.useParams();
+    const { connectPreview } = boardRoute.useRouteContext();
+    return <BoardPage key={boardId} boardId={boardId} {...(connectPreview === undefined ? {} : { connectPreview })} />;
+  },
+});
+
+export const queueRoute = createRoute({ getParentRoute: () => appRoute, path: "/queue", component: QueuePage });
+
+export const sessionsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/sessions",
+  component: SessionsPage,
+});
+
+export const tokensRoute = createRoute({ getParentRoute: () => appRoute, path: "/tokens", component: TokensPage });
+
+export const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/settings",
+  component: SettingsPage,
 });
 
 /** Any other path: "Page not found" inside the layout, so it needs a session like every page. */
@@ -111,7 +150,7 @@ const notFoundRoute = createRoute({
 export const routeTree = rootRoute.addChildren([
   setupRoute,
   loginRoute,
-  appRoute.addChildren([homeRoute, notFoundRoute]),
+  appRoute.addChildren([boardsRoute, boardRoute, queueRoute, sessionsRoute, tokensRoute, settingsRoute, notFoundRoute]),
 ]);
 
 export function createAppRouter(context: RouterContext, history?: RouterHistory) {

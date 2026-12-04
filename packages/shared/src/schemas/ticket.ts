@@ -49,3 +49,9 @@ export const TicketSchema = z
   })
   .meta({ id: "Ticket" });
 export type Ticket = z.infer<typeof TicketSchema>;
+
+/** Response of `GET /tickets`. */
+export const TicketListSchema = z
+  .object({ tickets: z.array(TicketSchema).describe("Tickets waiting in the queue, first in line first.") })
+  .meta({ id: "TicketList" });
+export type TicketList = z.infer<typeof TicketListSchema>;

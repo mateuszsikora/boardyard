@@ -1,8 +1,9 @@
 // The agent's ticket routes (docs/spec.md, "API"; plan U11, plan R5, plan KTD11): read a ticket, heartbeat it,
 // leave the queue. Each answers the whole `Ticket`, whose `position` and `heartbeatExpiresAt` say where it stands
-// and `leaseId` what it was granted. Documented in docs/features/api-technical.md.
+// and `leaseId` what it was granted. And the owner's queue (plan U25): every waiting ticket, and removing any of
+// them. Documented in docs/features/api-technical.md.
 
-import { TicketIdSchema, TicketSchema } from "@boardyard/shared";
+import { TicketIdSchema, TicketListSchema, TicketSchema } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
@@ -31,6 +32,17 @@ const cancelTicket = defineRoute("cancelTicket", {
   },
 });
 
+const listTickets = defineRoute("listTickets", {
+  responses: { 200: json(TicketListSchema, "Every ticket waiting in the queue, first in line first.") },
+});
+
+const removeTicket = defineRoute("removeTicket", {
+  request: { params: ticketParams },
+  responses: {
+    200: json(TicketSchema, "The ticket, cancelled by owner; a granted ticket unchanged, with its leaseId."),
+  },
+});
+
 export function registerTicketRoutes(app: OpenAPIHono<AppEnv>, services: () => Services): void {
   app.openapi(getTicket, (c) => c.json(services().engine.getTicket(callerOf(c).owner, c.req.valid("param").id), 200));
 
@@ -41,4 +53,8 @@ export function registerTicketRoutes(app: OpenAPIHono<AppEnv>, services: () => S
   app.openapi(cancelTicket, (c) =>
     c.json(services().engine.cancelTicket(callerOf(c).owner, c.req.valid("param").id), 200),
   );
+
+  app.openapi(listTickets, (c) => c.json({ tickets: services().engine.listQueuedTickets() }, 200));
+
+  app.openapi(removeTicket, (c) => c.json(services().engine.removeTicket(c.req.valid("param").id, "owner"), 200));
 }

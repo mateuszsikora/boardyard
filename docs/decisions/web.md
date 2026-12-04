@@ -1,6 +1,6 @@
 # Web UI decisions
 
-Decisions taken while building the web UI's shell (plan U24): how the server serves it, how the image builds it, how it stays inside the server's Content-Security-Policy, how its data stays current, and how it talks to Better Auth. What the web UI does is in [the web UI technical document](../features/web-ui-technical.md); the stack (React, Vite, TanStack Query and Router, shadcn/ui, Tailwind) is the spec's.
+Decisions taken while building the web UI's shell (plan U24) and its views (plan U25): how the server serves it, how the image builds it, how it stays inside the server's Content-Security-Policy, how its data stays current, how it talks to Better Auth, and how the views show boards, dialogs, the serial preview and logs. What the web UI does is in [the web UI technical document](../features/web-ui-technical.md); the stack (React, Vite, TanStack Query and Router, shadcn/ui, Tailwind) is the spec's.
 
 ## The server serves the built web UI itself, with index.html for every page path
 
@@ -41,3 +41,52 @@ Status: decided (#25)
 Sign-in, sign-out and the session are three plain requests to the routes the server registers (`/api/v1/auth/sign-in/email`, `/sign-out`, `/get-session`), and the session is a TanStack Query query like every other. A `401` from `get-session` means signed out, since the scope check answers before Better Auth does.
 
 **Rejected:** `better-auth/react`'s client, because its session store would duplicate the query cache, and it adds a dependency for three requests.
+
+## Dialogs are the browser's own <dialog>, not Radix's Dialog
+
+Status: decided (#26)
+
+The confirmations of destructive actions and the new token dialog are `src/components/ui/dialog.tsx`, a `<dialog>` opened with `showModal()`. The browser gives what a modal needs: the focus trap, a backdrop styled with Tailwind's `backdrop:` variant, Escape as a `cancel` event, which the component turns into `onClose` or ignores while the dialog is not `dismissible` (the token reveal before its acknowledgement), and the inert page behind it. Nothing is injected, so the CSP decision above needs no exception.
+
+**Rejected:** Radix's Dialog, the shadcn/ui default, because its scroll lock (react-remove-scroll) injects a `<style>` element that `style-src 'self'` refuses. **Rejected:** a non-modal popover for confirmations, because a destructive action should hold the page until the owner answers.
+
+## The serial preview is a log view of our own, rendering only the rows in view
+
+Status: decided (#26)
+
+The plan settled on a log view instead of xterm.js (plan Key Decisions). `src/lib/log-buffer.ts` turns the preview's text into lines with their RPi time, reads SGR colour codes into styles, drops every other escape sequence, and lets a lone carriage return replace the current line; `src/components/serial-preview.tsx` renders the rows in view (fixed 20 px rows inside a spacer as tall as all of them) and follows the last row until the owner scrolls up. Colours are style properties set by React, which the CSP does not govern.
+
+**Rejected:** ansi_up or anser for the colours, because they produce HTML with `style` attributes, which needs `dangerouslySetInnerHTML` and which `style-src 'self'` refuses as inline style. **Rejected:** a virtual-list library (TanStack Virtual, react-window), because rows of one fixed height need only the arithmetic of the first row in view, and one dependency fewer ships to the browser. **Rejected:** keeping every line, because a board printing for hours would fill the tab's memory; the view keeps the newest 10 000 and the session log keeps everything.
+
+## The Boards grid places boards by the live board list, and an unplugged board stays in it
+
+Status: decided (#26)
+
+The grid's slots come from `GET /api/v1/slots`, which lists empty ones too, but which board sits in which slot comes from the board list the live layer keeps: a board's `slot` with an interface `present`. `board.removed` therefore no longer drops the board from the cached list: it marks its interfaces absent and asks for a refetch, so the list stays what `GET /api/v1/boards` answers (every board, `offline` ones included, [board.added and board.removed follow presence](boards.md#boardadded-and-boardremoved-follow-presence)), the slot shows `Empty` with the board as its last occupant, and the Board view's unplug check sees the board go the moment the event arrives. The same patches apply to a cached board detail.
+
+**Rejected:** the slot list's `boardId`, because no event patches it: a board plugged in would show only after the next refetch. **Rejected:** dropping the board on `board.removed` as the shell did, because the next refetch put it back as `offline`, so a slot flickered between empty and its last board.
+
+## A log download is assembled in the browser from the JSON pages of the owner's log route
+
+Status: decided (#26)
+
+**Download log** reads `GET /api/v1/leases/:id/session-log` page by page (1 MiB of data each) until `truncated` is false, writes one tab-separated line per entry (time, `rx` or `tx` or `--` for a marker, text), and saves the result as a `Blob`. The route stays the JSON read every client uses ([log reads answer JSON](api.md#log-reads-answer-json)), and a download needs no route of its own.
+
+**Rejected:** a `text/plain` download route, because the API keeps one shape for log reads, and the browser can build the file from the pages it already reads. **Rejected:** downloading the JSON as it is, because the owner opens the file in an editor, where one line per log line reads best.
+
+## Identify asks for its seconds, and the page remembers the blink
+
+Status: decided (#26)
+
+The Identify toggle sends `{ on: true, seconds: 60 }` instead of relying on the firmware's default, so the page knows when the blink ends without asking the board, and keeps each board's end in a store of the page, so the toggle stays right when the owner leaves the board's page and comes back. A lease or a cleanup ends a blink on the board, and the toggle forgets it as soon as the board is no longer `free`.
+
+**Rejected:** reading the blink state from the board, because only the idle firmware's heartbeat says it, and nothing sends it to the web UI.
+
+## The pages count down the deadline activity cannot move, not the idle one
+
+Status: decided (#26)
+
+The Boards, Board and Sessions views count down `hardExpiresAt` (or `until` for a long lease) and show the idle deadline, on the Board view, only as a time as last read. The lease engine moves the idle deadline on every activity of the agent (tunnel bytes, operations) and writes it at most every 30 s without an event; only an explicit renew sends `lease.renewed`. A countdown of it reached `expiring` on leases whose agents were busy.
+
+**Rejected:** an event for every activity write, because it would add an event every 30 s per active lease for a number the owner rarely needs to the second. **Rejected:** refetching the leases on a timer, which the live layer's decision rules out.
+

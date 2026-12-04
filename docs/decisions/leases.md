@@ -185,3 +185,11 @@ Status: decided (#32)
 Plan U32 says a failure of one board ends the whole lease with `board_error` and the board ID. An unplugged board ends its lease `board_removed` (and a different board in its slot `board_replaced`), as it does for a single-board lease, with `end.boardId` naming it; the other boards of the lease enter cleanup. `board_error` stays the end for a board that is present but fails (a power cycle that does not bring it back, a simulator that exits). One board's end reason does not depend on how many boards the lease holds.
 
 **Rejected:** `board_error` for an unplugged board of a multi-board lease, because the same event would end a lease with a different reason depending on its size, and clients would have to treat both as removal.
+
+## Joining the queue emits ticket.queued
+
+Status: decided (#26)
+
+A lease request that joins the queue emits `ticket.queued` with the ticket's ID, in the command that creates the ticket, so the owner's Queue view and the board list's queue lengths change as tickets arrive (plan U25), as they do when tickets leave. Like the other ticket events it carries the ticket's ID in the event row, so the ticket's owner and the farm owner see it. A request granted at once creates no ticket and emits none.
+
+**Rejected:** refetching the queue on a timer in the web UI, which the plan's live layer rules out, and which shows a new ticket only at the next poll.

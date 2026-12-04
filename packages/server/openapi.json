@@ -2471,6 +2471,21 @@
         },
         "additionalProperties": false
       },
+      "TicketList": {
+        "type": "object",
+        "properties": {
+          "tickets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ticket"
+            },
+            "description": "Tickets waiting in the queue, first in line first."
+          }
+        },
+        "required": [
+          "tickets"
+        ]
+      },
       "EventList": {
         "type": "object",
         "properties": {
@@ -2497,6 +2512,53 @@
       },
       "Event": {
         "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ticket.queued"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "ticketId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Ticket ID, opaque."
+                  }
+                },
+                "required": [
+                  "ticketId"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
           {
             "type": "object",
             "properties": {
@@ -3836,19 +3898,23 @@
         "properties": {
           "maxDuration": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 604800
           },
           "ticketTtl": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 3600
           },
           "leaseLimitPerToken": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 100
           },
           "starvationTimeout": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 86400
           }
         },
         "additionalProperties": false
@@ -3950,6 +4016,118 @@
           }
         },
         "additionalProperties": false
+      },
+      "SlotList": {
+        "type": "object",
+        "properties": {
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Slot"
+            },
+            "description": "Every slot the farm has recorded, by hub path, then port."
+          }
+        },
+        "required": [
+          "slots"
+        ]
+      },
+      "Slot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(usb\\d+|\\d+-\\d+(\\.\\d+)*):[1-9]\\d*$",
+            "description": "Slot: <hub USB path>:<port>, e.g. 1-2.1:3, or usb<bus>:<port> on a root hub, e.g. usb1:1."
+          },
+          "hub": {
+            "type": "object",
+            "properties": {
+              "vid": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{4}$"
+              },
+              "pid": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{4}$"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "vid",
+              "pid",
+              "path"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "usb3Twin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "USB path of the USB3 twin port, recorded for power control."
+          },
+          "power": {
+            "$ref": "#/components/schemas/SlotPower"
+          },
+          "boardId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "The board with an interface present in the slot now; null when empty."
+          }
+        },
+        "required": [
+          "id",
+          "hub",
+          "port",
+          "usb3Twin",
+          "power",
+          "boardId"
+        ]
+      },
+      "SlotPower": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "none",
+              "fake",
+              "uhubctl"
+            ]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "none",
+              "per-port",
+              "ganged"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "backend",
+          "verdict",
+          "state"
+        ],
+        "description": "Power backend, verification verdict, and current state of a slot."
       },
       "OpenApiDocument": {
         "type": "object",
@@ -4371,12 +4549,13 @@
             "schema": {
               "type": "string",
               "enum": [
-                "me"
+                "me",
+                "all"
               ],
-              "description": "Only the caller's own leases."
+              "description": "me (the default): only the caller's own leases. all: every owner's, for the farm owner only."
             },
             "required": false,
-            "description": "Only the caller's own leases.",
+            "description": "me (the default): only the caller's own leases. all: every owner's, for the farm owner only.",
             "name": "owner",
             "in": "query"
           },
@@ -4409,7 +4588,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The caller's newest leases (limit), oldest first. Not activity on any of them.",
+            "description": "The caller's newest leases (limit), or every owner's with owner=all, oldest first. Not activity on any of them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4876,6 +5055,102 @@
         }
       }
     },
+    "/api/v1/leases/{id}/session-log": {
+      "get": {
+        "operationId": "readSessionLog",
+        "summary": "Read the session log of any lease as the owner, ended leases included; never lease activity",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Lease ID, opaque."
+            },
+            "required": true,
+            "description": "Lease ID, opaque.",
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
+            },
+            "required": false,
+            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise.",
+            "name": "board",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "raw",
+                "lines"
+              ],
+              "default": "lines"
+            },
+            "required": false,
+            "name": "format",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/LogCursor"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "Absolute UTC time, ISO 8601 with Z."
+                }
+              ],
+              "description": "Start after this cursor, or at this time. Without it, the log starts at the beginning."
+            },
+            "required": false,
+            "description": "Start after this cursor, or at this time. Without it, the log starts at the beginning.",
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string."
+            },
+            "required": false,
+            "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string.",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from. Not activity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogRead"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tickets/{id}": {
       "get": {
         "operationId": "getTicket",
@@ -4979,6 +5254,77 @@
         "responses": {
           "200": {
             "description": "The ticket with its new heartbeatExpiresAt, or, once granted, with its leaseId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets": {
+      "get": {
+        "operationId": "listTickets",
+        "summary": "Every ticket waiting in the queue, in queue order",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Every ticket waiting in the queue, first in line first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{id}/remove": {
+      "post": {
+        "operationId": "removeTicket",
+        "summary": "Remove any ticket from the queue as the owner",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "Ticket ID, opaque."
+            },
+            "required": true,
+            "description": "Ticket ID, opaque.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket, cancelled by owner; a granted ticket unchanged, with its leaseId.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5788,6 +6134,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IdentifyResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/slots": {
+      "get": {
+        "operationId": "listSlots",
+        "summary": "Every hub slot the farm has recorded, empty ones included, with its power and the board in it",
+        "x-boardyard-scope": "owner",
+        "responses": {
+          "200": {
+            "description": "Every recorded slot by hub path, then port, with the board present in it now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlotList"
                 }
               }
             }

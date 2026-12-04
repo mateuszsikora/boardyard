@@ -1,0 +1,644 @@
+// @vitest-environment jsdom
+// The views of plan U25, rendered with React into jsdom on a memory history, against a fake farm behind `fetch` and
+// fake event and preview sockets: what the owner sees and what each action sends.
+
+import type { Board, BoardDetail, FarmEvent, Slot, Token } from "@boardyard/shared";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LiveSocket } from "../src/api/live.ts";
+import { PREVIEW_GIVE_UP, PreviewConnection } from "../src/api/preview.ts";
+import { createWebApp } from "../src/app.ts";
+import { describePreview, SerialPreview } from "../src/components/serial-preview.tsx";
+import { LogBuffer } from "../src/lib/log-buffer.ts";
+
+// Each test renders the whole app in jsdom; while the rest of the suite runs in parallel that may take seconds.
+vi.setConfig({ testTimeout: 30_000 });
+
+const NOW = "2026-12-03T10:00:00.000Z";
+
+/** A socket the test opens and sends to by hand. */
+class FakeSocket implements LiveSocket {
+  onopen: LiveSocket["onopen"] = null;
+  onmessage: LiveSocket["onmessage"] = null;
+  onclose: LiveSocket["onclose"] = null;
+  onerror: LiveSocket["onerror"] = null;
+  closed = false;
+  /** What the page would write to the socket: the views never write, so a test can check it stays empty. */
+  readonly send = vi.fn();
+  readonly url: string;
+  constructor(url = "") {
+    this.url = url;
+  }
+  open() {
+    this.onopen?.({});
+  }
+  /** A frame from the server. */
+  deliver(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+function slot(port: number): Slot {
+  return {
+    id: `1-1:${port}`,
+    hub: { vid: "1a86", pid: "8091", path: "1-1" },
+    port,
+    usb3Twin: null,
+    power: { backend: "none", verdict: "unverified", state: "unknown" },
+    boardId: null,
+  };
+}
+
+function board(id: string, port: number, extra: Partial<Board> = {}): Board {
+  return {
+    id,
+    family: "esp",
+    chip: "esp32c6",
+    status: "free",
+    unavailableReason: null,
+    fingerprint: { kind: "mac", value: `mac-${id}` },
+    slot: `1-1:${port}`,
+    interfaces: [
+      {
+        type: "usb-serial-jtag",
+        slot: `1-1:${port}`,
+        vid: "303a",
+        pid: "1001",
+        serial: null,
+        tty: `/dev/ttyACM${port}`,
+        present: true,
+      },
+    ],
+    recoverable: false,
+    capabilities: {
+      serial: true,
+      reset: true,
+      bootloader: true,
+      flash: true,
+      power: false,
+      power_cycle: "emulated",
+      jtag: false,
+      efuse_writable: false,
+    },
+    power: { backend: "none", verdict: "unverified", state: "unknown" },
+    tags: [],
+    note: null,
+    flashSize: 4_194_304,
+    holder: null,
+    queueLength: 0,
+    health: {
+      flashWear: { estimatedPercent: 0.01, ratedCycles: 100_000, lowerBound: true },
+      lastVerify: null,
+      lastSelfTest: null,
+      lastDeepTest: null,
+      odometer: {
+        scope: "fingerprint",
+        since: NOW,
+        leases: 3,
+        leasedSeconds: 5400,
+        poweredSeconds: 7200,
+        flashWrites: 4,
+        eraseCycles: 2,
+        cleanups: 3,
+        resets: 6,
+        powerCycles: 0,
+        failures: { verify: 1 },
+      },
+    },
+    ...extra,
+  };
+}
+
+const LEASED = board("c6-a1b2c3", 1, {
+  status: "leased",
+  unavailableReason: { code: "leased", message: "Leased by laptop-claude." },
+  holder: {
+    owner: { kind: "token", name: "laptop-claude" },
+    leaseId: "l-1",
+    mode: "normal",
+    since: NOW,
+    idleExpiresAt: "2099-01-01T00:00:00.000Z",
+    hardExpiresAt: "2099-01-01T01:00:00.000Z",
+    until: null,
+  },
+});
+
+const TOKEN: Token = {
+  id: "t-1",
+  name: "laptop-claude",
+  start: "by_abc",
+  createdAt: NOW,
+  lastUsedAt: NOW,
+  lastIp: "192.168.1.30",
+  expiresAt: null,
+  activeLeases: ["l-1", "l-2"],
+};
+
+type Request = { method: string; path: string; body: unknown };
+
+/** A farm of seven slots on one hub with boards in ports 1, 2 and 5, answering the routes the views call. */
+function fakeFarm() {
+  const state = {
+    slots: [1, 2, 3, 4, 5, 6, 7].map(slot),
+    boards: [LEASED, board("c6-d4e5f6", 2), board("c3-2f0e35", 5, { chip: "esp32c3" })],
+    requests: [] as Request[],
+  };
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://boardyard.local");
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    state.requests.push({ method, path: url.pathname, body });
+    const path = url.pathname;
+    if (path === "/api/v1/first-run") return json(200, { needed: false });
+    if (path === "/api/v1/auth/get-session") {
+      return json(200, {
+        user: { id: "u-1", email: "owner@example.com", name: "Owner" },
+        session: { expiresAt: "2099-01-02T10:00:00.000Z" },
+      });
+    }
+    if (path === "/api/v1/boards") return json(200, { boards: state.boards });
+    if (path === "/api/v1/slots") return json(200, { slots: state.slots });
+    const detail = /^\/api\/v1\/boards\/([^/]+)$/.exec(path);
+    if (detail) {
+      const found = state.boards.find((each) => each.id === detail[1]);
+      return found === undefined
+        ? json(404, { error: { code: "not_found", message: `No board ${detail[1]}.`, retryable: false, hint: "" } })
+        : json(200, { ...found, recentLeases: [] } satisfies BoardDetail);
+    }
+    const release = /^\/api\/v1\/leases\/([^/]+)\/force-release$/.exec(path);
+    if (release && method === "POST") {
+      return json(200, {
+        id: release[1],
+        state: "ended",
+        mode: "normal",
+        owner: { kind: "token", name: "laptop-claude" },
+        label: null,
+        ticketId: null,
+        boards: ["c6-a1b2c3"],
+        createdAt: NOW,
+        idleExpiresAt: null,
+        hardExpiresAt: null,
+        until: null,
+        ended: { reason: "revoked_by_user", detail: "force_release", boardId: null, at: NOW },
+      });
+    }
+    if (path === "/api/v1/tokens" && method === "GET") return json(200, { tokens: [TOKEN] });
+    if (path === "/api/v1/tokens" && method === "POST") {
+      return json(200, {
+        token: { ...TOKEN, id: "t-2", name: (body as { name: string }).name, activeLeases: [] },
+        key: `by_${"a".repeat(64)}`,
+        servers: ["http://boardyard.local", "http://192.168.1.20"],
+        configCommand: "mkdir -p ~/.config/boardyard && printf … > ~/.config/boardyard/config.toml",
+      });
+    }
+    if (path === `/api/v1/tokens/${TOKEN.id}` && method === "DELETE") {
+      return json(200, { token: TOKEN, endedLeases: TOKEN.activeLeases, cancelledTickets: [] });
+    }
+    const action = /^\/api\/v1\/boards\/([^/]+)\/(clean|identify)$/.exec(path);
+    if (action && method === "POST") {
+      const found = state.boards.find((each) => each.id === action[1]) as Board;
+      if (action[2] === "clean") return json(200, { ...found, status: "cleaning" });
+      const on = (body as { on: boolean }).on;
+      return json(200, { boardId: found.id, identify: on ? "on" : "off", led: "auto", slot: found.slot });
+    }
+    return json(404, {
+      error: { code: "not_found", message: `No route ${method} ${path}.`, retryable: false, hint: "" },
+    });
+  });
+  return { state, fetch };
+}
+
+let eventId = 1;
+function event(type: string, data: unknown): FarmEvent {
+  return { id: String(eventId++), at: NOW, level: "info", type, data } as FarmEvent;
+}
+
+type Page = {
+  container: HTMLElement;
+  root: Root;
+  live: FakeSocket[];
+  previews: FakeSocket[];
+  farm: ReturnType<typeof fakeFarm>;
+};
+
+const pages: Page[] = [];
+
+/** Renders the app at `path` against a fake farm. */
+async function render(path: string): Promise<Page> {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  window.scrollTo = () => {};
+  const farm = fakeFarm();
+  vi.stubGlobal("fetch", farm.fetch);
+  const live: FakeSocket[] = [];
+  const previews: FakeSocket[] = [];
+  const { router, queryClient } = createWebApp({
+    history: createMemoryHistory({ initialEntries: [path] }),
+    connect: () => {
+      const socket = new FakeSocket();
+      live.push(socket);
+      return socket;
+    },
+    connectPreview: (url) => {
+      const socket = new FakeSocket(url);
+      previews.push(socket);
+      return socket;
+    },
+  });
+  queryClient.setDefaultOptions({ queries: { retry: false } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(RouterProvider, { router })));
+  });
+  const page = { container, root, live, previews, farm };
+  pages.push(page);
+  return page;
+}
+
+/** Polls the page until `check` holds, for what React renders after a promise or a timer. Not on Date, which a test fakes. */
+async function until(check: () => boolean, timeoutMs = 5000): Promise<void> {
+  const end = performance.now() + timeoutMs;
+  while (!check()) {
+    if (performance.now() > end) throw new Error(`condition not met; page: ${document.body.textContent}`);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
+function button(scope: ParentNode, text: string): HTMLButtonElement {
+  const found = [...scope.querySelectorAll("button")].find((each) => each.textContent?.trim() === text);
+  if (found === undefined) throw new Error(`no button "${text}" in: ${scope.textContent}`);
+  return found;
+}
+
+async function click(element: HTMLElement): Promise<void> {
+  await act(async () => element.click());
+}
+
+/** Delivers `frame` on the live socket. */
+async function live(page: Page, frame: FarmEvent): Promise<void> {
+  const socket = page.live.at(-1);
+  if (socket === undefined) throw new Error("no live socket");
+  await act(async () => socket.deliver(frame));
+}
+
+/** Changes a board's status on the fake farm and sends its `board.status`, so a refetch reads the same. */
+async function setStatus(page: Page, boardId: string, status: Board["status"]): Promise<void> {
+  const found = page.farm.state.boards.find((each) => each.id === boardId) as Board;
+  const previous = found.status;
+  found.status = status;
+  await live(page, event("board.status", { boardId, status, previous, unavailableReason: null }));
+}
+
+beforeEach(() => {
+  eventId = 1;
+});
+
+afterEach(async () => {
+  for (const page of pages.splice(0)) {
+    await act(async () => page.root.unmount());
+    page.container.remove();
+  }
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("the Boards view", () => {
+  it("renders the hub's seven slots and shows an empty slot as empty", async () => {
+    const page = await render("/");
+    await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    const cards = [...page.container.querySelectorAll<HTMLElement>("[data-slot-id]")];
+    expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
+      "Port 1",
+      "Port 2",
+      "Port 3",
+      "Port 4",
+      "Port 5",
+      "Port 6",
+      "Port 7",
+    ]);
+    const empty = cards.filter((card) => card.dataset.empty === "true").map((card) => card.dataset.slotId);
+    expect(empty).toEqual(["1-1:3", "1-1:4", "1-1:6", "1-1:7"]);
+    expect(cards[2]?.textContent).toContain("Empty");
+    const leased = cards[0] as HTMLElement;
+    expect(leased.textContent).toContain("c6-a1b2c3");
+    expect(leased.textContent).toContain("esp32c6");
+    expect(leased.querySelector("[data-status]")?.getAttribute("data-status")).toBe("leased");
+    expect(leased.querySelector("[data-field=holder]")?.textContent).toMatch(
+      /^laptop-claude · ends in \d+:\d\d:\d\d at most$/,
+    );
+    expect(leased.textContent).toContain("power: unverified");
+    expect(cards[4]?.textContent).toContain("esp32c3");
+  });
+
+  it("marks the statuses that need attention", async () => {
+    const page = await render("/");
+    await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    await setStatus(page, "c3-2f0e35", "tainted");
+    const badge = () => page.container.querySelector('[data-slot-id="1-1:5"] [data-status]');
+    await until(() => badge()?.getAttribute("data-status") === "tainted");
+    expect(badge()?.getAttribute("data-attention")).toBe("true");
+    expect(page.container.querySelector('[data-slot-id="1-1:2"] [data-status]')?.hasAttribute("data-attention")).toBe(
+      false,
+    );
+  });
+
+  it("force releases a lease only after confirmation", async () => {
+    const page = await render("/");
+    await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    const card = page.container.querySelector<HTMLElement>('[data-slot-id="1-1:1"]') as HTMLElement;
+    await click(button(card, "Force release"));
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    expect(dialog.textContent).toContain("revoked_by_user");
+    expect(page.farm.state.requests.some((each) => each.path.endsWith("/force-release"))).toBe(false);
+    await click(button(dialog, "Force release"));
+    await until(() => page.farm.state.requests.some((each) => each.path === "/api/v1/leases/l-1/force-release"));
+    expect(page.farm.state.requests.find((each) => each.path.endsWith("/force-release"))?.method).toBe("POST");
+    await until(() => document.querySelector("dialog[open]") === null);
+  });
+});
+
+describe("the Board view", () => {
+  it("runs the chosen cleanup on a free board and shows cleaning, then free", async () => {
+    const page = await render("/boards/c6-d4e5f6");
+    await until(() => page.container.textContent?.includes("Cleanup by hand") === true);
+    const select = page.container.querySelector<HTMLSelectElement>("select[aria-label=Cleanup]") as HTMLSelectElement;
+    await act(async () => {
+      select.value = "reset";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button(page.container, "Run cleanup"));
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    await click(button(dialog, "Clean"));
+    await until(() => page.farm.state.requests.some((each) => each.path.endsWith("/clean")));
+    expect(page.farm.state.requests.find((each) => each.path.endsWith("/clean"))?.body).toEqual({ mode: "reset" });
+
+    const status = () => page.container.querySelector("header [data-status]")?.getAttribute("data-status");
+    await setStatus(page, "c6-d4e5f6", "cleaning");
+    await until(() => status() === "cleaning");
+    await setStatus(page, "c6-d4e5f6", "free");
+    await until(() => status() === "free");
+  });
+
+  it("toggles identify: blinking after the first click, off after the second or when the blink ends", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
+    const page = await render("/boards/c6-d4e5f6");
+    await until(() => page.container.querySelector("[data-identify]") !== null);
+    await click(button(page.container, "Identify"));
+    await until(() => page.container.querySelector("[data-identify=on]") !== null);
+    expect(page.container.textContent).toContain("Blinking, 1:00 left");
+    expect(page.farm.state.requests.find((each) => each.path.endsWith("/identify"))?.body).toEqual({
+      on: true,
+      seconds: 60,
+    });
+
+    await click(button(page.container, "Stop blinking"));
+    await until(() => page.container.querySelector("[data-identify=off]") !== null);
+    expect(page.farm.state.requests.filter((each) => each.path.endsWith("/identify")).at(-1)?.body).toEqual({
+      on: false,
+    });
+
+    // On again once the button takes clicks (it is disabled while a request runs), then the blink's 60 s pass: the
+    // toggle turns itself off.
+    await until(() => !button(page.container, "Identify").disabled);
+    await click(button(page.container, "Identify"));
+    await until(() => page.container.querySelector("[data-identify=on]") !== null);
+    vi.setSystemTime(new Date(new Date(NOW).getTime() + 61_000));
+    // The page reads the clock once a second; a loaded machine may take longer.
+    await until(() => page.container.querySelector("[data-identify=off]") !== null, 10_000);
+  });
+
+  it("lights the board's port up when it is unplugged during the unplug check", async () => {
+    const page = await render("/boards/c3-2f0e35");
+    await until(() => page.container.querySelector("[data-port]") !== null);
+    const mine = () => page.container.querySelector<HTMLElement>("[data-mine]");
+    expect(mine()?.dataset.port).toBe("5");
+    expect(page.container.querySelectorAll("[data-port]")).toHaveLength(7);
+    await click(button(page.container, "Unplug check"));
+    expect(mine()?.dataset.found).toBeUndefined();
+    const started = performance.now();
+    await live(page, event("board.removed", { boardId: "c3-2f0e35" }));
+    await until(() => mine()?.dataset.found === "true", 1000);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(page.container.querySelector("[data-unplug=found]")?.textContent).toContain("disappeared from port 5");
+  });
+
+  it("shows a placeholder instead of the preview for a board that is not plugged in", async () => {
+    const page = await render("/boards/c3-2f0e35");
+    await until(() => page.container.querySelector("[role=log]") !== null);
+    expect(page.previews.at(-1)?.url).toBe("ws://localhost:3000/api/v1/boards/c3-2f0e35/preview");
+    await live(page, event("board.removed", { boardId: "c3-2f0e35" }));
+    await until(() => page.container.querySelector("[data-testid=preview-placeholder]") !== null);
+    expect(page.previews.at(-1)?.closed).toBe(true);
+  });
+});
+
+describe("the Tokens view", () => {
+  it("shows a new token once and closes only after the owner says it is saved", async () => {
+    const page = await render("/tokens");
+    await until(() => page.container.querySelector("[data-token=laptop-claude]") !== null);
+    await click(button(page.container, "New token"));
+    const dialog = () => document.querySelector("dialog[open]") as HTMLElement;
+    const name = dialog().querySelector<HTMLInputElement>("input[name=name]") as HTMLInputElement;
+    name.value = "ci runner";
+    await act(async () => dialog().querySelector("form")?.requestSubmit());
+    expect(dialog().querySelector("[role=alert]")?.textContent).toContain("Not a token name");
+    expect(page.farm.state.requests.some((each) => each.method === "POST")).toBe(false);
+
+    name.value = "ci-runner";
+    await act(async () => dialog().querySelector("form")?.requestSubmit());
+    await until(() => document.querySelector("[data-testid=token-reveal]") !== null);
+    expect(page.farm.state.requests.find((each) => each.method === "POST")?.body).toEqual({ name: "ci-runner" });
+    const reveal = dialog();
+    expect(reveal.querySelector<HTMLInputElement>("input[aria-label=Token]")?.value).toBe(`by_${"a".repeat(64)}`);
+    expect(reveal.textContent).toContain("~/.config/boardyard/config.toml");
+    // Neither Escape nor a close button ends the reveal before the acknowledgement.
+    expect(reveal.querySelector("button[aria-label=Close]")).toBeNull();
+    await act(async () => reveal.dispatchEvent(new Event("cancel", { cancelable: true })));
+    expect(document.querySelector("[data-testid=token-reveal]")).not.toBeNull();
+    const close = button(reveal, "Close");
+    expect(close.disabled).toBe(true);
+    await click(reveal.querySelector<HTMLInputElement>("input[type=checkbox]") as HTMLInputElement);
+    expect(close.disabled).toBe(false);
+    await click(close);
+    await until(() => document.querySelector("dialog[open]") === null);
+  });
+
+  it("says how many active leases a revocation ends before it revokes", async () => {
+    const page = await render("/tokens");
+    await until(() => page.container.querySelector("[data-token=laptop-claude]") !== null);
+    await click(button(page.container, "Revoke"));
+    const dialog = document.querySelector("dialog[open]") as HTMLElement;
+    expect(dialog.querySelector("[data-testid=revoke-leases]")?.textContent).toBe("It ends 2 active leases");
+    expect(page.farm.state.requests.some((each) => each.method === "DELETE")).toBe(false);
+    await click(button(dialog, "Revoke"));
+    await until(() => page.farm.state.requests.some((each) => each.method === "DELETE"));
+    expect(page.farm.state.requests.find((each) => each.method === "DELETE")?.path).toBe("/api/v1/tokens/t-1");
+  });
+});
+
+describe("the serial preview", () => {
+  it("stops after sockets that never open, says so, and starts again on Retry", async () => {
+    const buffer = new LogBuffer();
+    const sockets: FakeSocket[] = [];
+    const connection = new PreviewConnection({
+      boardId: "c6-gone00",
+      buffer,
+      retryDelaysMs: [1],
+      connect: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        // Refused before the upgrade: the browser reports a close without opening.
+        setTimeout(() => socket.onclose?.({ code: 1006, reason: "" }), 0);
+        return socket;
+      },
+    });
+    connection.start();
+    await until(() => connection.snapshot().connection === "ended");
+    expect(sockets).toHaveLength(PREVIEW_GIVE_UP);
+    expect(describePreview(connection.snapshot())).toBe(
+      "The preview stopped: the server refused it or did not answer.",
+    );
+    connection.retry();
+    await until(() => connection.snapshot().connection === "ended" && sockets.length === 2 * PREVIEW_GIVE_UP);
+    connection.stop();
+  });
+
+  it("keeps the rows in view where they are while paused and the oldest lines are dropped", async () => {
+    const { container, frame } = await preview(40);
+    const log = container.querySelector<HTMLElement>("[role=log]") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(log, "clientHeight", { configurable: true, get: () => 200 });
+    Object.defineProperty(log, "scrollHeight", { configurable: true, get: () => 40 * 20 + 1000 });
+    Object.defineProperty(log, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    await frame(Array.from({ length: 30 }, (_, i) => `line ${i + 1}\n`).join(""));
+    top = 300;
+    await act(async () => log.dispatchEvent(new Event("scroll")));
+    expect(log.dataset.follow).toBe("false");
+    // 20 more lines: the buffer keeps 40, so the 10 oldest go, and the view moves up by 10 rows.
+    await frame(Array.from({ length: 20 }, (_, i) => `line ${i + 31}\n`).join(""));
+    expect(top).toBe(100);
+  });
+
+  async function preview(maxLines?: number) {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const buffer = new LogBuffer({ notifyMs: 0, ...(maxLines === undefined ? {} : { maxLines }) });
+    const sockets: FakeSocket[] = [];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const connect = (url: string) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    };
+    await act(async () => root.render(createElement(SerialPreview, { boardId: "c6-d4e5f6", buffer, connect })));
+    pages.push({ container, root, live: [], previews: sockets, farm: fakeFarm() });
+    const socket = sockets[0] as FakeSocket;
+    await act(async () => socket.open());
+    const frame = async (text: string) => {
+      await act(async () => socket.deliver({ type: "data", at: NOW, text }));
+      await act(async () => buffer.flush());
+    };
+    return { container, buffer, socket, frame };
+  }
+
+  it("shows ESP-IDF colours without escape characters and redraws a \\r progress line in place", async () => {
+    const { container, socket, frame } = await preview();
+    await act(async () => socket.deliver({ type: "source", source: "console", reason: null }));
+    expect(container.querySelector("[data-testid=preview-status]")?.textContent).toContain("read from its port");
+    await frame("\u001b[0;32mI (290) cpu_start: Starting scheduler.\u001b[0m\r\n\u001b[0;33mW (300) wifi");
+    await frame(": no AP\u001b[0m\r\n");
+    await frame("Writing at 0x00010000 (10 %)\r");
+    await frame("Writing at 0x00020000 (60 %)\r");
+    await frame("Writing at 0x00030000 (100 %)\r\nDone.\r\n");
+    const rows = [...container.querySelectorAll("[data-line]")];
+    const texts = rows.map((row) => row.lastElementChild?.textContent);
+    expect(texts).toEqual([
+      "I (290) cpu_start: Starting scheduler.",
+      "W (300) wifi: no AP",
+      "Writing at 0x00030000 (100 %)",
+      "Done.",
+    ]);
+    expect(container.textContent).not.toContain("\u001b");
+    expect(container.textContent).not.toContain("[0;32m");
+    const green = rows[0]?.lastElementChild?.firstElementChild as HTMLElement;
+    expect(green.style.color).toBe("rgb(13, 188, 121)");
+    const yellow = rows[1]?.lastElementChild?.firstElementChild as HTMLElement;
+    expect(yellow.style.color).toBe("rgb(229, 229, 16)");
+    expect(yellow.textContent).toBe("W (300) wifi: no AP");
+  });
+
+  it("pauses autoscroll while scrolled up, keeps taking lines, and resumes at the bottom", async () => {
+    const { container, frame } = await preview();
+    const log = container.querySelector<HTMLElement>("[role=log]") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(log, "clientHeight", { configurable: true, get: () => 200 });
+    Object.defineProperty(log, "scrollHeight", {
+      configurable: true,
+      get: () => container.querySelectorAll("[data-line]").length * 20 + 1000,
+    });
+    Object.defineProperty(log, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    const lines = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => `line ${from + i}\n`).join("");
+    await frame(lines(1, 30));
+    expect(log.dataset.follow).toBe("true");
+    expect(top).toBeGreaterThan(0);
+
+    // The owner scrolls up: autoscroll stops, and new lines arrive without moving the view.
+    top = 0;
+    await act(async () => log.dispatchEvent(new Event("scroll")));
+    expect(log.dataset.follow).toBe("false");
+    await frame(lines(31, 5));
+    expect(top).toBe(0);
+    expect(button(container, "5 new lines, resume autoscroll")).toBeDefined();
+
+    // Back at the bottom: autoscroll resumes.
+    top = log.scrollHeight - log.clientHeight;
+    await act(async () => log.dispatchEvent(new Event("scroll")));
+    expect(log.dataset.follow).toBe("true");
+    await frame(lines(36, 1));
+    expect(top).toBe(log.scrollHeight);
+    expect([...container.querySelectorAll("button")].some((each) => each.textContent?.includes("resume"))).toBe(false);
+  });
+
+  it("finds lines with the search and never writes to the socket", async () => {
+    const { container, socket, frame } = await preview();
+    await frame("boot ok\nheartbeat 1\nheartbeat 2\nidle\n");
+    const search = container.querySelector<HTMLInputElement>("input[type=search]") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(search, "HEARTBEAT");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([...container.querySelectorAll("[data-line] mark")].map((each) => each.textContent)).toEqual([
+      "heartbeat",
+      "heartbeat",
+    ]);
+    expect(container.querySelector("[data-testid=preview-matches]")?.textContent).toBe("2 of 4 lines");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+});

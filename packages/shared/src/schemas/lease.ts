@@ -179,7 +179,10 @@ export const DEFAULT_LEASE_LIST = 100;
 /** Query of `GET /leases`: the newest `limit` leases that match, answered oldest first. */
 export const LeaseListQuerySchema = z
   .strictObject({
-    owner: z.enum(["me"]).optional().describe("Only the caller's own leases."),
+    owner: z
+      .enum(["me", "all"])
+      .optional()
+      .describe("me (the default): only the caller's own leases. all: every owner's, for the farm owner only."),
     active: z
       .enum(["true", "false"])
       .transform((value) => value === "true")

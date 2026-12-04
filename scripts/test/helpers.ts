@@ -56,7 +56,7 @@ export function makeRepo(files: Record<string, string> = {}, opts: { branch?: st
   git("init", "-q", "-b", opts.branch ?? "main");
   git("config", "commit.gpgsign", "false");
   cpSync(join(REPO, "docs"), join(root, "docs"), { recursive: true });
-  for (const f of ["AGENTS.md", "CONTRIBUTING.md", ".github/pull_request_template.md"]) {
+  for (const f of ["AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", ".github/pull_request_template.md"]) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     cpSync(join(REPO, f), join(root, f));
   }

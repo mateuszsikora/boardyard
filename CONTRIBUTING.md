@@ -12,6 +12,8 @@ Everything committed and everything sent to GitHub (issues, branch names, commit
 
 Each implementation unit of [the plan](docs/plan.md) has one issue, titled like its future pull request with the unit ID at the end, for example `feat(server): lease engine (U9)`, and filed under its milestone (`M1: Core without UI`, `M2: Human v1`, `M3: Agent v1 and 1.0`). The issue body copies the unit: goal, files, approach, test scenarios and verification.
 
+A bug is reported with the bug report form (`.github/ISSUE_TEMPLATE/bug_report.yml`), which asks for the versions, the hardware and the logs. A vulnerability is reported privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+
 ## Branches
 
 `<type>/<issue>-<slug>`, or `<type>/<slug>` when no issue fits:
@@ -60,7 +62,7 @@ Pull requests are merged with **squash** only, so `main` gets one commit per pul
 - one commit: the squash commit is that commit, subject and body unchanged; the pull request title is not used;
 - several commits: the pull request title becomes the subject (GitHub appends ` (#N)`), and the body lists every commit message.
 
-So every commit message reaches `main` and the changelog. GitHub also offers merge commits and rebase merging on this repository, and its merge button may default to a merge commit: choose "Squash and merge".
+So every commit message reaches `main` and the changelog. Merge commits and rebase merging are turned off in the repository's settings, so the merge button offers only "Squash and merge".
 
 ## Attribution
 

@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in the farm, the by CLI, the MCP server or the web UI does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Quote error messages verbatim.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The commands or requests, in order, for example `by run --chip esp32s3 build/ --capture 10s --json`.
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: Server version
+      description: "`docker exec boardyard boardyard admin status`, `GET /api/version`, or the image tag in `docker-compose.yml` (or `BOARDYARD_IMAGE` in `.env`) when the server does not start"
+    validations:
+      required: true
+  - type: input
+    id: client-version
+    attributes:
+      label: by version
+      description: "`by --version`, if the CLI or the MCP server is involved"
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Host, hub and boards
+      description: The host (for example Raspberry Pi 4, Raspberry Pi OS Lite 64-bit), the USB hub, and the boards involved with their chip and interface (UART bridge, USB-Serial/JTAG, USB CDC).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant part of `docker compose logs boardyard`, and the board's serial output if it matters. Remove tokens first.
+      render: text

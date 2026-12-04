@@ -24,7 +24,7 @@ export const TOOLS: readonly Tool[] = [...farmTools, ...leaseTools, ...boardTool
 /** What the server tells the agent about itself when it connects. */
 export const INSTRUCTIONS = `boardyard: lease real ESP dev boards of a shared farm, flash them, and read their serial output.
 Typical flow: list_boards, build your firmware, acquire (lease or ticket; wait_ticket for a ticket), flash with capture, read_serial from the returned logCursor, reset, open_tunnel for esptool or idf.py, and always release when done.
-A lease ends after its idleTimeout without a call that names it; this server never renews it in the background, so call renew before a long build.
+A lease ends after its idleTimeout without activity (a call that names it, or bytes through its tunnel while a tool is connected), and after maxDuration (2 hours by default) however active; this server never renews it in the background, so call renew before a long build.
 Errors are JSON bodies {"error": {code, message, reason, retryable, hint}}: do not retry when retryable is false, e.g. lease_ended with reason revoked_by_user or tainted.
 After a restart, find your leases again with list_my_leases.`;
 

@@ -14,6 +14,7 @@ The farm has one account, the owner's, created once on a fresh install, and agen
 - [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi; start here to set up a farm.
 - [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root).
 - [Hardware checklist](docs/guides/hardware-checklist.md): the checks on real boards that close each milestone, and their results.
+- [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, to paste into its `CLAUDE.md` or install as the skill `skills/boardyard`.
 - [Development guide](docs/guides/development.md): setting up a working copy, the commands, CI, releases.
 - [Contributing](CONTRIBUTING.md): branches, commits, pull requests and merging.
 - [AGENTS.md](AGENTS.md): instructions for coding agents working on this repository.

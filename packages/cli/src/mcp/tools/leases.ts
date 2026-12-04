@@ -1,6 +1,6 @@
 // The lease tools of `by mcp` (plan U33, KTD19): acquire, wait_ticket, get_lease, list_my_leases, renew and release.
 // `acquire` waits a bounded time and returns a lease or a ticket; the session heartbeats a ticket it created while
-// the agent keeps calling tools, and nothing renews a lease but the agent's own calls. Documented in
+// the agent keeps calling tools, and nothing renews a lease but the agent's own calls and its tunnel traffic. Documented in
 // docs/features/mcp-user.md.
 
 import { randomUUID } from "node:crypto";
@@ -57,7 +57,7 @@ const LeaseArgsSchema = z.strictObject({ leaseId: LeaseIdSchema });
 
 const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one board per entry of \`items\`, all at once (address them with \`board\` in the per-board tools then).
 
-Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without a call that names it (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
+Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without activity, that is a call that names it or bytes through its tunnel while a tool is connected (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
 
 When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists what the farm has and the closest boards.`;
 

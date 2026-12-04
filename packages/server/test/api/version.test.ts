@@ -24,7 +24,10 @@ describe("GET /api/version", () => {
     const res = await app().request("/api/version");
     expect(res.status).toBe(200);
     const body = VersionResponseSchema.parse(await res.json());
-    expect(body).toEqual({ server: SERVER_VERSION, apis: ["v1"], clients: { min: "0.0.0", below: "0.1.0-0" } });
+    // The range ends before the server's next minor, so the expected value follows the version being released.
+    const [major, minor] = SERVER_VERSION.split(".").map(Number);
+    const below = `${major}.${Number(minor) + 1}.0-0`;
+    expect(body).toEqual({ server: SERVER_VERSION, apis: ["v1"], clients: { min: "0.0.0", below } });
     expect(isServerCompatible(body, SERVER_VERSION)).toBe(true);
   });
 

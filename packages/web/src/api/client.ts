@@ -7,6 +7,8 @@ import {
   type Account,
   API_BASE_PATH,
   AUTH_BASE_PATH,
+  type BackupPreview,
+  BackupPreviewSchema,
   type Board,
   type BoardDetail,
   BoardDetailSchema,
@@ -21,6 +23,8 @@ import {
   ErrorBodySchema,
   type FirstRunRequest,
   FirstRunResponseSchema,
+  type FirstRunRestoreResult,
+  FirstRunRestoreResultSchema,
   type FirstRunStatus,
   FirstRunStatusSchema,
   type FlashTestResult,
@@ -149,6 +153,13 @@ export const SessionSchema = z.object({
 });
 export type Session = z.infer<typeof SessionSchema>;
 
+/**
+ * The backup file as far as the UI reads it: the rest is kept as the server sent it (a loose object), so the saved
+ * file is the server's own, whatever its schema version.
+ */
+const BackupFileSchema = z.looseObject({ format: z.string(), exportedAt: z.string() });
+export type BackupFile = z.infer<typeof BackupFileSchema>;
+
 /** The answer of sign-in: Better Auth's, of which the UI reads only the user. */
 const SignInResultSchema = z.object({ user: z.object({ id: z.string(), email: z.string(), name: z.string() }) });
 
@@ -170,6 +181,16 @@ export const api = {
   /** Creates the owner account; the answer's cookie signs the browser in. */
   async completeFirstRun(body: FirstRunRequest): Promise<Account> {
     return (await request("POST", `${API_BASE_PATH}/first-run`, FirstRunResponseSchema, { body })).user;
+  },
+
+  /** What restoring `backup` in place of the first run would write; writes nothing. */
+  previewFirstRunRestore(backup: unknown): Promise<BackupPreview> {
+    return request("POST", `${API_BASE_PATH}/first-run/restore/preview`, BackupPreviewSchema, { body: backup });
+  },
+
+  /** Restores `backup` on an empty install, its owner account included; the browser is not signed in. */
+  restoreFirstRun(backup: unknown): Promise<FirstRunRestoreResult> {
+    return request("POST", `${API_BASE_PATH}/first-run/restore`, FirstRunRestoreResultSchema, { body: backup });
   },
 
   async signIn(body: { email: string; password: string }): Promise<Account> {
@@ -268,6 +289,21 @@ export const api = {
 
   updateHostSettings(body: HostSettingsUpdate): Promise<HostStatus> {
     return request("PATCH", `${API_BASE_PATH}/settings/host`, HostStatusSchema, { body });
+  },
+
+  /** The backup file as the server wrote it, unchanged, so the browser saves exactly that. */
+  exportBackup(options: CallOptions = {}): Promise<BackupFile> {
+    return request("GET", `${API_BASE_PATH}/backup`, BackupFileSchema, options);
+  },
+
+  /** What importing `backup` into this farm would change; writes nothing. */
+  previewBackupImport(backup: unknown): Promise<BackupPreview> {
+    return request("POST", `${API_BASE_PATH}/backup/preview`, BackupPreviewSchema, { body: backup });
+  },
+
+  /** Merges `backup` into this farm; the account and active leases stay as they are. */
+  importBackup(backup: unknown): Promise<BackupPreview> {
+    return request("POST", `${API_BASE_PATH}/backup/import`, BackupPreviewSchema, { body: backup });
   },
 
   /** An owner board action without a body: `retry`, `rebaseline`, `enable` or `disable`. */

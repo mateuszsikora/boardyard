@@ -22,7 +22,7 @@ On a fresh install every page shows **Create the owner account**. Fill in:
 | Password | yes | 8 to 128 characters. |
 | Repeat the password | yes | Must equal the password, else the screen says `The two passwords differ.` |
 
-**Create account** creates the account and signs this browser in, then opens the boards page. There is only one account: once it exists, the screen sends every visit to sign-in, and the server refuses a second account ([first run](auth-user.md#first-run-creating-the-owner-account)).
+**Create account** creates the account and signs this browser in, then opens the boards page. Below the form, `Moving a farm? Restore from a backup instead.` opens **Restore from a backup**, which takes a backup file of another install, shows what it will write, and on **Restore** brings that install's account, settings, boards and tokens; the browser then goes to sign-in with `Backup restored.` and `Sign in as <email>.` ([backup](backup-user.md#restoring-a-new-install)). There is only one account: once it exists, the screen sends every visit to sign-in, and the server refuses a second account ([first run](auth-user.md#first-run-creating-the-owner-account)).
 
 ## Signing in and out
 
@@ -133,8 +133,7 @@ Clicking an item marks it read, which lowers the number on the icon, and opens w
 - **Session logs**: how much the session logs use and how much of the data partition is free, the two retention limits, **Keep logs for (days)** and **At most (MiB in total)**, and **One long lease's board log (MiB)**, the cap of a board's log in a long lease, with **Save**, which sends only the limits you changed. The logs of ended leases are deleted, the longest ended first, once they are older than the age limit, and while all logs together pass the size limit or the disk runs low. A board's log in a long lease that passes its own cap loses its oldest 16 MiB segments, except the first.
 
 - **Host health**: how full the data partition is (`The data partition is 42.1% full (…) free of …`) and the Raspberry Pi's temperature (`The host has no temperature sensor.` where there is none), read when the page opens. **Notify when the disk is (% full)** (50 to 99, 90 by default) and **Notify when the host is (°C)** (40 to 100, 80 by default) set when a notification is stored; it is stored again only after the value fell 5 below the threshold. **Check GitHub once a day for a new release** (on by default) turns the version check on or off; under it, `The newest release is <version> (checked <time>).`, `The last check found no release (checked <time>).`, or `No version check has answered yet.`. A threshold out of its bounds is refused with `Disk: A whole number from 50 to 99.` and `Temperature: A whole number from 40 to 100.` (both when both are wrong) before anything is sent. **Save** sends what changed.
-
-The settings of later versions (backup) will get their own sections.
+- **Backup**: **Export** saves the farm's backup file, `boardyard-backup-<date>T<time>.json`; **Import** takes a backup file, lists what importing it would change and what it leaves out, and imports it on **Import** or forgets it on **Cancel**. A file that is not JSON, not a backup, or from a newer version is refused under the file field. After an import, **Last import** lists what it changed. What the file holds and how an import merges are in [the backup document](backup-user.md).
 
 ## Live updates and the connection badge
 

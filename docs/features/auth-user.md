@@ -14,6 +14,8 @@ curl -i http://boardyard.local/api/v1/first-run \
 
 It answers `201` with the account and the session cookie `boardyard.session_token`, so the browser is signed in. `GET /api/v1/first-run` says whether this is still needed (`{"needed": true}`).
 
+Moving a farm, the owner can restore a backup of the old one instead: its account, with the same email and password, comes with it, and the browser then signs in with them ([the backup document](backup-user.md#restoring-a-new-install)).
+
 There is one account. Once it exists, the server refuses to create another, whatever asks: a second first run gets `403` with `The owner account already exists; boardyard has one account.`, and there is no sign-up route.
 
 ## Signing in

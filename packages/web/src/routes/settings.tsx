@@ -1,9 +1,9 @@
-// The Settings view (plan U25, U27; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections. The
-// lease defaults and the long-lease settings (the longest long lease and the optional per-chip cap), editable within
-// LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only (re-checking it comes with
-// automatic power verification after 1.0); the session logs' disk use with their retention limits and the cap of a
-// long lease's log; and the host's health: the thresholds of its disk and temperature notifications, what it reads
-// now, and the daily version check. Later versions add their own sections (backup).
+// The Settings view (plan U25, U27, U31; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections.
+// The lease defaults and the long-lease settings (the longest long lease and the optional per-chip cap), editable
+// within LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only (re-checking it
+// comes with automatic power verification after 1.0); the session logs' disk use with their retention limits and the
+// cap of a long lease's log; the host's health: the thresholds of its disk and temperature notifications, what it
+// reads now, and the daily version check; and the backup export and import (routes/backup.tsx).
 
 import {
   HOST_THRESHOLD_BOUNDS,
@@ -26,6 +26,7 @@ import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
 import { formatBytes, formatDuration, formatTime } from "../lib/format.ts";
+import { BackupSection } from "./backup.tsx";
 
 type SettingField = {
   key: keyof LeaseSettings;
@@ -496,6 +497,12 @@ export function SettingsPage() {
       </Section>
       <Section title="Host health" description="The Raspberry Pi's disk and temperature, and new releases.">
         <QueryState query={host}>{(data) => <HostHealth status={data} />}</QueryState>
+      </Section>
+      <Section
+        title="Backup"
+        description="Move the farm's settings, board history, tokens and account to another install, or keep a copy."
+      >
+        <BackupSection />
       </Section>
     </div>
   );

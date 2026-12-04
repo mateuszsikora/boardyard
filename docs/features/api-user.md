@@ -142,6 +142,10 @@ The owner's notifications are the events the owner should see: a board in `error
 
 An owner can read `GET /api/v1/settings/logs` to see the bytes used by session logs (`totalBytes`), bytes available on the data volume (`freeBytes`), and the current limits. Send `PATCH /api/v1/settings/logs` with `{"maxAgeDays":14,"maxBytes":1000000000}` to change them. Any field can be omitted; all take positive whole numbers. Changes apply on the next sweep. `longLeaseMaxBytes` (1000000000 by default) is the cap of one board's log in a long lease ([the serial logs](serial-logs-user.md)), read whenever one of its segments closes.
 
+## Backup
+
+The owner exports the farm with `GET /api/v1/backup` and imports a backup file with `POST /api/v1/backup/preview` (what would change, nothing written) and `POST /api/v1/backup/import`; on an install without an account, `POST /api/v1/first-run/restore/preview` and `POST /api/v1/first-run/restore` restore a file in place of creating the account. Agent tokens are refused on all but the two first-run routes, which need no credentials and are refused once the account exists. What the file holds and what an import changes are in [the backup document](backup-user.md).
+
 ## See also
 
 - [API contract: technical](api-technical.md)

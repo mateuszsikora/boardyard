@@ -201,8 +201,8 @@ export function readBoardSettings(q: Queryable, boardId: string): BoardSettings 
   return view(boardId, row, settings ?? defaults(boardId, row.firstSeenAt));
 }
 
-/** Whether the board has PSRAM, from its last self-test and its tags. */
-function psramOf(q: Queryable, boardId: string, tags: readonly string[]): PsramKnown {
+/** Whether the board has PSRAM, from its last self-test and its tags; the backup import checks an LED with it too. */
+export function psramOf(q: Queryable, boardId: string, tags: readonly string[]): PsramKnown {
   if (tags.includes(PSRAM_TAG)) return "yes";
   const health = q
     .select({ at: boardHealth.lastSelfTestAt, psram: boardHealth.lastSelfTestPsram })

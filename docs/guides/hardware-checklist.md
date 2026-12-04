@@ -122,6 +122,39 @@ docker compose logs --since 1m boardyard | grep clock
 
 systemd-timesyncd removes its directory when it stops and creates a new one when it starts. With the reference `docker-compose.yml`, which bind-mounts the directory, the container keeps showing the removed, empty directory until it restarts ([the server](../features/server-user.md#configuration), `BOARDYARD_TIMESYNC_DIR`). Passes when, after `docker compose restart`, the container's directory has `synchronized` again and the log has `clock: trusted (synchronized); …`. The first listing shows an empty directory; a container that still showed `synchronized` there would mean the mount had changed.
 
+## M2 checks
+
+M2 adds accounts, tokens, the web UI and the backup (plan U22 to U31, without U29). The checks of manual holds (plan U26) and of a long lease left running overnight (plan U27) are not in this list yet: the overnight ones wait in [issue #107](https://github.com/mateuszsikora/boardyard/issues/107) for a night the farm is free. The run of M2 is recorded once they are here and have passed.
+
+### 12. The web UI's owner actions
+
+On the farm's fresh data volume, open `http://boardyard.local` and create the account ([the web UI](../features/web-ui-user.md#creating-the-owner-account)). Then, in the web UI: create a token on **Tokens** and save it on the laptop with its command; `by acquire --board <board>` with it; on the board's page, see the lease and its holder; **Force release** it; run a reset-only cleanup by hand on another board; **Identify** a free board; **Disable** a board and **Enable** it again; change **Longest lease** on **Settings** and save it.
+
+Passes when every action shows its result in the UI within a few seconds without a reload: the lease appears with the token's name, the force release ends it (`revoked_by_user (force_release)` on **Sessions**) and the board goes `cleaning` and then `free`, the cleanup by hand ends `free`, the identified board blinks, the disabled board is `disabled` and leaves `by boards`' free boards until it is enabled, and `GET /api/v1/settings` answers the saved value.
+
+### 13. A backup moves the farm to a new install
+
+With the farm of check 12 (an account, a token that `by` uses, boards with tags and a changed setting):
+
+1. On **Settings**, **Backup**, press **Export** and keep the file.
+2. On the Pi, stop the farm and start the same image on a new, empty data volume:
+
+   ```sh
+   docker compose down
+   docker compose -p boardyard-restore up -d
+   ```
+
+3. Open `http://boardyard.local`: the setup screen. Choose **Restore from a backup**, choose the file, read the preview, press **Restore**, and sign in with the old email and password.
+4. On the laptop, with the old token: `by boards`, then `by run --board <board> boardyard-idle-<chip>.bin --capture 8s` on one board.
+5. Go back to the farm's own volume:
+
+   ```sh
+   docker compose -p boardyard-restore down -v
+   docker compose up -d
+   ```
+
+Passes when the preview lists the account, the changed setting, each board and the token before anything is written; the restored farm signs in with the old password; **Settings** shows the changed setting; each board shows its tags and odometer once it is found; `by boards` works with the old token without a new configuration; and `by run` exits 0 after the boards' cleanup. Then, back on the farm's own volume, **Import** of the same file shows `Nothing to change`: the file came from this farm before the move.
+
 ## Other checks
 
 Checks that no milestone requires, for boards the farm may not always have.
@@ -179,4 +212,18 @@ The server was the bare `node packages/server/src/main.ts` of the #86 branch on 
 | 3. pySerial through the tunnel | Passed. Through `by exec`, a pySerial client with `dtr` and `rts` set to `False` before `open()` read four heartbeats in 4 s; with pySerial's defaults it read nothing. |
 
 The same run checked that the release resets no other board: on `/dev/ttyUSB0`, `/dev/ttyUSB1` and `/dev/ttyUSB2` (ESP32s on a CH340) and `/dev/ttyACM3` (an ESP32-S3 on a CH343), opening the tty and releasing both lines in one `TIOCMSET`, as the server does, printed no ROM banner and the heartbeat's `uptime` went on counting; the clone printed the banner and started again at `uptime=0` each time. Releasing them one at a time, as pySerial's `dtr` and `rts` setters do after `open()`, passes through DTR released with RTS asserted, which reset an ESP32 DevKit. A lease on `esp32-2b3c4d` kept counting `uptime` across a restart of the server (193 to 196 before it, 201 on after it, with a `restart` marker).
+
+### 13. A backup moves the farm to a new install, 2026-12-04
+
+Check 13 ran before the rest of M2, on the #31 branch's server run as `node packages/server/src/main.ts` (not the container) on the Raspberry Pi 4 of the M1 run, port 8098, with two data directories standing for the old and the new install. The UH720 had five boards: `esp32-2b3c4d` (`1-1.2:2`), the ESP8266 `serial-4f5061` (generic-serial, fingerprint `slot` `1-1.2:3:1a86:7523`), `esp32-0a1b2c` (`1-1.2.1:1`), `c3-6a7b8c` (`1-1.2.1:3`) and `c6-951483` (`1-1.2.1:4`). The laptop ran `by` from the same tree.
+
+| Step | Result |
+|---|---|
+| The old farm | First run, a token `u31-laptop`, `maxDuration` 5400 and `maxAgeDays` 14 through the API; `by run --board c3-6a7b8c boardyard-idle-esp32c3.bin --capture 6s` exited 0; tags `lab`, `u31` and a note on the ESP32-C3 and `esp8266` with cleanup `reset` on the ESP8266, written into the database (no route sets them before plan U26); `boardyard admin board disable c6-951483`. |
+| Export | `GET /api/v1/backup` answered `content-disposition: attachment; filename="boardyard-backup-2026-12-04T10-19-46.json"` and `cache-control: no-store`: both settings, five boards with their fingerprints, tags and odometers (the ESP32-C3 with 1 lease, 1 cleanup, 2 flash writes and 2 erase regions), seven slots, the token's hash and `start`, and the account's hash; the token itself was not in the file. |
+| Restore | The new farm started on an empty data directory, and the preview and the restore were sent 0.1 s and 0.3 s after it answered `/healthz`, before any probe ended. Both listed the account, the two settings, the five boards as `add` and the token as `add`, with 11 items matching; the restore answered 201. Each board was then found by its fingerprint as it was probed (`board <id>: <interface> interface in slot …`, no `board added`), and the four ESP boards were cleaned (`cleanup of <board> (full): done`). |
+| The new farm | The old email and password signed in; `GET /api/v1/settings` had `maxDuration` 5400 and the log limits `maxAgeDays` 14; the boards had their tags and note, the ESP32-C3's odometer went on from the old one (1 lease, 2 cleanups), the ESP32-C6 was `disabled` and the ESP8266 `unidentified`; `GET /api/v1/boards` with the old token answered 200, and `by run --board esp32-0a1b2c boardyard-idle-esp32.bin --capture 6s` with the old configuration exited 0 after `Flashed esp32-0a1b2c: 0x0 (346736 bytes); verified.` |
+| Back on the old farm | With `c3-6a7b8c` leased by `by acquire`, the preview of the old farm's own file listed only the account, left out (`This farm keeps its own account (owner@example.com); an import never replaces it.`), with 19 items matching. The new farm's export imported into it raised the odometers to the new farm's counts, and a second import of it changed nothing; the lease stayed `active` throughout, ended normally on `by release`, and the board was cleaned. |
+
+Verdict: passed. One finding outside the backup: on the old farm the ESP32-C6 went from `disabled` to `free` when the server restarted, before the import, while its `excluded` stayed set: a board that comes back after a restart is made `free` whatever its exclusion (`returningStatus` in `boards/identity.ts`). The allocator still never gives it out, since it checks `excluded`; the status shown is the only thing wrong.
 

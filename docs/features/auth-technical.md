@@ -115,6 +115,8 @@ mkdir -p ~/.config/boardyard && (umask 077 && printf 'server = "%s"\ntoken = "%s
 
 which writes the file `by` reads ([the CLI technical document](cli-technical.md)) with mode 0600, also over an existing file with a wider mode, which `by` would refuse.
 
+`adopt(tokens)` puts tokens that a backup import wrote straight into `apikey` ([the backup technical document](backup-technical.md#import)) on the expiry schedule, as `create` does for a new token, and arms it; a token without an expiry needs nothing. The import adds a token only when no key has its name, so its leases are never another token's ([the decision](../decisions/auth.md#a-first-run-restore-does-not-sign-the-browser-in)).
+
 ### First run
 
 `registerFirstRunRoutes`:
@@ -123,6 +125,8 @@ which writes the file `by` reads ([the CLI technical document](cli-technical.md)
 - `POST /api/v1/first-run` (public, needs a same-origin `Origin`) takes `FirstRunRequestSchema` (`email`, `password`, optional `name`, `Owner` by default) and calls `auth.api.signUpEmail` with the guard's headers and `returnHeaders`. It answers 201 `{ user: { id, email, name } }` with the session cookie, so the browser is signed in. Once an owner exists it is `forbidden` with `OWNER_EXISTS`.
 
 Registration is blocked in three layers: Better Auth's sign-up route is not served (not in the registry); `singleOwnerHook` refuses any user creation once one exists (`APIError` 403, code `OWNER_EXISTS`), whichever call creates it; and migration `0008_single_owner.sql` adds the trigger `user_single_owner`, which aborts an insert into a non-empty `user` table with `boardyard: the owner account already exists`, so two first runs that pass the hook together still create one account. The losing request is answered `forbidden` too.
+
+In place of `POST /api/v1/first-run`, an empty install can restore a backup: `POST /api/v1/first-run/restore/preview` and `POST /api/v1/first-run/restore` (public, same-origin `Origin`, `src/api/backup.ts`). The restore inserts the backup's `user` row and a `credential` `account` row with the backup's password hash directly, in one lease engine command that checks first that the `user` table is empty (`forbidden`, `The owner account already exists; a backup restores in place of the first run only on an empty install.`); Better Auth's hook does not run, and the trigger of migration 0008 still refuses a second row. It sets no cookie: the browser signs in with the account's email and password afterwards ([the decision](../decisions/auth.md#a-first-run-restore-does-not-sign-the-browser-in); [the backup technical document](backup-technical.md)).
 
 ### The sign-in limit
 

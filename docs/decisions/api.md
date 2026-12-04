@@ -331,3 +331,13 @@ Status: decided (#29)
 `POST /notifications/:id/read` and `POST /notifications/read-all` emit `notification.read` (`notificationId`, null for all, and `unread`) when they change something, so another tab or browser of the owner reads its counter again through `WS /events` at once instead of at the next notification or reconnect. It names no lease, ticket or board, so every token's stream gets it, as it gets `board.status`; it says no more than how many notifications are unread.
 
 **Rejected:** leaving the other tabs stale until their next event, because the counter is the part of the UI that should be right without a reload. **Rejected:** an owner-only event, because the visibility rule of `/events` has no audience for "the owner alone" without a lease or ticket, and a new rule for one event is not worth it.
+
+## A backup of a newer schema version is refused with invalid_request and a reason
+
+Status: decided (#31)
+
+A backup file carries `schemaVersion` (`BACKUP_SCHEMA_VERSION`, 1 today), and a server refuses a file with a higher one (docs/spec.md, "Backup"). The refusal is `invalid_request` with reason `newer_schema_version` and a message that names both versions, checked before the file's other fields, so a newer file is not answered with a list of every field the older server does not know. A JSON document without `"format": "boardyard-backup"` is `invalid_request` with reason `not_a_backup`. The web UI shows both messages as they are, and a test or client tells them apart by `reason`, as `lease_ended` reasons are told apart.
+
+The backup schema is strict, as requests are ([the decision](#requests-are-strict-responses-are-tolerant)): a file within the server's version has only fields the server knows, so a field it does not know is a file edited by hand. A field added to the file raises the version.
+
+**Rejected:** new error codes for the two cases, because the error table maps every code to an exit code and a hint for `by`, which never reads a backup, and `invalid_request` with a reason says the same. **Rejected:** importing what a newer file has in common with this version, because a field whose meaning changed would be written wrong without anyone noticing.

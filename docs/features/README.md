@@ -20,6 +20,7 @@ Each feature has two documents in this directory: `<feature>-user.md` (what a us
 | MCP server (`by mcp`) | [mcp-user.md](mcp-user.md) | [mcp-technical.md](mcp-technical.md) | `packages/cli/src/mcp/` |
 | Cleanup, board health and idle firmware | [cleanup-user.md](cleanup-user.md) | [cleanup-technical.md](cleanup-technical.md) | `packages/server/src/cleanup/`, `firmware/idle/` |
 | Web UI | [web-ui-user.md](web-ui-user.md) | [web-ui-technical.md](web-ui-technical.md) | `packages/web/src/`, `packages/web/index.html`, `packages/web/vite.config.ts` |
+| Backup export and import | [backup-user.md](backup-user.md) | [backup-technical.md](backup-technical.md) | `packages/server/src/backup/` (the routes are `packages/server/src/api/backup.ts`, the UI `packages/web/src/routes/backup.tsx`) |
 
 Each implementation unit of [the plan](../plan.md) adds the documents of the feature it builds, in the same pull request as the code; the ownership map below says which document a path needs.
 

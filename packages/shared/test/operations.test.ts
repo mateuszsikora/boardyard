@@ -55,6 +55,7 @@ describe("operation registry", () => {
     const by = (rule: OperationSpec["resend"]) => OPERATIONS.filter((o) => o.resend === rule).map((o) => o.id);
     expect(by("never")).toEqual([
       "completeFirstRun",
+      "restoreFirstRun",
       "signIn",
       "resetBoard",
       "powerBoard",
@@ -68,7 +69,7 @@ describe("operation registry", () => {
       "resetPassword",
     ]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
-    expect(by("safe")).toHaveLength(OPERATIONS.length - 13);
+    expect(by("safe")).toHaveLength(OPERATIONS.length - 14);
   });
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
@@ -102,12 +103,14 @@ describe("operation registry", () => {
     }
   });
 
-  it("has only the version, the health check, first run and sign-in as public routes (plan KTD13)", () => {
+  it("has only the version, the health check, first run (with its restore) and sign-in as public routes (plan KTD13)", () => {
     expect(OPERATIONS.filter((o) => o.scope === "public").map((o) => o.path)).toEqual([
       "/api/version",
       "/healthz",
       `${API_BASE_PATH}/first-run`,
       `${API_BASE_PATH}/first-run`,
+      `${API_BASE_PATH}/first-run/restore/preview`,
+      `${API_BASE_PATH}/first-run/restore`,
       `${AUTH_BASE_PATH}/sign-in/email`,
     ]);
   });
@@ -120,6 +123,9 @@ describe("operation registry", () => {
       "forceReleaseLease",
       "getSettings",
       "updateSettings",
+      "exportBackup",
+      "previewBackupImport",
+      "importBackup",
       "defineSimBoard",
       "listSimBoards",
       "removeSimBoard",

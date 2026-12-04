@@ -8,6 +8,7 @@ import { type LogFormat, type LogRead, OPERATIONS, type OperationSpec, operation
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAdminRoutes } from "./api/admin.ts";
+import { registerBackupRoutes } from "./api/backup.ts";
 import { registerBoardActionRoutes } from "./api/board-actions.ts";
 import { registerBoardSettingsRoutes } from "./api/board-settings.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
@@ -172,6 +173,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerNotificationRoutes(app, services);
   registerSimBoards(app, services);
   registerAdminRoutes(app, services, version);
+  registerBackupRoutes(app, services, version);
   registerBoardActionRoutes(app, services);
   registerBoardSettingsRoutes(app, services);
   registerSlotRoutes(app, services);

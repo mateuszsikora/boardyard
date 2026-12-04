@@ -168,6 +168,20 @@ export class TokenService {
     this.#disarm();
   }
 
+  /**
+   * Puts tokens a backup import wrote (src/backup/import.ts) on the expiry schedule, as `create` does for a new one.
+   * A token without an expiry needs nothing.
+   */
+  adopt(tokens: readonly { id: string; name: string; expiresAt: Date | null }[]): void {
+    let scheduled = false;
+    for (const token of tokens) {
+      if (token.expiresAt === null) continue;
+      this.#schedule(token.id, token.name, token.expiresAt);
+      scheduled = true;
+    }
+    if (scheduled) this.#arm();
+  }
+
   /** Every token, oldest first, with its active leases. */
   list(): Token[] {
     const { db } = this.#options;

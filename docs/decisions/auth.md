@@ -141,3 +141,13 @@ Status: decided (#24)
 A new token's name is 1 to 32 characters (the plugin's own limit) of letters, digits, `.`, `_` and `-`, starting with a letter or digit, because it is the owner name of its leases, shown in tables and log lines and typed in commands. `expiresAt` is an absolute time, as the UI's date picker gives it, and must be in the future and at most 3653 days ahead (`TOKEN_MAX_LIFETIME_DAYS`); the plugin's own bounds (1 to 365 days) are widened to match, so a token for a single CI run may expire within the hour. Tokens created before the rule keep their names.
 
 **Rejected:** the plugin's 1-day minimum, because a short-lived token for one job is the safest kind. **Rejected:** `expiresIn` in seconds, because the owner thinks in dates and the answer reports a date anyway.
+
+## A first-run restore does not sign the browser in
+
+Status: decided (#31)
+
+Restoring a backup in place of the first run (plan U31) creates the backup's account with its password hash, and the browser then signs in with that account's email and password on the login screen. The first run's own account creation signs the browser in because the owner has just typed the password; a restore is sent by whoever reaches the empty install first with a file, and signing that browser in would make the file alone, without the password, enough to become the owner of a farm that already holds the backup's tokens. Asking for the password once costs the owner one form.
+
+A token in the file is added only when the farm has no token with its name, because the name owns the token's leases: a second token of the same name would take over the leases of the farm's own, and replacing the farm's token would break the agent that uses it. An expired token is left out, since the expiry schedule would end it at once.
+
+**Rejected:** signing the browser in after a restore through Better Auth's internal adapter, for the reason above. **Rejected:** renaming a token whose name is taken (`laptop-claude-2`), because the agent's configuration and the owner's notes use the old name, and a token owner the owner never chose would appear in the lease lists.

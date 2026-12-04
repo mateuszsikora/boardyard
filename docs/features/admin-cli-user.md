@@ -67,7 +67,7 @@ longLeaseLimitPerChip  none
 | `ticketTtl` | `60` | Seconds a waiting ticket survives without a heartbeat. A ticket's next heartbeat uses the new value; until then, its deadline from the old value stands. |
 | `leaseLimitPerToken` | `4` | Leases plus waiting tickets one token may hold at once; a lease of several boards counts once, and holds do not count. Each agent token has its own count ([authentication](auth-user.md#agent-tokens)); the owner's session has no limit. |
 | `starvationTimeout` | `300` | Seconds a ticket for several boards waits before free boards it can use are reserved for it, so requests for one board stop overtaking it ([leases, tickets and the queue](leases-user.md), "Several boards in one lease"). Applies to tickets created after the change, and to waiting ones after a restart. |
-| `longLeaseMaxDuration` | `604800` | Seconds after its grant that a long lease's `until` may be at most, extensions included ([long leases](leases-user.md#long-leases)). At most 2592000 (30 days). |
+| `longLeaseMaxDuration` | `604800` | Seconds after its grant that a long lease's `until` may be at most, extensions included ([leases, tickets and the queue](leases-user.md), "Long leases"). At most 2592000 (30 days). |
 | `longLeaseLimitPerChip` | `none` | Most boards of one chip that long leases may hold at once; a long request over it is refused with `long_lease_limit` instead of waiting. `none` removes the cap. |
 
 A value must be a positive whole number, or `none` for `longLeaseLimitPerChip`. The settings are stored in the database in the data directory, so they survive restarts and updates.

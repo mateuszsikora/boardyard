@@ -2,7 +2,7 @@
 // The views of plan U25, rendered with React into jsdom on a memory history, against a fake farm behind `fetch` and
 // fake event and preview sockets: what the owner sees and what each action sends.
 
-import type { Board, BoardDetail, FarmEvent, Slot, Token } from "@boardyard/shared";
+import type { Board, BoardDetail, FarmEvent, HostStatus, Notification, Slot, Token } from "@boardyard/shared";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, createElement } from "react";
@@ -13,6 +13,7 @@ import { PREVIEW_GIVE_UP, PreviewConnection } from "../src/api/preview.ts";
 import { createWebApp } from "../src/app.ts";
 import { describePreview, SerialPreview } from "../src/components/serial-preview.tsx";
 import { LogBuffer } from "../src/lib/log-buffer.ts";
+import { checkThreshold, describeVersionCheck } from "../src/routes/settings.tsx";
 
 // Each test renders the whole app in jsdom; while the rest of the suite runs in parallel that may take seconds.
 vi.setConfig({ testTimeout: 30_000 });
@@ -147,6 +148,16 @@ function fakeFarm() {
   const state = {
     slots: [1, 2, 3, 4, 5, 6, 7].map(slot),
     boards: [LEASED, board("c6-d4e5f6", 2), board("c3-2f0e35", 5, { chip: "esp32c3" })],
+    notifications: [] as Notification[],
+    host: {
+      diskUsagePercent: 90,
+      temperatureCelsius: 80,
+      versionCheck: true,
+      disk: { usedPercent: 42.1, freeBytes: 17_000_000_000, totalBytes: 30_000_000_000 },
+      temperature: 51.2,
+      latestVersion: null,
+      versionCheckedAt: null,
+    } as HostStatus,
     requests: [] as Request[],
   };
   const json = (status: number, body: unknown) =>
@@ -165,6 +176,35 @@ function fakeFarm() {
       });
     }
     if (path === "/api/v1/boards") return json(200, { boards: state.boards });
+    if (path === "/api/v1/settings") {
+      return json(200, { maxDuration: 7200, ticketTtl: 60, leaseLimitPerToken: 4, starvationTimeout: 300 });
+    }
+    if (path === "/api/v1/settings/logs") {
+      return json(200, { maxAgeDays: 30, maxBytes: 2_000_000_000, totalBytes: 1_000, freeBytes: 17_000_000_000 });
+    }
+    if (path === "/api/v1/settings/host") {
+      if (method === "PATCH") state.host = { ...state.host, ...(body as object) };
+      return json(200, state.host);
+    }
+    if (path === "/api/v1/notifications") {
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      return json(200, {
+        notifications: state.notifications.slice(0, limit),
+        total: state.notifications.length,
+        unread: state.notifications.filter((each) => !each.read).length,
+      });
+    }
+    if (path === "/api/v1/notifications/read-all" && method === "POST") {
+      const marked = state.notifications.filter((each) => !each.read).length;
+      for (const each of state.notifications) each.read = true;
+      return json(200, { marked, unread: 0 });
+    }
+    const readOne = /^\/api\/v1\/notifications\/([^/]+)\/read$/.exec(path);
+    if (readOne && method === "POST") {
+      const found = state.notifications.find((each) => each.id === readOne[1]) as Notification;
+      found.read = true;
+      return json(200, found);
+    }
     if (path === "/api/v1/slots") return json(200, { slots: state.slots });
     const detail = /^\/api\/v1\/boards\/([^/]+)$/.exec(path);
     if (detail) {
@@ -223,6 +263,7 @@ function event(type: string, data: unknown): FarmEvent {
 
 type Page = {
   container: HTMLElement;
+  history: ReturnType<typeof createMemoryHistory>;
   root: Root;
   live: FakeSocket[];
   previews: FakeSocket[];
@@ -232,15 +273,17 @@ type Page = {
 const pages: Page[] = [];
 
 /** Renders the app at `path` against a fake farm. */
-async function render(path: string): Promise<Page> {
+async function render(path: string, prepare: (farm: ReturnType<typeof fakeFarm>) => void = () => {}): Promise<Page> {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   window.scrollTo = () => {};
   const farm = fakeFarm();
+  prepare(farm);
+  const history = createMemoryHistory({ initialEntries: [path] });
   vi.stubGlobal("fetch", farm.fetch);
   const live: FakeSocket[] = [];
   const previews: FakeSocket[] = [];
   const { router, queryClient } = createWebApp({
-    history: createMemoryHistory({ initialEntries: [path] }),
+    history,
     connect: () => {
       const socket = new FakeSocket();
       live.push(socket);
@@ -259,7 +302,7 @@ async function render(path: string): Promise<Page> {
   await act(async () => {
     root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(RouterProvider, { router })));
   });
-  const page = { container, root, live, previews, farm };
+  const page = { container, history, root, live, previews, farm };
   pages.push(page);
   return page;
 }
@@ -368,6 +411,103 @@ describe("the Boards view", () => {
   });
 });
 
+function notification(id: string, extra: Partial<Notification> = {}): Notification {
+  return {
+    id,
+    type: "board.status",
+    level: "error",
+    text: "c6-d4e5f6: tainted, eFuse changed after a lease",
+    at: NOW,
+    lastAt: NOW,
+    count: 1,
+    read: false,
+    boardId: "c6-d4e5f6",
+    leaseId: null,
+    url: null,
+    ...extra,
+  };
+}
+
+/** The counter on the notification icon, or null when it shows none. */
+function unreadCount(page: Page): string | null {
+  return page.container.querySelector("[data-unread-count]")?.textContent ?? null;
+}
+
+describe("the notifications", () => {
+  it("say there are none, without a counter", async () => {
+    const page = await render("/");
+    await until(() => page.farm.state.requests.some((each) => each.path === "/api/v1/notifications"));
+    await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications"]') as HTMLElement);
+    await until(() => document.body.textContent?.includes("No notifications.") === true);
+    expect(unreadCount(page)).toBeNull();
+  });
+
+  it("count the unread, list the newest with level, count and text, and open a clicked one's board as read", async () => {
+    const page = await render("/", (farm) => {
+      farm.state.notifications = [
+        notification("12", { count: 3 }),
+        notification("9", {
+          type: "server.host_health",
+          level: "warning",
+          text: "The data partition is 91% full (threshold 90%).",
+          boardId: null,
+        }),
+        notification("4", { read: true, level: "info", text: "Old news", boardId: null }),
+      ];
+    });
+    await until(() => unreadCount(page) === "2");
+    await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications, 2 unread"]') as HTMLElement);
+    await until(() => document.body.querySelectorAll("[data-notification-id]").length === 3);
+    const items = [...document.body.querySelectorAll<HTMLElement>("[data-notification-id]")];
+    expect(items.map((item) => item.dataset.notificationId)).toEqual(["12", "9", "4"]);
+    expect(items[0]?.textContent).toContain("c6-d4e5f6: tainted, eFuse changed after a lease×3");
+    expect(items[0]?.querySelector('[aria-label="Error"]')).not.toBeNull();
+    expect(items[1]?.querySelector('[aria-label="Warning"]')).not.toBeNull();
+
+    await click(items[0] as HTMLElement);
+    await until(() => page.history.location.pathname === "/boards/c6-d4e5f6");
+    expect(page.farm.state.requests).toContainEqual({
+      method: "POST",
+      path: "/api/v1/notifications/12/read",
+      body: undefined,
+    });
+    await until(() => unreadCount(page) === "1");
+  });
+
+  it("mark all read, which clears the counter", async () => {
+    const page = await render("/", (farm) => {
+      farm.state.notifications = [notification("2"), notification("1")];
+    });
+    await until(() => unreadCount(page) === "2");
+    await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications, 2 unread"]') as HTMLElement);
+    await until(() => document.body.querySelectorAll("[data-notification-id]").length === 2);
+    await click(button(document.body, "Mark all read"));
+    await until(() => unreadCount(page) === null);
+    expect(page.farm.state.requests.some((each) => each.path === "/api/v1/notifications/read-all")).toBe(true);
+  });
+
+  it("show 50 at first and 50 more on Show more", async () => {
+    const page = await render("/", (farm) => {
+      farm.state.notifications = Array.from({ length: 60 }, (_, i) => notification(String(100 - i), { read: true }));
+    });
+    await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications"]') as HTMLElement);
+    await until(() => document.body.querySelectorAll("[data-notification-id]").length === 50);
+    await click(button(document.body, "Show more"));
+    await until(() => document.body.querySelectorAll("[data-notification-id]").length === 60);
+    expect(document.body.textContent).not.toContain("Show more");
+  });
+
+  it("read the list again when a board is taken out of the pool", async () => {
+    const page = await render("/");
+    await until(() => page.live.length === 1);
+    await act(async () => page.live[0]?.open());
+    await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    page.farm.state.notifications = [notification("30")];
+    await setStatus(page, "c6-d4e5f6", "tainted");
+    await until(() => unreadCount(page) === "1");
+  });
+});
+
 describe("the Board view", () => {
   it("runs the chosen cleanup on a free board and shows cleaning, then free", async () => {
     const page = await render("/boards/c6-d4e5f6");
@@ -441,6 +581,59 @@ describe("the Board view", () => {
     await live(page, event("board.removed", { boardId: "c3-2f0e35" }));
     await until(() => page.container.querySelector("[data-testid=preview-placeholder]") !== null);
     expect(page.previews.at(-1)?.closed).toBe(true);
+  });
+});
+
+/** Types `text` into the input with ID `id`, as React sees typing. */
+async function typeInto(id: string, text: string): Promise<void> {
+  const input = document.getElementById(id) as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("the Settings view's host health", () => {
+  it("shows the readings, refuses both thresholds at once, and sends only what changed", async () => {
+    const page = await render("/settings");
+    await until(() => document.getElementById("host-disk") !== null);
+    expect(page.container.textContent).toContain("The data partition is 42.1% full");
+    expect(page.container.textContent).toContain("The Raspberry Pi is at 51.2 °C.");
+    expect(page.container.textContent).toContain("No version check has answered yet.");
+    const section = document.getElementById("host-disk")?.closest("form") as HTMLFormElement;
+
+    await typeInto("host-disk", "100");
+    await typeInto("host-temperature", "39");
+    await click(button(section, "Save"));
+    expect(section.querySelector('[role="alert"]')?.textContent).toBe(
+      "Disk: A whole number from 50 to 99. Temperature: A whole number from 40 to 100.",
+    );
+    expect(page.farm.state.requests.some((each) => each.method === "PATCH")).toBe(false);
+
+    await typeInto("host-disk", "85");
+    await typeInto("host-temperature", "80");
+    await click(document.getElementById("host-version-check") as HTMLElement);
+    await click(button(section, "Save"));
+    await until(() => page.farm.state.requests.some((each) => each.method === "PATCH"));
+    expect(page.farm.state.requests.filter((each) => each.method === "PATCH")).toEqual([
+      { method: "PATCH", path: "/api/v1/settings/host", body: { diskUsagePercent: 85, versionCheck: false } },
+    ]);
+  });
+
+  it("checks a threshold within its bounds and says what the version check found", () => {
+    expect(checkThreshold("diskUsagePercent", "50")).toEqual({ value: 50 });
+    expect(checkThreshold("diskUsagePercent", "49")).toEqual({ error: "A whole number from 50 to 99." });
+    expect(checkThreshold("temperatureCelsius", "80.5")).toEqual({ error: "A whole number from 40 to 100." });
+    expect(checkThreshold("temperatureCelsius", " ")).toEqual({ error: "A whole number from 40 to 100." });
+    expect(describeVersionCheck({ latestVersion: null, versionCheckedAt: null })).toBe(
+      "No version check has answered yet.",
+    );
+    expect(describeVersionCheck({ latestVersion: null, versionCheckedAt: NOW })).toMatch(
+      /^The last check found no release \(checked .+\)\.$/,
+    );
+    expect(describeVersionCheck({ latestVersion: "0.4.0", versionCheckedAt: NOW })).toMatch(
+      /^The newest release is 0\.4\.0 \(checked .+\)\.$/,
+    );
   });
 });
 
@@ -550,7 +743,7 @@ describe("the serial preview", () => {
       return socket;
     };
     await act(async () => root.render(createElement(SerialPreview, { boardId: "c6-d4e5f6", buffer, connect })));
-    pages.push({ container, root, live: [], previews: sockets, farm: fakeFarm() });
+    pages.push({ container, history: createMemoryHistory(), root, live: [], previews: sockets, farm: fakeFarm() });
     const socket = sockets[0] as FakeSocket;
     await act(async () => socket.open());
     const frame = async (text: string) => {

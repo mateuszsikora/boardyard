@@ -7,7 +7,7 @@ import * as source from "../../../src/devices/sim/sim-source.ts";
 import { resetOnlyCleanup } from "../../../src/leases/cleanup.ts";
 import { startServer } from "../../../src/main.ts";
 import { tempDir } from "../../db/helpers.ts";
-import { testResolver } from "../../helpers.ts";
+import { offlineFetch, QUIET_HOST, testResolver } from "../../helpers.ts";
 import { setup } from "../../leases/helpers.ts";
 import { fakeEsp32simSource, installEsp32sim } from "./fake-esp32sim.ts";
 
@@ -31,7 +31,7 @@ it.each(["startup", "crash"])("ends the lease on simulator %s failure", async (f
       idleFirmwareDir: dataDir,
       timesyncDir: join(dataDir, "timesync"),
     },
-    { cleanup: resetOnlyCleanup(), resolve: testResolver },
+    { cleanup: resetOnlyCleanup(), resolve: testResolver, fetch: offlineFetch, hostReadings: QUIET_HOST },
   );
   try {
     await mkdir(join(dataDir, "sim-images"));

@@ -36,7 +36,7 @@ Every signed-in page has a header with:
 
 - **boardyard**, which returns to the Boards page, and the navigation: **Boards**, **Queue**, **Sessions**, **Tokens**, **Settings**, the views of the spec's UI table; a board's own page opens from the board;
 - the connection badge (below);
-- the notification icon: it opens the list of notifications, which says `No notifications.` (the farm does not keep notifications yet);
+- the notification icon, with the number of unread notifications on it (`99+` above 99), which opens the list of notifications ([Notifications](#notifications), below);
 - the owner's email and **Sign out**.
 
 An address that is no page shows `Page not found` with **Back to the boards**.
@@ -101,6 +101,14 @@ While an agent flashes the board through its tunnel, the preview shows esptool's
 
 **Revoke** says what it will do, `It ends 2 active leases` (or `It has no active lease.`), and revokes only on its confirm button: the token stops working at once, its leases end `revoked_by_user`, its waiting tickets are cancelled, and a message says how many of each.
 
+## Notifications
+
+The farm stores a notification when something needs the owner: a board in `error` or `tainted`, an `unreachable` board, with what to do for its interface (`hold BOOT and press reset on it` on native USB; on a UART bridge, release EN and GPIO0, then retry the board), a flash health warning or a worn-out flash, a lease that ended because its board was unplugged, replaced, failed or did not come back after a power cycle (one item for the lease, not a second one for the board's `error`), a long lease that expired or lost its board, a clock that did not synchronize, a full disk or a hot Raspberry Pi (the thresholds are in **Settings**, **Host health**), and a new boardyard release. For example `c6-a1b2c3: tainted, eFuse changed after a lease`.
+
+The icon opens the list, newest first, 50 at a time: **Show more** reads 50 more. Each item shows its level (an error, warning or info icon), its text and when it happened. When the same thing happens again to the same board (or the host) within an hour of the last time, and you have not read it yet, the item counts it instead of adding another, e.g. `×3`, and shows the last time. An unread item is in bold with a dot.
+
+Clicking an item marks it read, which lowers the number on the icon, and opens what it is about: the board's page, the **Sessions** page for a lease without a board, or the release page on GitHub for a new version (only a page on `https://`). **Mark all read** sets the number to zero. Without any notification the list says `No notifications.`. The number and the list follow the farm live, also when you read notifications in another tab or browser. Read notifications are kept 30 days after you read them; unread ones are kept until you read them.
+
 ## Settings
 
 `/settings` is one page in sections.
@@ -109,7 +117,9 @@ While an agent flashes the board through its tunnel, the preview shows esptool's
 - **Power per slot**: each slot's backend, verdict and state, and the board in it, read only. v1 has no power control, so every slot is `none` or `unverified` and a power cycle is a reset; checking a slot again comes with automatic power verification after 1.0.
 - **Session logs**: how much the session logs use and how much of the data partition is free, and the two retention limits, **Keep logs for (days)** and **At most (MiB in total)**, with **Save**, which sends only the limits you changed. The logs of ended leases are deleted, the longest ended first, once they are older than the age limit, and while all logs together pass the size limit or the disk runs low.
 
-The settings of later versions (long leases, host health and the version check, backup) will get their own sections.
+- **Host health**: how full the data partition is (`The data partition is 42.1% full (…) free of …`) and the Raspberry Pi's temperature (`The host has no temperature sensor.` where there is none), read when the page opens. **Notify when the disk is (% full)** (50 to 99, 90 by default) and **Notify when the host is (°C)** (40 to 100, 80 by default) set when a notification is stored; it is stored again only after the value fell 5 below the threshold. **Check GitHub once a day for a new release** (on by default) turns the version check on or off; under it, `The newest release is <version> (checked <time>).`, `The last check found no release (checked <time>).`, or `No version check has answered yet.`. A threshold out of its bounds is refused with `Disk: A whole number from 50 to 99.` and `Temperature: A whole number from 40 to 100.` (both when both are wrong) before anything is sent. **Save** sends what changed.
+
+The settings of later versions (long leases, backup) will get their own sections.
 
 ## Live updates and the connection badge
 
@@ -124,7 +134,7 @@ The badge in the header says whether the page is current:
 
 While `Stale`, a red bar under the header says `No live connection to the server since <time>. What you see may be out of date; boardyard keeps trying to reconnect and reloads the data when it does.` The page keeps trying, with at most 10 seconds between attempts; when the connection is back the badge turns `Live` and the page reads its data again, so whatever happened meanwhile shows.
 
-Boards, a board's page, Queue, Sessions and the power of the slots follow the farm live. Tokens and the session log usage are read each time their page opens, since an agent's request (a token's last use) and a board's output (the logs' size) send no event; open the page again to read them anew. The serial preview has a connection of its own: when it drops, the line above the preview says `Reconnecting…` and the preview goes on, missing what the board printed meanwhile. After about 18 seconds without a connection it stops with `The preview stopped: the server refused it or did not answer.` and **Retry**.
+Boards, a board's page, Queue, Sessions and the power of the slots follow the farm live. The notification icon follows the farm live too. Tokens, the session log usage and the host's readings are read each time their page opens, since an agent's request (a token's last use) and a board's output (the logs' size) send no event; open the page again to read them anew. The serial preview has a connection of its own: when it drops, the line above the preview says `Reconnecting…` and the preview goes on, missing what the board printed meanwhile. After about 18 seconds without a connection it stops with `The preview stopped: the server refused it or did not answer.` and **Retry**.
 
 ## When something fails
 

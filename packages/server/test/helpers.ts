@@ -48,6 +48,15 @@ export const TEST_PRINCIPAL: Principal = Object.freeze<Principal>({
 
 export const testResolver: PrincipalResolver = () => TEST_PRINCIPAL;
 
+/** The version check's `fetch` in test servers: no network, so no test asks GitHub. */
+export const offlineFetch: typeof fetch = () => Promise.reject(new TypeError("fetch failed: tests are offline"));
+
+/** Host readings of test servers: a disk far from full and no temperature sensor, whatever the machine reads. */
+export const QUIET_HOST = {
+  diskUsage: async () => ({ usedPercent: 10, freeBytes: 9_000_000_000, totalBytes: 10_000_000_000 }),
+  temperature: async () => null,
+};
+
 /** A timesync directory whose clock has synchronized: it holds the `synchronized` file. */
 export function synchronizedTimesyncDir(): string {
   const dir = tempDir("boardyard-timesync-");
@@ -86,6 +95,8 @@ export async function startTestServer(
   const cleanup = rest.cleanup ?? (pipeline === true ? undefined : resetOnlyCleanup());
   const resolve = rest.resolve ?? (realAuth === true ? undefined : testResolver);
   const server = await startServer(config, {
+    fetch: offlineFetch,
+    hostReadings: QUIET_HOST,
     ...rest,
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(resolve === undefined ? {} : { resolve }),

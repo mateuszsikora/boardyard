@@ -47,6 +47,8 @@ import { ESP_FAMILY, EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
 import { DriverRegistry } from "./drivers/registry.ts";
 import { EventBus } from "./events/bus.ts";
+import { HostHealth, type HostHealthOptions } from "./events/host-health.ts";
+import { VersionCheck } from "./events/version-check.ts";
 import { BoardOperations, resetLinesOf } from "./leases/board-operations.ts";
 import type { CleanupHandler } from "./leases/cleanup.ts";
 import { LeaseEngine } from "./leases/engine.ts";
@@ -95,6 +97,13 @@ export type StartOptions = {
   cleanup?: CleanupHandler;
   /** The built web UI the TCP port serves (plan U24); DEFAULT_WEB_DIR, packages/web/dist, by default. */
   webDir?: string;
+  /**
+   * The `fetch` of the daily version check (plan U28); global `fetch` by default. Tests pass one that fails, so no
+   * test asks GitHub.
+   */
+  fetch?: typeof fetch;
+  /** Replaces the host's readings (plan U28); tests pass fixed ones. */
+  hostReadings?: Pick<HostHealthOptions, "diskUsage" | "temperature">;
 };
 
 export type RunningServer = {
@@ -212,6 +221,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let healthcheck: FreeBoardHealthcheck | undefined;
   let preview: SerialPreview | undefined;
   let events: EventBus | undefined;
+  let hostHealth: HostHealth | undefined;
+  let versionCheck: VersionCheck | undefined;
   let http: Server | undefined;
   let tokens: TokenService | undefined;
   // `@hono/node-server` closes it when the HTTP server closes; shutdown closes its clients first.
@@ -226,6 +237,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     // WebSockets first: the HTTP server's close waits for them, and `closeAllConnections` does not reach them.
     credentials.stop();
     tokens?.stop();
+    hostHealth?.stop();
+    versionCheck?.stop();
     await operations?.close();
     await power?.close();
     events?.close();
@@ -617,6 +630,23 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     operations.recover();
     if (options.healthcheck !== false) checks.start();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
+    // Notifications of the host's disk and temperature, and of new releases (plan U28).
+    hostHealth = new HostHealth({
+      scheduler: engine.scheduler,
+      clock,
+      dataDir: config.dataDir,
+      logger,
+      ...options.hostReadings,
+    });
+    hostHealth.start();
+    versionCheck = new VersionCheck({
+      scheduler: engine.scheduler,
+      clock,
+      current: SERVER_VERSION,
+      logger,
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    });
+    versionCheck.start();
 
     // Accounts and tokens (plan U22, KTD13).
     const auth = createAuth({ db: repo.db, secret: loadAuthSecret(config.authSecretFile), logger });
@@ -655,6 +685,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       presence: registry,
       boardActions,
       preview: serialPreview,
+      host: hostHealth,
+      versionCheck,
       auth: {
         auth,
         limiter: new LoginLimiter(clock, options.loginLimit),

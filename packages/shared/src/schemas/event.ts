@@ -117,6 +117,33 @@ export const EventSchema = z
       }),
     ),
     event(
+      "server.host_health",
+      z.object({
+        kind: z
+          .enum(["disk", "temperature"])
+          .describe("disk: the data partition's use passed its threshold; temperature: the host's passed its own."),
+        value: z.number().describe("The reading: percent of the data partition used, or degrees Celsius."),
+        threshold: z.number().describe("The threshold of the host settings it passed, in the same unit."),
+        message: z.string(),
+      }),
+    ),
+    event(
+      "server.new_version",
+      z.object({
+        version: z.string().describe("The newer release, e.g. 0.4.0."),
+        current: z.string().describe("The version this server runs."),
+        url: z.string().describe("The release's page on GitHub."),
+        message: z.string(),
+      }),
+    ),
+    event(
+      "notification.read",
+      z.object({
+        notificationId: EventIdSchema.nullable().describe("The notification marked read; null when all were."),
+        unread: z.int().nonnegative().describe("How many notifications are unread now."),
+      }),
+    ),
+    event(
       "board.interface_changed",
       z.object({
         boardId: BoardIdSchema,

@@ -73,7 +73,7 @@ Read the serial log of a board of your lease: `GET /api/v1/leases/<id>/log?forma
 
 ## Events
 
-The server records what happens on the farm as events: `ticket.queued` (a lease request joined the queue), `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID), `board.flash_health` (a write that did not verify, a self-test warning, a wear warning, or worn-out flash; [the cleanup user document](cleanup-user.md#flash-health)), and `server.clock_unsynchronized` (the clock of the Raspberry Pi did not synchronize within 15 minutes of a server start, so the times the server shows and stores may lag, and so may the deadlines of leases from before a power loss; `data.message` says which; [leases](leases-user.md), "When the server restarts") so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
+The server records what happens on the farm as events: `ticket.queued` (a lease request joined the queue), `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.renewed`, `lease.ended`, `board.added` (a board was plugged in or came back), `board.removed` (it was unplugged), `board.status`, `board.interface_changed` (a board's USB interfaces changed, for example when firmware on native USB re-enumerates with another ID), `board.flash_health` (a write that did not verify, a self-test warning, a wear warning, or worn-out flash; [the cleanup user document](cleanup-user.md#flash-health)), and `server.clock_unsynchronized` (the clock of the Raspberry Pi did not synchronize within 15 minutes of a server start, so the times the server shows and stores may lag, and so may the deadlines of leases from before a power loss; `data.message` says which; [leases](leases-user.md), "When the server restarts"), `server.host_health` (the data partition or the Raspberry Pi's temperature reached the owner's threshold), `server.new_version` (a newer boardyard was released) and `notification.read` (the owner read one or all notifications; `data.unread` is how many are left) so far. Each is a JSON object with `id`, `type`, `at`, `level` (`info`, `warning` or `error`) and `data`, for example:
 
 ```json
 {"id":"42","type":"ticket.granted","at":"2026-11-27T10:00:05.000Z","level":"info","data":{"ticketId":"ticket_0XjZ…","leaseId":"lease_Hq2n…"}}
@@ -115,6 +115,14 @@ Every error answer has the same body, with an HTTP status that fits the code:
 A route that takes a body needs it as JSON with `content-type: application/json`; without the header, or with another type, the answer is `invalid_request` with `The request needs a JSON body, sent with content-type: application/json.` (`curl` needs `-H 'content-type: application/json'` with `-d`).
 
 The table of every code, with its HTTP status and its `by` exit code, is in [the API technical document](api-technical.md#failure-modes).
+
+## Notifications
+
+The owner's notifications are the events the owner should see: a board in `error`, `tainted` or `unreachable`, flash health warnings, a lease its board ended (or a long lease that expired), and the `server.*` events above. They are for the owner only; a token gets `403`.
+
+- `GET /api/v1/notifications?limit=50` returns `{"notifications":[…],"total":3,"unread":2}`, newest first. Each has `id`, `type`, `level`, `text` (e.g. `c6-a1b2c3: tainted, eFuse changed after a lease`), `at` and `lastAt`, `count` (the same event for the same board or the host within an hour of the last one, while unread, counts on one notification), `read`, `boardId`, `leaseId` and `url` (a new release's page).
+- `POST /api/v1/notifications/<id>/read` marks one read and returns it; `POST /api/v1/notifications/read-all` marks all of them read and returns `{"marked":2,"unread":0}`.
+- `GET /api/v1/settings/host` returns the host settings, `diskUsagePercent` (90), `temperatureCelsius` (80) and `versionCheck` (true), with the disk use and temperature now and the newest release the version check found; `PATCH /api/v1/settings/host` with e.g. `{"diskUsagePercent":85,"versionCheck":false}` changes them (thresholds 50 to 99 % and 40 to 100 °C).
 
 ## Session log storage
 

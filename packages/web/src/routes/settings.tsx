@@ -1,20 +1,29 @@
 // The Settings view (plan U25; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections. The lease
 // defaults, editable within LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only
 // (re-checking it comes with automatic power verification after 1.0); and the session logs' disk use with their
-// retention limits. Later versions add their own sections (long leases, host health, backup).
+// retention limits; and the host's health: the thresholds of its disk and temperature notifications, what it reads
+// now, and the daily version check. Later versions add their own sections (long leases, backup).
 
-import { LEASE_SETTING_MAX, type LeaseSettings, type LogUsage, type Slot } from "@boardyard/shared";
+import {
+  HOST_THRESHOLD_BOUNDS,
+  type HostSettingsUpdate,
+  type HostStatus,
+  LEASE_SETTING_MAX,
+  type LeaseSettings,
+  type LogUsage,
+  type Slot,
+} from "@boardyard/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type * as React from "react";
 import { useState } from "react";
 import { api } from "../api/client.ts";
-import { FARM_KEY, logUsageQuery, settingsQuery, slotsQuery } from "../api/queries.ts";
+import { FARM_KEY, hostSettingsQuery, logUsageQuery, settingsQuery, slotsQuery } from "../api/queries.ts";
 import { QueryState } from "../components/query-state.tsx";
 import { showToast } from "../components/toaster.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
-import { formatBytes, formatDuration } from "../lib/format.ts";
+import { formatBytes, formatDuration, formatTime } from "../lib/format.ts";
 
 /** The lease settings the form edits, with what each means and how it is shown. */
 export const LEASE_FIELDS: {
@@ -251,6 +260,135 @@ function LogLimits({ usage }: { usage: LogUsage }) {
   );
 }
 
+/** A threshold field's value, or why it is refused: a whole number within HOST_THRESHOLD_BOUNDS. */
+export function checkThreshold(
+  key: keyof typeof HOST_THRESHOLD_BOUNDS,
+  text: string,
+): { value: number } | { error: string } {
+  const { min, max } = HOST_THRESHOLD_BOUNDS[key];
+  const value = Number(text.trim());
+  if (text.trim() === "" || !Number.isInteger(value) || value < min || value > max) {
+    return { error: `A whole number from ${min} to ${max}.` };
+  }
+  return { value };
+}
+
+/** What the last version check found, in words. */
+export function describeVersionCheck(status: Pick<HostStatus, "latestVersion" | "versionCheckedAt">): string {
+  if (status.versionCheckedAt === null) return "No version check has answered yet.";
+  const checked = `checked ${formatTime(status.versionCheckedAt)}`;
+  return status.latestVersion === null
+    ? `The last check found no release (${checked}).`
+    : `The newest release is ${status.latestVersion} (${checked}).`;
+}
+
+function HostHealth({ status }: { status: HostStatus }) {
+  const queryClient = useQueryClient();
+  const [disk, setDisk] = useState(String(status.diskUsagePercent));
+  const [temperature, setTemperature] = useState(String(status.temperatureCelsius));
+  const [versionCheck, setVersionCheck] = useState(status.versionCheck);
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: api.updateHostSettings,
+    onSuccess: (saved) => {
+      queryClient.setQueryData(hostSettingsQuery.queryKey, saved);
+      showToast({ kind: "success", title: "Host settings saved." });
+    },
+  });
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const checkedDisk = checkThreshold("diskUsagePercent", disk);
+    const checkedTemperature = checkThreshold("temperatureCelsius", temperature);
+    if ("error" in checkedDisk || "error" in checkedTemperature) {
+      // Both at once, so fixing one does not reveal the other only at the next Save.
+      const errors = [
+        "error" in checkedDisk ? `Disk: ${checkedDisk.error}` : null,
+        "error" in checkedTemperature ? `Temperature: ${checkedTemperature.error}` : null,
+      ];
+      setError(errors.filter((each) => each !== null).join(" "));
+      return;
+    }
+    setError(null);
+    const changes: HostSettingsUpdate = {
+      ...(checkedDisk.value === status.diskUsagePercent ? {} : { diskUsagePercent: checkedDisk.value }),
+      ...(checkedTemperature.value === status.temperatureCelsius
+        ? {}
+        : { temperatureCelsius: checkedTemperature.value }),
+      ...(versionCheck === status.versionCheck ? {} : { versionCheck }),
+    };
+    if (Object.keys(changes).length > 0) save.mutate(changes);
+  };
+  return (
+    <form className="grid gap-4" onSubmit={submit} noValidate>
+      <p className="text-sm">
+        {status.disk === null ? (
+          "The data partition could not be read."
+        ) : (
+          <>
+            The data partition is <strong>{status.disk.usedPercent}%</strong> full ({formatBytes(status.disk.freeBytes)}{" "}
+            free of {formatBytes(status.disk.totalBytes)}).
+          </>
+        )}{" "}
+        {status.temperature === null ? (
+          "The host has no temperature sensor."
+        ) : (
+          <>
+            The Raspberry Pi is at <strong>{status.temperature} °C</strong>.
+          </>
+        )}
+      </p>
+      <div className="flex flex-wrap items-end gap-4">
+        <div className="grid gap-1.5">
+          <Label htmlFor="host-disk">Notify when the disk is (% full)</Label>
+          <Input
+            id="host-disk"
+            inputMode="numeric"
+            value={disk}
+            onChange={(e) => setDisk(e.target.value)}
+            className="w-32"
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="host-temperature">Notify when the host is (°C)</Label>
+          <Input
+            id="host-temperature"
+            inputMode="numeric"
+            value={temperature}
+            onChange={(e) => setTemperature(e.target.value)}
+            className="w-32"
+          />
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          id="host-version-check"
+          type="checkbox"
+          checked={versionCheck}
+          onChange={(e) => setVersionCheck(e.target.checked)}
+          className="size-4"
+        />
+        <Label htmlFor="host-version-check">Check GitHub once a day for a new release</Label>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {describeVersionCheck(status)} A reading that reaches its threshold, and a newer release, appear in the
+        notifications. The disk threshold is from {HOST_THRESHOLD_BOUNDS.diskUsagePercent.min} to{" "}
+        {HOST_THRESHOLD_BOUNDS.diskUsagePercent.max} %, the temperature from{" "}
+        {HOST_THRESHOLD_BOUNDS.temperatureCelsius.min} to {HOST_THRESHOLD_BOUNDS.temperatureCelsius.max} °C.
+      </p>
+      {error === null ? null : (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <div>
+        <Button type="submit" disabled={save.isPending}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
   return (
     <section className="grid gap-4 rounded-xl border bg-card p-5 shadow-sm">
@@ -267,6 +405,7 @@ export function SettingsPage() {
   const settings = useQuery(settingsQuery);
   const slots = useQuery(slotsQuery);
   const usage = useQuery(logUsageQuery);
+  const host = useQuery(hostSettingsQuery);
   return (
     <div className="grid gap-6">
       <h1 className="text-xl font-semibold">Settings</h1>
@@ -283,6 +422,9 @@ export function SettingsPage() {
       </Section>
       <Section title="Session logs" description="The serial logs of leases, kept on the Raspberry Pi.">
         <QueryState query={usage}>{(data) => <LogLimits usage={data} />}</QueryState>
+      </Section>
+      <Section title="Host health" description="The Raspberry Pi's disk and temperature, and new releases.">
+        <QueryState query={host}>{(data) => <HostHealth status={data} />}</QueryState>
       </Section>
     </div>
   );

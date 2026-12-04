@@ -226,10 +226,8 @@ describe("the cleanup pipeline", () => {
         n.type,
         (n.data as { kind?: string; status?: string }).kind ?? (n.data as { status?: string }).status,
       ]),
-    ).toEqual([
-      ["board.flash_health", "flash_worn"],
-      ["board.status", "error"],
-    ]);
+      // One incident, one notification: the board's error says flash_worn, which the flash test's already names.
+    ).toEqual([["board.flash_health", "flash_worn"]]);
     const reason = farm.events.findLast((e) => e.type === "board.status");
     expect(reason?.type === "board.status" && reason.data.unavailableReason?.code).toBe("flash_worn");
     expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(/No board matches/);

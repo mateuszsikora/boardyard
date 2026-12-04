@@ -27,6 +27,7 @@ import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { type Clock, systemClock } from "../clock.ts";
 import type { Queryable, Repository } from "../db/repository.ts";
 import { board, boardSettings, lease, leaseItem, ticket, ticketItem } from "../db/schema.ts";
+import { boardStatusNotifies, leaseEndNotifies } from "../events/notifications.ts";
 import { TunnelActivity } from "./activity.ts";
 import { assignBoards, isAllocatable, isSatisfiable, noMatchingBoardError, planQueue } from "./allocator.ts";
 import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
@@ -1091,6 +1092,8 @@ export class LeaseEngine {
     ctx.emit({
       type: "lease.ended",
       level: endLevel(reason),
+      // An end its board caused, or a long lease that expired, is a notification for the owner (plan U28).
+      notification: leaseEndNotifies(reason, row.mode),
       leaseId: row.id,
       boardId: endBoardId,
       data: { leaseId: row.id, end },
@@ -1133,9 +1136,11 @@ export class LeaseEngine {
     const outOfPool = status === "error" || status === "tainted" || status === "unreachable";
     ctx.emit({
       type: "board.status",
-      level: outOfPool ? "warning" : "info",
-      // A board taken out of the pool by a failed check is a notification for the owner (docs/spec.md).
-      notification: outOfPool,
+      // `unreachable` waits for the owner's hands on the board; `error` and `tainted` mean it failed.
+      level: !outOfPool ? "info" : status === "unreachable" ? "warning" : "error",
+      // A board taken out of the pool by a failed check is a notification for the owner (docs/spec.md), unless
+      // another notification of the same incident names the cause (boardStatusNotifies).
+      notification: outOfPool && boardStatusNotifies(detail),
       boardId,
       data: {
         boardId,

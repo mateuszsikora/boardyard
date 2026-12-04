@@ -1,7 +1,14 @@
 import type { Board, BoardList, FarmEvent } from "@boardyard/shared";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_ENDED_CODE, applyEvent, eventsUrl, LiveEvents, type LiveSocket } from "../src/api/live.ts";
+import {
+  AUTH_ENDED_CODE,
+  applyEvent,
+  changesNotifications,
+  eventsUrl,
+  LiveEvents,
+  type LiveSocket,
+} from "../src/api/live.ts";
 import { boardsQuery, queryKeys } from "../src/api/queries.ts";
 
 /** A socket the test opens, sends to and drops by hand. */
@@ -297,6 +304,33 @@ describe("the live layer", () => {
     expect(fetchBoards).toHaveBeenCalledTimes(before + 1);
   });
 
+  it("reads the notifications again, and nothing else, after a board.status that may have stored one", async () => {
+    current = setup();
+    const { live, sockets, fetchBoards, queryClient } = current;
+    const fetchNotifications = vi.fn(async () => ({ notifications: [], total: 0, unread: 0 }));
+    const notifications = new QueryObserver(queryClient, {
+      queryKey: queryKeys.notificationList(50),
+      queryFn: fetchNotifications,
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const unsubscribe = notifications.subscribe(() => {});
+    live.start();
+    sockets[0]?.open();
+    await settle();
+    const boardsBefore = fetchBoards.mock.calls.length;
+    const notificationsBefore = fetchNotifications.mock.calls.length;
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "cleaning", "free"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchNotifications).toHaveBeenCalledTimes(notificationsBefore);
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "tainted", "cleaning"));
+    sockets[0]?.send(statusEvent("c6-a1b2c3", "error", "free"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchNotifications).toHaveBeenCalledTimes(notificationsBefore + 1);
+    expect(fetchBoards).toHaveBeenCalledTimes(boardsBefore);
+    unsubscribe();
+  });
+
   it("closes its socket and stops reconnecting on stop", async () => {
     current = setup();
     const { live, sockets } = current;
@@ -384,6 +418,25 @@ describe("applyEvent", () => {
     const queryClient = new QueryClient();
     expect(applyEvent(queryClient, statusEvent("c6-a1b2c3", "leased", "free"))).toBe("ignored");
     expect(queryClient.getQueryData(queryKeys.boards)).toBeUndefined();
+  });
+});
+
+describe("changesNotifications", () => {
+  it("is true for the events that may store a notification or mark one read", () => {
+    expect(changesNotifications(statusEvent("c6-a1b2c3", "unreachable", "cleaning"))).toBe(true);
+    expect(changesNotifications(statusEvent("c6-a1b2c3", "free", "cleaning"))).toBe(false);
+    const at = { id: "1", at: NOW, level: "warning" } as const;
+    expect(
+      changesNotifications({
+        ...at,
+        type: "server.host_health",
+        data: { kind: "disk", value: 91, threshold: 90, message: "" },
+      }),
+    ).toBe(true);
+    expect(changesNotifications({ ...at, type: "notification.read", data: { notificationId: null, unread: 0 } })).toBe(
+      true,
+    );
+    expect(changesNotifications({ ...at, type: "ticket.queued", data: { ticketId: "t-1" } })).toBe(false);
   });
 });
 

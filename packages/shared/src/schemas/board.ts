@@ -220,10 +220,16 @@ export const SlotSchema = z
     port: z.int().positive(),
     usb3Twin: z.string().nullable().describe("USB path of the USB3 twin port, recorded for power control."),
     power: SlotPowerSchema,
-    boardId: BoardIdSchema.nullable(),
+    boardId: BoardIdSchema.nullable().describe("The board with an interface present in the slot now; null when empty."),
   })
   .meta({ id: "Slot" });
 export type Slot = z.infer<typeof SlotSchema>;
+
+/** Response of `GET /slots`. */
+export const SlotListSchema = z
+  .object({ slots: z.array(SlotSchema).describe("Every slot the farm has recorded, by hub path, then port.") })
+  .meta({ id: "SlotList" });
+export type SlotList = z.infer<typeof SlotListSchema>;
 
 export const SimBoardRequestSchema = z.strictObject({
   chip: z.enum(ESP_CHIPS),

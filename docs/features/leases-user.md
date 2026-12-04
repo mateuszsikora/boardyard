@@ -43,6 +43,8 @@ Then claim the lease by calling any lease route with that `leaseId`, such as `GE
 
 To leave the queue, `DELETE /api/v1/tickets/<id>`. If the ticket was granted in the meantime, the answer is the granted ticket with its `leaseId`: release that lease if you no longer want it.
 
+The farm owner sees every waiting ticket in the web UI's Queue page (`GET /api/v1/tickets`) and can remove yours (`POST /api/v1/tickets/<id>/remove`); your next heartbeat then answers `ticket_cancelled` with reason `owner`. Joining the queue sends a `ticket.queued` event to you and to the owner.
+
 A waiting ticket's `state` is `waiting`, or `starving` for a ticket of several boards that has waited `starvationTimeout` ([several boards in one lease](#several-boards-in-one-lease)). A ticket ends without a lease when it gets no heartbeat in time (state `expired`), when it was cancelled (`cancelled`), or when no board that could serve it was left for 60 seconds (`unsatisfiable`). `GET /api/v1/tickets/<id>` still shows it, with `ended.error` saying why; a heartbeat or a cancel on it answers that error: `410` `ticket_expired`, `410` `ticket_cancelled` (`reason` says by whom: `client`, `owner`, `token_revoked` or `token_expired`), or `409` `no_matching_board` with `The ticket ended: no board could serve it for 60 s.` A second cancel of your own ticket answers `ticket_cancelled` with `reason` `client`, which means your first cancel had already worked.
 
 ## Several boards in one lease

@@ -37,6 +37,11 @@ type Options = {
   preferredInterface: (boardId: string) => PortDevice | undefined;
   /** The lines a board's port sets after opening `device` while the lease has set none (the driver's `openLines`). */
   openLines?: (boardId: string, device: PortDevice) => LineState | null;
+  /**
+   * Resolves once nothing else holds the board's port (the healthcheck's console: a check, identify or the owner's
+   * serial preview), so the lease's port never meets a tty that is still locked by its previous user.
+   */
+  released?: (boardId: string) => Promise<void>;
 };
 
 /** Serializes port ownership changes per board, including release followed immediately by another grant. */
@@ -133,6 +138,8 @@ export class LeaseRecordings {
       }
       device ??= this.#options.preferredInterface(boardId);
       if (!device) return;
+      await this.#options.released?.(boardId);
+      if (this.#active.get(boardId) !== session) return;
       session.port = await this.#openPort(session.writer, device);
     } catch (error) {
       if (this.#active.get(boardId) === session) {

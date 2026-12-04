@@ -1,6 +1,6 @@
 # Web UI
 
-The farm's web app, for the owner: open it in a browser on the home network to create the owner account, sign in, and watch the boards change as they are plugged in, leased and cleaned. It updates itself over a live connection and says when that connection is down, so what it shows is never out of date without a warning. This is the shell: the account screens, the layout and a list of boards. Agents never use it; they use [tokens](auth-user.md#agent-tokens) and [the `by` CLI](cli-user.md).
+The farm's web app, for the owner: open it in a browser on the home network to create the owner account, sign in, and run the farm. It shows the hub's slots and the boards in them, each board's details, health and live serial output, the queue, every lease with its serial log, the agent tokens, and the settings, and it offers the owner's actions on them (identify, force release, the pool, cleanups, tokens). It updates itself over a live connection and says when that connection is down, so what it shows is never out of date without a warning. Agents never use it; they use [tokens](auth-user.md#agent-tokens) and [the `by` CLI](cli-user.md).
 
 ## Opening the web UI
 
@@ -34,16 +34,82 @@ On a fresh install every page shows **Create the owner account**. Fill in:
 
 Every signed-in page has a header with:
 
-- **boardyard**, which returns to the boards page, and the navigation (**Boards**);
+- **boardyard**, which returns to the Boards page, and the navigation: **Boards**, **Queue**, **Sessions**, **Tokens**, **Settings**, the views of the spec's UI table; a board's own page opens from the board;
 - the connection badge (below);
 - the notification icon: it opens the list of notifications, which says `No notifications.` (the farm does not keep notifications yet);
 - the owner's email and **Sign out**.
 
 An address that is no page shows `Page not found` with **Back to the boards**.
 
-## The boards page
+## Boards
 
-The start page lists every board the farm knows, one row each: **Slot** (the hub socket, `–` for a simulated board), **Board** (its ID, e.g. `c3-2f0e35`), **Chip** (or the family for a board without one), **Status** (a badge; `error`, `tainted`, `unreachable` and `offline`, which need attention, are red, `free` is green, and a board between states, `cleaning`, `probing`, `power_cycling` or `unidentified`, is amber), **Holder** (the token or `owner` that leases it, `–` when free) and **Queue** (tickets waiting for it). A row changes as soon as the board does, the holder a fraction of a second after the status; there is nothing to reload. The one exception is **Queue**: the server sends no event when an agent joins the queue, so a new waiting ticket shows only when something else changes the list (a lease ends, a ticket is granted, expires or is cancelled) or the page is loaded again. With no board at all it says `No boards yet. Plug a board into the hub and it shows here.`
+The start page (`/`) draws each hub the farm has seen as its slots, one card per port in port order, under a heading such as `Hub 1-1 (1a86:8091), 7 slots`. A card names its port (`Port 3`) and slot ID (`1-1:3`), and says how the slot can cut power (`power: unverified`; see [Settings](#settings)). Below that it shows:
+
+- the board plugged into the port: its ID (a link to [its page](#a-board)), its chip (or family), its tags, its status badge with the reason it cannot be leased when there is one (for example `eFuse changed after a lease`), **Holder** (the token or `owner` that leases it, with the lease mode unless it is `normal`, and the time left before the deadline its activity cannot move, the `maxDuration` limit of a normal lease or the end of a long one, `ends in 1:42:07 at most`, or `no deadline` for a hold; the lease ends sooner when its agent stays idle for its idle timeout, a deadline the agent's activity keeps moving and the page does not count down) and **Queue** (tickets waiting for it);
+- `A second interface of <board>.` when the port holds the second USB connection of a board shown in another port (a DevKit with both sockets plugged in);
+- `Empty` when nothing is plugged in, with `Last: <board> (offline)` when a board was in it last.
+
+Each board card has its quick actions: **Identify** (for a free ESP board, see [identify](#identify-and-the-unplug-check)), **Exclude from pool** or **Return to pool**, and **Force release** for a leased board. Simulated boards, which have no slot, follow under **Simulated boards**, and a board in a slot of a hub the farm has no record of under **Boards in slots of no known hub**.
+
+Every status has a badge: `free` is green; a board between states (`cleaning`, `probing`, `power_cycling`, `unidentified`) amber; the four that need the owner (`error`, `tainted`, `unreachable` and `offline`) red with a warning sign; the others (`leased`, `disabled`, `powered_off`) grey. A card changes as soon as the board does, the holder a fraction of a second after the status. With no hub and no board at all the page says `No boards yet. Plug a board into the hub and it shows here.`
+
+## A board
+
+`/boards/<id>` shows one board: its ID, chip, status badge and the reason it cannot be leased, then these sections.
+
+- **Lease**: the holder, lease ID, mode, since when, **Ends in** (the time left before the deadline activity cannot move, as on the Boards page) and **Idle deadline** (the time the lease ends without activity, as the page last read it; the agent's activity moves it later without telling the page), with **Force release**; `No lease.` otherwise.
+- **Actions**: **Identify**, **Exclude from pool** or **Return to pool**, **Retry** for a board in `error` or `unreachable` (it probes the board again and cleans it), **Re-baseline** for a `tainted` board (the eFuses as they are become its baseline, then it is cleaned; only once you know why they changed), and **Cleanup by hand**: choose **The board's cleanup setting**, **Full: erase and idle firmware**, **Reset only (power cycle)** or **Idle firmware**, then **Run cleanup**. A cleanup runs only on a board without a lease; the board shows `cleaning`, then `free`, or `error` when a step fails ([cleanup](cleanup-user.md)).
+- **Where it is**: the hub and port (`Hub 1-1 (1a86:8091), port 5 (1-1:5).`), the hub's ports with this board's port outlined, and the [unplug check](#identify-and-the-unplug-check).
+- **Serial preview**: what the board prints, live ([below](#the-serial-preview)).
+- **Details**: family, chip, fingerprint, flash size, whether it is recoverable (it has a UART bridge), its capabilities, eFuse protection, tags, note, and its interfaces (type, slot, USB ID, serial number, device, or `absent`).
+- **Odometer**: first seen, leases, hours leased and powered, flash writes, erase cycles, cleanups, resets, power cycles and failures by kind; for a board with a weak fingerprint it says the counts stay with the slot.
+- **Flash health**: the estimated wear the farm caused (a lower bound: writes through the tunnel are not counted), the last verify, the last self-test (flash, and PSRAM when the idle firmware found some) and the last flash test, each `passed` or `failed` with its time, or `never`; and **Flash test**, the deep test on demand for an ESP board without a lease: it writes, reads back and erases the flash ranges the farm uses and flashes the idle firmware again, which takes from seconds to a few minutes (18 s on an ESP32-C3 with 4 MB). A toast says whether it passed; a failed test leaves the board in `error` (`flash_worn`).
+- **Recent leases**: the board's last 20 leases with owner, mode, start, end and end reason, each with **Download log**.
+
+Tags, note and eFuse protection are shown under **Details**; editing them, and the cleanup after a lease and the LED for identify, comes with a later version.
+
+### Identify and the unplug check
+
+**Identify** makes a free ESP board running the idle firmware blink its LED for 60 seconds. The button turns into `Blinking, 0:42 left` with **Stop blinking**, which stops it; when the minute is over, or the board is leased or cleaned, it turns back by itself. A board that cannot blink (simulated, not an ESP board, not free) has the button greyed out with the reason; the server refuses a board without the idle firmware or with its LED set to `none`, and its message names the slot.
+
+For a board that cannot blink, **Where it is** gives its port on the hub, and **Unplug check** confirms it: press it, then unplug the board you suspect. The moment this board's device disappears its port lights up green, and the page says `<board> disappeared from port 5: the board you unplugged is this one. Plug it back in the same port.` If you unplug another board, nothing lights up; **Cancel** ends the check.
+
+### The serial preview
+
+The preview is a log, not a terminal: one row per line with the time the Raspberry Pi read its first byte (`10:00:01.234`, in your browser's time zone), and the board's text with its ANSI colours (ESP-IDF's green `I`, yellow `W` and red `E` lines) shown as colours, never as escape characters. A progress line that the board redraws with a carriage return (esptool's `Writing at 0x…`) stays one row and updates in place. Only the rows in view are drawn, so a long log stays fast; the preview keeps the last 10 000 lines, and **Clear** empties it.
+
+- It follows the newest line. Scroll up and it stops following, while new lines keep arriving below; a button says how many arrived (`5 new lines, resume autoscroll`) and takes you back. Scrolling back to the bottom resumes it too.
+- **Search** shows only the lines that contain the text, in any case, with each match marked and a count (`2 of 4 lines`).
+- Select rows to copy them (the times are left out of a selection), or **Copy** for every row shown, times included.
+- The line above it says where the text comes from: `Live: the board's output during its lease.`, `Live: the board's output, read from its port while it is not leased.` (a free board shows its idle heartbeat once a second), or why there is none for now: `Waiting: a cleanup, a probe, a power cycle, a check or identify is using the board's port.`, `A simulated board's simulator runs only during a lease or a cleanup.`, `Paused while the board blinks for identify: opening its port could end the blink.`
+
+While an agent flashes the board through its tunnel, the preview shows esptool's binary protocol as unreadable characters; that is expected. It sends nothing to the board and never keeps a lease alive ([the serial preview](serial-logs-user.md)). A board that is not plugged in or does not answer (`offline`, `unreachable`) shows a placeholder instead: `The board is not plugged in, so there is nothing to show.` or `The board does not answer on its port. Retry it once its firmware lets the farm reach it again.` The preview starts with what the board prints from the moment the page opens; the earlier output is in the lease's log.
+
+## Queue
+
+`/queue` lists the tickets waiting for a board, grouped by what they ask for (`esp32c6 #psram`, `board c6-a1b2c3`, `any board`, one part per board of a multi-board ticket), each with its position in the queue, its token, its label, how long it has waited, its state (`waiting`, `starving`, `allocating`) and when its next heartbeat is due. **Remove** asks first, then takes the ticket out of the queue; the agent learns that the owner cancelled it. With no ticket it says `No ticket waits: every request got a board at once.` A new ticket appears as soon as it joins the queue.
+
+## Sessions
+
+`/sessions` lists the newest 200 leases of every token: the active ones first, then the ended ones, each newest first, with owner, mode, label, start, end (or, while active, the time left before the deadline activity cannot move) and the end reason with its detail (`revoked_by_user (force_release)`). Each board of a lease has **Log**, which downloads that board's serial log of the lease as a text file named `<lease>-<board>.log`, ended leases included, as long as the logs are kept ([Settings](#settings)). Each line of the file is the time, `rx` (from the board) or `tx` (toward it), and the text, separated by tabs; markers such as a reset or a baud change are written `--` and the marker in brackets. A download reads at most 512 MiB of log data; a longer log ends with a line saying where the download stopped, and a message says so. Downloading never keeps a lease alive.
+
+## Tokens
+
+`/tokens` lists every agent token: name, its first characters (`by_abc…`), when it was created, its last use and the address it came from, when it expires (or `never`), and how many active leases it holds.
+
+**New token** opens a dialog: the client name (the agent's name on the farm, 1 to 32 letters, digits and `._-`, starting with a letter or digit; anything else is refused with the rule before anything is sent) and, with **The token expires**, the date and time it stops working, which must be in the future. **Create token** then shows the token once, with **Copy**, and the command that saves it for `by` on the agent's computer, with **Copy the command** ([agent tokens](auth-user.md#agent-tokens)). The dialog has no close button and Escape does nothing until you tick **I have saved the token**; then **Close** closes it, and the token is never shown again.
+
+**Revoke** says what it will do, `It ends 2 active leases` (or `It has no active lease.`), and revokes only on its confirm button: the token stops working at once, its leases end `revoked_by_user`, its waiting tickets are cancelled, and a message says how many of each.
+
+## Settings
+
+`/settings` is one page in sections.
+
+- **Lease defaults**: **Longest lease** (`maxDuration`, seconds, up to 604 800, 7 days), **Ticket without a heartbeat** (`ticketTtl`, seconds, up to 3 600) and **Leases and tickets per token** (`leaseLimitPerToken`, up to 100) and **Multi-board ticket starves after** (`starvationTimeout`, seconds, up to 86 400, a day: a ticket for several boards that has waited this long gets the free boards it can use reserved for it). Each shows its value in words (`7200` is `2 h`); a value that is not a whole number from 1 to its maximum is refused under its field with `A whole number from 1 to <maximum>.` before anything is sent. **Save** sends the values that changed.
+- **Power per slot**: each slot's backend, verdict and state, and the board in it, read only. v1 has no power control, so every slot is `none` or `unverified` and a power cycle is a reset; checking a slot again comes with automatic power verification after 1.0.
+- **Session logs**: how much the session logs use and how much of the data partition is free, and the two retention limits, **Keep logs for (days)** and **At most (MiB in total)**, with **Save**, which sends only the limits you changed. The logs of ended leases are deleted, the longest ended first, once they are older than the age limit, and while all logs together pass the size limit or the disk runs low.
+
+The settings of later versions (long leases, host health and the version check, backup) will get their own sections.
 
 ## Live updates and the connection badge
 
@@ -58,14 +124,18 @@ The badge in the header says whether the page is current:
 
 While `Stale`, a red bar under the header says `No live connection to the server since <time>. What you see may be out of date; boardyard keeps trying to reconnect and reloads the data when it does.` The page keeps trying, with at most 10 seconds between attempts; when the connection is back the badge turns `Live` and the page reads its data again, so whatever happened meanwhile shows.
 
+Boards, a board's page, Queue, Sessions and the power of the slots follow the farm live. Tokens and the session log usage are read each time their page opens, since an agent's request (a token's last use) and a board's output (the logs' size) send no event; open the page again to read them anew. The serial preview has a connection of its own: when it drops, the line above the preview says `Reconnecting…` and the preview goes on, missing what the board printed meanwhile. After about 18 seconds without a connection it stops with `The preview stopped: the server refused it or did not answer.` and **Retry**.
+
 ## When something fails
 
 - Data that cannot be loaded is replaced by the error (a whole page when the server cannot even say whether you are signed in, for example while it restarts), in red, with the server's message and hint and a **Retry** button that tries again, for example `The boardyard server did not answer.` with `Check that the server is running and this computer can reach it, then try again.` Data that was already shown stays under the error.
 - While data loads, grey placeholders stand in for it.
-- An action that fails shows a message in the bottom right corner with the server's message and hint; it closes after 8 seconds or with its close button. The account screens show their errors in the form instead.
+- An action that fails shows a message in the bottom right corner with the server's message and hint; it closes after 8 seconds or with its close button. The account screens and the new token dialog show their errors in the form instead. An action that succeeds and has no visible effect of its own (a saved setting, a revoked token, a copied token) says so the same way.
+- Every action that cannot be undone (force release, remove a ticket, revoke a token, a cleanup, re-baseline, the flash test) opens a dialog that says what will happen; it runs only on the dialog's red button, and **Cancel** or Escape leaves everything as it was.
 
 ## See also
 
 - [Authentication](auth-user.md): the account, sessions and tokens.
+- [Boards](boards-user.md), [cleanup](cleanup-user.md), [leases and the queue](leases-user.md) and [serial logs](serial-logs-user.md): what the actions and views of this app do on the farm.
 - [The server](server-user.md): starting it and the port it serves on.
 - [Web UI: technical](web-ui-technical.md)

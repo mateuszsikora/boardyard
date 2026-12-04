@@ -134,13 +134,13 @@ export class BoardActions {
       : "identify off";
     let heartbeat: Awaited<ReturnType<typeof waitForHeartbeat>>;
     try {
-      heartbeat = await healthcheck.withConsole(boardId, (signal) => {
+      heartbeat = await healthcheck.withConsole(boardId, async (signal) => {
         // Read again now that the port is ours: waiting for it, the board may have been leased or sent to cleanup.
         const now = this.#row(boardId);
         if (now.status !== "free" || now.needsCleanup) {
           throw refuse(`it is ${now.status}, and only a free board blinks.`, now.status);
         }
-        return waitForHeartbeat({
+        const answer = await waitForHeartbeat({
           open: boards.console(boardId),
           clock,
           signal,
@@ -149,6 +149,12 @@ export class BoardActions {
           timeoutMs: IDENTIFY_TIMEOUT_MS,
           match: (each) => each.identify === state,
         });
+        // Told while identify still holds the port, so the serial preview, which waits for it, never opens the port
+        // of a board that blinks (on some boards that restarts the chip and ends the blink).
+        if (answer !== null) {
+          healthcheck.blinking(boardId, request.on ? (request.seconds ?? IDENTIFY_DEFAULT_SECONDS) : null);
+        }
+        return answer;
       });
     } catch (error) {
       if (error instanceof IdleCommandError) {
@@ -161,7 +167,6 @@ export class BoardActions {
         message: `Board ${boardId} sent no heartbeat with identify=${state} within ${IDENTIFY_TIMEOUT_MS / 1000} s.`,
       });
     }
-    healthcheck.blinking(boardId, request.on ? (request.seconds ?? IDENTIFY_DEFAULT_SECONDS) : null);
     return { boardId, identify: state, led, slot: row.lastSlotId };
   }
 

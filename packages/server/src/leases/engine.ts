@@ -825,6 +825,11 @@ export class LeaseEngine {
     return this.#cancel(ticketId, "client");
   }
 
+  /** `GET /tickets`: every ticket waiting in the queue, first in line first, whoever holds it. Not a heartbeat. */
+  listQueuedTickets(): Ticket[] {
+    return queuedTickets(this.#repo.db).map((row) => this.#ticketView(row.id));
+  }
+
   /** Removes a ticket for the owner (the UI) or on token revocation, whoever holds it. */
   removeTicket(ticketId: string, by: Exclude<CancelledBy, "client"> = "owner"): Ticket {
     this.#assertRunning();
@@ -1339,6 +1344,7 @@ export class LeaseEngine {
       .insert(ticketItem)
       .values(selectors.map((selector, position) => ({ ticketId: id, position, kind: "board" as const, selector })))
       .run();
+    ctx.emit({ type: "ticket.queued", ticketId: id, data: { ticketId: id } });
     const runtime: TicketRuntime = {
       heartbeatDeadline: heartbeat === null ? null : ctx.mono + settings.ticketTtl * 1000,
       lastHeartbeat: heartbeat,

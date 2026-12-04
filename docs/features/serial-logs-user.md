@@ -4,6 +4,8 @@ Each board in a lease records from its serial interface at 115200 baud by defaul
 
 The server stores segment files in `logs/<lease>/<board>/` under its data directory. It pauses recording below 256 MiB of free space and resumes at 320 MiB. Gap markers identify the interruption and the number of bytes dropped during the pause.
 
+The owner can watch what any present board prints, live, in the web UI's serial preview (`WS /api/v1/boards/<id>/preview`, [the API](api-user.md#the-serial-preview)). During a lease it shows the same bytes the session log records; on a board no lease holds (a free board's idle heartbeat, a board in `error`), the server opens the board's port at 115200 baud for the preview only while nothing else needs it: a lease, a cleanup, identify or a probe takes the port, and the preview goes on once they are done. A heartbeat check of a free board reads the heartbeat from the preview instead of opening the port again. The preview sends nothing to the board and never extends a lease.
+
 If the server cannot start the log when it grants or restores a lease, it retries after one second or when the interface appears. Recording starts on the same lease once the log and port are ready.
 
 If the server cannot add the next log segment to the index, live subscribers still receive the board’s bytes. When the index becomes writable again, a gap marker reports the number of encoded bytes lost, including record headers. Recording continues on the same port.

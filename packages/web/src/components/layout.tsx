@@ -13,6 +13,15 @@ import { ConnectionBadge, StaleBanner, useLiveSnapshot } from "./connection-stat
 import { Notifications } from "./notifications.tsx";
 import { Button } from "./ui/button.tsx";
 
+/** The views of the spec's UI table, in its order. The Board view opens from a board. */
+const NAVIGATION = [
+  { to: "/", label: "Boards" },
+  { to: "/queue", label: "Queue" },
+  { to: "/sessions", label: "Sessions" },
+  { to: "/tokens", label: "Tokens" },
+  { to: "/settings", label: "Settings" },
+] as const;
+
 export function Layout({ session, live, children }: { session: Session; live: LiveEvents; children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -40,13 +49,17 @@ export function Layout({ session, live, children }: { session: Session; live: Li
             boardyard
           </Link>
           <nav className="flex items-center gap-4 text-sm">
-            <Link
-              to="/"
-              className="text-muted-foreground hover:text-foreground"
-              activeProps={{ className: "text-foreground font-medium" }}
-            >
-              Boards
-            </Link>
+            {NAVIGATION.map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                activeOptions={{ exact: item.to === "/" }}
+                className="text-muted-foreground hover:text-foreground"
+                activeProps={{ className: "text-foreground font-medium" }}
+              >
+                {item.label}
+              </Link>
+            ))}
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <ConnectionBadge snapshot={snapshot} />

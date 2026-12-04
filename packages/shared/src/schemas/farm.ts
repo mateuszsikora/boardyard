@@ -68,13 +68,26 @@ export const LeaseSettingsSchema = z
   .meta({ id: "LeaseSettings" });
 export type LeaseSettings = z.infer<typeof LeaseSettingsSchema>;
 
-/** Body of `PATCH /settings`: the settings to change, each a positive whole number. */
+/**
+ * The largest value of each lease setting `PATCH /settings` accepts: a normal lease no longer than the longest long
+ * lease (7 days, docs/spec.md, "Long lease"), a ticket kept for at most an hour without a heartbeat, and at most 100
+ * leases and tickets per token, and a multi-board ticket starving after at most a day. The web UI checks the same
+ * bounds before it sends.
+ */
+export const LEASE_SETTING_MAX = {
+  maxDuration: 604_800,
+  ticketTtl: 3_600,
+  leaseLimitPerToken: 100,
+  starvationTimeout: 86_400,
+} as const;
+
+/** Body of `PATCH /settings`: the settings to change, each a positive whole number up to LEASE_SETTING_MAX. */
 export const LeaseSettingsUpdateSchema = z
   .strictObject({
-    maxDuration: positive.optional(),
-    ticketTtl: positive.optional(),
-    leaseLimitPerToken: positive.optional(),
-    starvationTimeout: positive.optional(),
+    maxDuration: positive.max(LEASE_SETTING_MAX.maxDuration).optional(),
+    ticketTtl: positive.max(LEASE_SETTING_MAX.ticketTtl).optional(),
+    leaseLimitPerToken: positive.max(LEASE_SETTING_MAX.leaseLimitPerToken).optional(),
+    starvationTimeout: positive.max(LEASE_SETTING_MAX.starvationTimeout).optional(),
   })
   .meta({ id: "LeaseSettingsUpdate" });
 export type LeaseSettingsUpdate = z.infer<typeof LeaseSettingsUpdateSchema>;
@@ -85,3 +98,5 @@ export const LogUsageSchema = LogLimitsSchema.extend({
   totalBytes: z.int().nonnegative(),
   freeBytes: z.int().nonnegative(),
 }).meta({ id: "LogUsage" });
+export type LogUsage = z.infer<typeof LogUsageSchema>;
+export type LogLimits = z.infer<typeof LogLimitsSchema>;

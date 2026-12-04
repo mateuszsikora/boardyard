@@ -25,6 +25,8 @@ export type AppOptions = {
   history?: RouterHistory;
   /** Opens the event socket; the browser's WebSocket by default. */
   connect?: () => LiveSocket;
+  /** Opens a serial preview's socket at its URL; the browser's WebSocket by default. */
+  connectPreview?: (url: string) => LiveSocket;
 };
 
 export function createWebApp(options: AppOptions = {}) {
@@ -71,6 +73,6 @@ export function createWebApp(options: AppOptions = {}) {
     onAuthEnded: signedOut,
     ...(options.connect ? { connect: options.connect } : {}),
   });
-  const router = createAppRouter({ queryClient, live }, options.history);
+  const router = createAppRouter({ queryClient, live, connectPreview: options.connectPreview }, options.history);
   return { queryClient, live, router };
 }

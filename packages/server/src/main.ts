@@ -56,6 +56,7 @@ import { PowerService } from "./power/service.ts";
 import { sleep } from "./serial/capture.ts";
 import { LeaseRecordings } from "./serial/lease-recordings.ts";
 import type { LogicalPort } from "./serial/logical-port.ts";
+import { SerialPreview } from "./serial/preview.ts";
 import { openSerialportTransport } from "./serial/serialport-transport.ts";
 import type { TransportOpener } from "./serial/transport.ts";
 import { DEFAULT_WEB_DIR } from "./web.ts";
@@ -111,6 +112,8 @@ export type RunningServer = {
   /** The post-lease cleanup (plan U15). */
   readonly cleanup: CleanupPipeline;
   readonly healthcheck: FreeBoardHealthcheck;
+  /** The owner's serial preview of boards (plan U25). */
+  readonly preview: SerialPreview;
   /** Restart recovery (plan U10): the restart grace, the clock watch, and leases whose board is missing. */
   readonly recovery: RestartRecovery;
   /** The live events of `WS /events`. */
@@ -207,6 +210,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let operations: BoardOperations | undefined;
   let pipeline: CleanupPipeline | undefined;
   let healthcheck: FreeBoardHealthcheck | undefined;
+  let preview: SerialPreview | undefined;
   let events: EventBus | undefined;
   let http: Server | undefined;
   let tokens: TokenService | undefined;
@@ -225,6 +229,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     await operations?.close();
     await power?.close();
     events?.close();
+    // The previews close their sockets with 1001 and give their consoles back before the healthcheck stops.
+    preview?.close();
     await closeWebSockets(sockets, WEBSOCKET_CLOSE_GRACE_MS);
     await Promise.all([
       admin.close(),
@@ -304,6 +310,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       // A simulated board's port is not a tty: opening it asserts no line.
       openLines: (boardId, device) =>
         device.tty.startsWith("sim:") ? null : (driverOf(boardId).openLines?.(device.interfaceType) ?? null),
+      // A grant aborts the healthcheck's console (a check, identify, the owner's serial preview), but closing it takes
+      // a moment: the lease's port opens once it is closed, not into the tty's lock.
+      released: async (boardId) => {
+        await healthcheck?.release(boardId);
+      },
     });
     recordings = serial;
     const leasePort = async (id: string, boardId: string) => {
@@ -551,6 +562,28 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       logger,
     });
     healthcheck = checks;
+    // The owner's serial preview (plan U25): the lease's logical port while a lease holds the board, else the
+    // board's console through the healthcheck, which gives it up to whoever needs the port.
+    const serialPreview = new SerialPreview({
+      clock,
+      engine,
+      leasePort: (leaseId, boardId) => serial.readyPort(leaseId, boardId),
+      console: (boardId, handlers, signal, allowed) => checks.preview(boardId, handlers, signal, allowed),
+      board: (boardId) => {
+        const row = repo.db
+          .select({ status: board.status, needsCleanup: board.needsCleanup, family: board.family })
+          .from(board)
+          .where(eq(board.id, boardId))
+          .get();
+        if (row === undefined) return undefined;
+        return {
+          ...row,
+          present: isSim(boardId) || registry.preferredInterface(boardId) !== undefined,
+          blinking: checks.isBlinking(boardId),
+        };
+      },
+    });
+    preview = serialPreview;
     const boardActions = new BoardActions({
       repo,
       engine,
@@ -621,6 +654,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       logCursor: serial.cursor.bind(serial),
       presence: registry,
       boardActions,
+      preview: serialPreview,
       auth: {
         auth,
         limiter: new LoginLimiter(clock, options.loginLimit),
@@ -663,6 +697,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       recordings: serial,
       cleanup,
       healthcheck: checks,
+      preview: serialPreview,
       recovery: restart,
       events,
       sockets: credentials,

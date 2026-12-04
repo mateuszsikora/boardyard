@@ -32,3 +32,6 @@ Numbered domain rules of boardyard, each enforced by a test it names. How to add
 - **10.** A board's ID follows from its fingerprint: the same fingerprint gets the same board, with its tags, in any slot, and a board is never deleted when it is unplugged.
   `packages/server/test/boards/identity.test.ts::uses the short chip and 6 hex digits of the fingerprint's hash, like c6-a1b2c3`
   `packages/server/test/boards/registry.test.ts::keeps the ID and tags of a board replugged into another slot`
+- **11.** What the owner reads of a board's serial output never reaches the board and never keeps a lease alive: the serial preview writes nothing to the board and, like the owner's log read, does not move the lease's idle deadline.
+  `packages/server/test/api/preview.test.ts::shows a leased board's bytes from the lease's port, and opening it does not move the lease's idle deadline`
+  `packages/server/test/api/owner-views.test.ts::reads any lease's log for the owner, ended ones included, without counting as activity`

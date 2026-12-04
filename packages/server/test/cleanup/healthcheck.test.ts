@@ -5,6 +5,7 @@ import { waitForHeartbeat } from "../../src/cleanup/idle-console.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { board, boardSettings } from "../../src/db/schema.ts";
 import type { FlashImage } from "../../src/drivers/contract.ts";
+import type { TransportHandlers } from "../../src/serial/transport.ts";
 import { flush } from "../leases/helpers.ts";
 import { cleanupFarm, fakeImages, pathOf } from "./helpers.ts";
 
@@ -298,5 +299,111 @@ describe("waitForHeartbeat", () => {
     }
     expect(await heartbeat).toMatchObject({ chip: "esp32", flash: "ok" });
     expect(attempts).toBe(3);
+  });
+});
+
+describe("the serial preview's console", () => {
+  /** A farm whose consoles let the test print lines on the last one opened. */
+  async function previewFarm() {
+    const farm = await cleanupFarm();
+    const opener = farm.consoles.opener.bind(farm.consoles);
+    let handlers: TransportHandlers | undefined;
+    farm.consoles.opener = (boardId) => async (given) => {
+      handlers = given;
+      return opener(boardId)(given);
+    };
+    const print = (text: string) => handlers?.data(new TextEncoder().encode(text));
+    const watch = (id: string) => {
+      const abort = new AbortController();
+      let opened = false;
+      let text = "";
+      let ended = false;
+      const done = farm.healthcheck
+        .preview(
+          id,
+          {
+            opened: () => {
+              opened = true;
+            },
+            data: (chunk) => {
+              text += new TextDecoder().decode(chunk);
+            },
+          },
+          abort.signal,
+        )
+        .then(() => {
+          ended = true;
+        });
+      return {
+        abort,
+        done,
+        opened: () => opened,
+        ended: () => ended,
+        text: () => text,
+      };
+    };
+    return { farm, print, watch };
+  }
+
+  const heartbeat = (mac: string) =>
+    `BOARDYARD-IDLE v1 chip=esp32c6 mac=${mac} uptime=9 flash=ok sector=3 psram=none identify=off\r\n`;
+
+  it("lets a heartbeat check read the heartbeat from the preview's bytes without opening the port again", async () => {
+    const { farm, print, watch } = await previewFarm();
+    const { id, mac } = farm.addEsp({ id: "c6-000201" });
+    const preview = watch(id);
+    await flush();
+    expect(preview.opened()).toBe(true);
+    expect(farm.consoles.opens).toBe(1);
+    const check = farm.healthcheck.check(id);
+    await flush();
+    print(heartbeat(mac));
+    await check;
+    expect(farm.consoles.opens).toBe(1);
+    expect(preview.ended()).toBe(false);
+    expect(preview.text()).toContain("uptime=9");
+    expect(farm.boardRow(id).status).toBe("free");
+    preview.abort.abort();
+    await preview.done;
+    expect(farm.consoles.openNow).toBe(0);
+  });
+
+  it("re-flashes a board whose preview shows no heartbeat, which takes the port from the preview", async () => {
+    const { farm, watch } = await previewFarm();
+    const { id } = farm.addEsp({ id: "c6-000202" });
+    const preview = watch(id);
+    await flush();
+    await farm.drive(farm.healthcheck.check(id));
+    expect(farm.health(id).failures).toEqual({ healthcheck_heartbeat: 1 });
+    expect(farm.ops()).toEqual(["flash"]);
+    expect(preview.ended()).toBe(true);
+  });
+
+  it("gives the port up to identify and to a lease, and waits for a running check without stopping it", async () => {
+    const { farm, watch } = await previewFarm();
+    const { id } = farm.addEsp({ id: "c6-000203" });
+    let preview = watch(id);
+    await flush();
+    expect(await farm.actions.identify(id, { on: false })).toMatchObject({ identify: "off" });
+    expect(preview.ended()).toBe(true);
+    expect(farm.healthcheck.isBlinking(id)).toBe(false);
+
+    preview = watch(id);
+    await flush();
+    expect(preview.opened()).toBe(true);
+    farm.lease(id);
+    await preview.done;
+    expect(farm.consoles.openNow).toBe(0);
+    await farm.settle();
+
+    const other = farm.addEsp({ id: "c6-000204" });
+    const check = farm.healthcheck.check(other.id);
+    const waiting = watch(other.id);
+    await check;
+    await flush();
+    expect(waiting.opened()).toBe(true);
+    expect(farm.health(other.id).failures).toEqual({});
+    waiting.abort.abort();
+    await waiting.done;
   });
 });

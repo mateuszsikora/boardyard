@@ -90,6 +90,7 @@ describe("requesting a lease", () => {
     expect(t.boardRow("c6-000001")).toMatchObject({ status: "leased", needsCleanup: false });
     expect(types(t.events)).toEqual([
       "board.status", // free → leased
+      "ticket.queued",
       "lease.ended",
       "board.status", // leased → cleaning
       "board.status", // cleaning → free

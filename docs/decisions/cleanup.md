@@ -65,3 +65,11 @@ Status: decided (#15)
 `startServer` takes a `cleanup` handler that replaces the pipeline, and `test/helpers.ts` passes `resetOnlyCleanup()` unless a test asks for the pipeline. The tests of leases, power, events and the admin socket insert boards without drivers or consoles; with the pipeline every lease end there would turn into `error`. The pipeline is tested on its own and through `test/cleanup/admin.test.ts`, which runs it on a real server.
 
 **Rejected:** giving every server test the fake driver, fake images and consoles that answer like the idle firmware, because each of those tests would then depend on the cleanup's step order.
+
+## The serial preview of a board no lease holds is a console owner that gives way to everyone
+
+Status: decided (#26)
+
+The owner's serial preview of a free board, or one in `error`, `disabled`, `tainted` or `unidentified`, opens the board's console through the healthcheck, as a third kind of console owner beside checks and identify (plan U25). It waits for a check or identify to finish without stopping them, and everything that needs the port stops it: identify (`withConsole`), a due probe check, a cleanup (`release`), a lease start and a shutdown; it opens the port again afterwards. A heartbeat check does not stop it: it reads the heartbeat from the preview's bytes, because closing and reopening the port for the check would restart a board whose UART holds the chip in reset while RTS is asserted twice a minute and cut a gap into what the owner watches. A blinking board's port is left alone, since opening it could end the blink.
+
+**Rejected:** a logical port for every board that is not leased, because cleanup, probes and esptool need the tty to themselves and the healthcheck already arbitrates it for free boards. **Rejected:** showing only what the healthcheck happens to read, because that is one heartbeat a minute.

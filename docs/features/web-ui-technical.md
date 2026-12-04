@@ -1,6 +1,6 @@
 # Web UI: technical
 
-How `packages/web` (`@boardyard/web`) is built and how it works: the React single-page app the server serves at `/` (plan U24, plan R26, R31), its routes and the account screens, the HTTP client, the live layer that keeps the TanStack Query cache current over `WS /api/v1/events`, the shared pattern for query and mutation states, and how it stays inside the server's Content-Security-Policy. What the owner sees is in [the web UI user document](web-ui-user.md); how the server serves the build is in [the server technical document](server-technical.md#the-web-ui). Why it is built this way: [the web UI decisions](../decisions/web.md).
+How `packages/web` (`@boardyard/web`) is built and how it works: the React single-page app the server serves at `/` (plan U24, U25, plan R26, R31, R20, R14), its routes, the account screens and the views of the spec's UI table, the HTTP client, the live layer that keeps the TanStack Query cache current over `WS /api/v1/events`, the serial preview over `WS /api/v1/boards/:id/preview`, the shared pattern for query and mutation states, and how it stays inside the server's Content-Security-Policy. What the owner sees is in [the web UI user document](web-ui-user.md); how the server serves the build is in [the server technical document](server-technical.md#the-web-ui). Why it is built this way: [the web UI decisions](../decisions/web.md).
 
 ## Data flow
 
@@ -9,14 +9,20 @@ How `packages/web` (`@boardyard/web`) is built and how it works: the React singl
 | `index.html` | The page: `#root`, the icon, and the module script `/src/main.tsx`, which `vite build` replaces with the hashed bundle under `/assets/`. |
 | `src/main.tsx` | The entry point: imports `src/zod-config.ts` first, then renders `createWebApp()`'s router inside `QueryClientProvider` and `StrictMode`, and imports `src/index.css`. |
 | `src/zod-config.ts` | `z.config({ jitless: true })`, evaluated before any module that builds a zod schema. |
-| `src/app.ts` | `createWebApp({ history?, connect? })`: the `QueryClient` with the app-wide error rules, the `LiveEvents`, and the router; `AppOptions`. Also the type registration of TanStack Query (`defaultError: BoardyardError`, `mutationMeta: { toast?: boolean }`). |
-| `src/router.tsx` | The routes, `createAppRouter(context, history?)`, `routeTree`, and `RouterContext` (`{ queryClient, live }`). |
-| `src/api/client.ts` | `request(method, path, schema, options)`, `api` (the calls the shell makes), `isUnauthorized`, `SessionSchema`, and the types `Session` and `CallOptions`. |
-| `src/api/queries.ts` | `FARM_KEY`, `queryKeys`, and the query options `sessionQuery`, `firstRunQuery` and `boardsQuery`. |
+| `src/app.ts` | `createWebApp({ history?, connect?, connectPreview? })`: the `QueryClient` with the app-wide error rules, the `LiveEvents`, and the router; `AppOptions`. Also the type registration of TanStack Query (`defaultError: BoardyardError`, `mutationMeta: { toast?: boolean }`). |
+| `src/router.tsx` | The routes, `createAppRouter(context, history?)`, `routeTree`, and `RouterContext` (`{ queryClient, live, connectPreview? }`). |
+| `src/api/client.ts` | `request(method, path, schema, options)`, `api` (every call the app makes), `LOG_PAGE_BYTES`, `isUnauthorized`, `SessionSchema`, and the types `Session` and `CallOptions`. |
+| `src/api/queries.ts` | `FARM_KEY`, `queryKeys`, `SESSION_LIST_LIMIT`, and the query options `sessionQuery`, `firstRunQuery`, `boardsQuery`, `boardQuery(id)`, `slotsQuery`, `leasesQuery`, `ticketsQuery`, `tokensQuery`, `settingsQuery` and `logUsageQuery`. |
+| `src/api/preview.ts` | `PreviewConnection`, `previewUrl`, `PREVIEW_RETRY_MS`, `PREVIEW_GIVE_UP`, and the types `PreviewConnectionState`, `PreviewSnapshot` and `PreviewOptions`. |
 | `src/api/live.ts` | `LiveEvents`, `applyEvent`, `eventsUrl`, the constants `AUTH_ENDED_CODE`, `STALE_AFTER_MS`, `RETRY_DELAYS_MS` and `REFRESH_DELAY_MS`, and the types `LiveState`, `LiveSnapshot`, `LiveSocket`, `LiveOptions` and `Applied`. |
 | `src/routes/setup.tsx` | `SetupPage`, the account creation screen, and `PASSWORDS_DIFFER`. |
 | `src/routes/login.tsx` | `LoginPage`, the sign-in screen. |
-| `src/routes/home.tsx` | `HomePage`, the board list. |
+| `src/routes/boards.tsx` | `BoardsPage`, the Boards view; `slotContent`, `hubsOf`, `isPresent`, `BoardSummary` and the type `SlotContent`. |
+| `src/routes/board.tsx` | `BoardPage`, the Board view, and `previewPlaceholder`. |
+| `src/routes/queue.tsx` | `QueuePage`, `describeSelector`, `describeTicket`. |
+| `src/routes/sessions.tsx` | `SessionsPage`, `sessionOrder`. |
+| `src/routes/tokens.tsx` | `TokensPage`, `expiryFrom`. |
+| `src/routes/settings.tsx` | `SettingsPage`, `LEASE_FIELDS`, `checkSetting`. |
 | `src/components/layout.tsx` | `Layout`: the header, the stale banner and the page; it starts the live layer when it mounts and stops it when it unmounts. |
 | `src/components/connection-status.tsx` | `useLiveSnapshot`, `ConnectionBadge`, `StaleBanner`. |
 | `src/components/notifications.tsx` | `Notifications`, the notification icon and its empty list. |
@@ -24,16 +30,24 @@ How `packages/web` (`@boardyard/web`) is built and how it works: the React singl
 | `src/components/route-error.tsx` | `RouteError`, the router's `defaultErrorComponent`. |
 | `src/components/toaster.tsx` | `showToast`, `dismissToast`, `currentToasts`, `Toaster`, `TOAST_MS`, and the `Toast` type. |
 | `src/components/auth-card.tsx` | `AuthCard`, the frame of the account screens. |
-| `src/components/board-status.tsx` | `BoardStatusBadge`. |
-| `src/components/ui/` | The shadcn/ui components, copied in and adapted: `button.tsx` (`Button`, `buttonVariants`), `input.tsx`, `label.tsx`, `card.tsx`, `skeleton.tsx`, `badge.tsx`, `popover.tsx`. |
+| `src/components/board-status.tsx` | `BoardStatusBadge`, `ATTENTION_STATUSES`. |
+| `src/components/board-actions.tsx` | The owner's board actions: `ForceReleaseButton`, `PoolButton`, `CleanupAction`, `RecoverAction`, `FlashTestAction`, `IdentifyToggle`, `isExcluded`, `cannotBlink`, `IDENTIFY_SECONDS`. |
+| `src/components/unplug-check.tsx` | `UnplugCheck` and the type `UnplugState`. |
+| `src/components/serial-preview.tsx` | `SerialPreview`, `atBottom`, `formatLineTime`, `describePreview`, `ROW_HEIGHT`, and the type `SerialPreviewProps`. |
+| `src/components/confirm.tsx` | `ConfirmAction`, the confirmation of destructive actions. |
+| `src/components/download-log.tsx` | `DownloadLogButton`. |
+| `src/components/ui/` | The shadcn/ui components, copied in and adapted: `button.tsx` (`Button`, `buttonVariants`), `input.tsx`, `label.tsx`, `card.tsx`, `skeleton.tsx`, `badge.tsx`, `popover.tsx`; and `dialog.tsx` (`Dialog`, `DialogFooter`), our own, on the browser's `<dialog>`. |
 | `src/lib/utils.ts` | `cn`, which joins class names with `clsx` and resolves Tailwind conflicts with `tailwind-merge`. |
 | `src/lib/redirect.ts` | `safeRedirect`. |
+| `src/lib/log-buffer.ts` | `LogBuffer`, `applySgr`, `color256`, `ANSI_COLORS`, `MAX_PREVIEW_LINES`, `MAX_LINE_LENGTH`, and the types `LogLine`, `Span` and `SpanStyle`. |
+| `src/lib/log-download.ts` | `downloadLog`, `readWholeLog`, `formatLogEntry`, `logFileName`, `MAX_LOG_PAGES`, `LOG_CUT_LINE`. |
+| `src/lib/format.ts` | `useNow`, `formatDuration`, `formatRemaining`, `formatAge`, `formatTime`, `formatBytes`, `formatOwner`, `hardDeadline`. |
 | `src/index.css` | Tailwind 4 (`@import "tailwindcss"`) and the shadcn/ui theme: CSS variables for the light theme on `:root` and the dark one under `prefers-color-scheme: dark`, mapped to Tailwind colours with `@theme inline` (`background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `success`, `warning`, `border`, `input`, `ring`). |
 | `public/favicon.svg` | The icon, copied to the build as it is. |
 
 ### Start
 
-`createWebApp` builds one `QueryClient`, one `LiveEvents` on it, and the router with `{ queryClient, live }` as its context; `main.tsx` renders it into `#root`. The router uses the browser's history unless a test passes one, and preloads a route on hover (`defaultPreload: "intent"`).
+`createWebApp` builds one `QueryClient`, one `LiveEvents` on it, and the router with `{ queryClient, live, connectPreview }` as its context (`connectPreview` opens the serial preview's socket; a test passes a fake, the browser's `WebSocket` is used otherwise); `main.tsx` renders it into `#root`. The router uses the browser's history unless a test passes one, and preloads a route on hover (`defaultPreload: "intent"`).
 
 ### Routes and the account screens
 
@@ -43,7 +57,12 @@ How `packages/web` (`@boardyard/web`) is built and how it works: the React singl
 | `setupRoute` | `/setup` | `fetchQuery(firstRunQuery)`; not needed: redirect to `/login` | `SetupPage` |
 | `loginRoute` | `/login` (search `redirect`) | `fetchQuery(sessionQuery)`; a session: redirect to `safeRedirect(redirect)`. Else `fetchQuery(firstRunQuery)`; needed: redirect to `/setup` | `LoginPage` |
 | `appRoute` | pathless, id `_app` | `fetchQuery(sessionQuery)`; no session: redirect to `/setup` when first run is needed, else to `/login` with `redirect` set to the visited `href` (left out for `/`). Returns `{ session }` into the context | `Layout` around `<Outlet />` |
-| `homeRoute` | `/` under `_app` | | `HomePage` |
+| `boardsRoute` | `/` under `_app` | | `BoardsPage` |
+| `boardRoute` | `/boards/$boardId` under `_app` | | `BoardPage` with the route's `connectPreview`, keyed by the board ID |
+| `queueRoute` | `/queue` under `_app` | | `QueuePage` |
+| `sessionsRoute` | `/sessions` under `_app` | | `SessionsPage` |
+| `tokensRoute` | `/tokens` under `_app` | | `TokensPage` |
+| `settingsRoute` | `/settings` under `_app` | | `SettingsPage` |
 | `notFoundRoute` | `$` under `_app` | | "Page not found", inside the layout, so an unknown path needs a session too |
 
 `safeRedirect(target)` resolves a string starting with `/` against a placeholder origin, as the browser would resolve it, and returns its path, search and hash when it stays on that origin; anything else is `/`. So the sign-in screen never sends the browser to another site, whether the target is `//host`, `/\host`, or `/` with a tab or newline before `/host`, which URL parsing strips.
@@ -63,7 +82,7 @@ The session ends under an open page when a query fails with `unauthorized`, when
 - for a request that never got an answer: `server_unreachable`;
 - for an answer `schema` refuses: `internal_error`.
 
-An aborted request rethrows the abort. `api` holds the calls of the shell:
+An aborted request rethrows the abort. `api` holds every call of the app:
 
 | Call | Request | Returns |
 |---|---|---|
@@ -73,6 +92,20 @@ An aborted request rethrows the abort. `api` holds the calls of the shell:
 | `api.signIn(body)` | `POST /api/v1/auth/sign-in/email` | the `Account` |
 | `api.signOut()` | `POST /api/v1/auth/sign-out` with `{}` | nothing |
 | `api.boards()` | `GET /api/v1/boards` | `BoardList` |
+| `api.board(id)` | `GET /api/v1/boards/:id` | `BoardDetail` |
+| `api.slots()` | `GET /api/v1/slots` | `SlotList` |
+| `api.leases(limit)` | `GET /api/v1/leases?owner=all&limit=<limit>` | `LeaseList`: every owner's newest leases, oldest first |
+| `api.forceRelease(leaseId)` | `POST /api/v1/leases/:id/force-release` | `LeaseSummary` |
+| `api.sessionLog(leaseId, boardId, since?)` | `GET /api/v1/leases/:id/session-log?board=<id>&format=lines&limit=1048576[&since=<cursor>]` | `LogRead` |
+| `api.tickets()` | `GET /api/v1/tickets` | `TicketList` |
+| `api.removeTicket(ticketId)` | `POST /api/v1/tickets/:id/remove` | `Ticket` |
+| `api.tokens()`, `api.createToken(body)`, `api.revokeToken(tokenId)` | `GET`, `POST /api/v1/tokens`, `DELETE /api/v1/tokens/:id` | `TokenList`, `TokenCreated`, `TokenRevoked` |
+| `api.settings()`, `api.updateSettings(body)` | `GET`, `PATCH /api/v1/settings` | `LeaseSettings` |
+| `api.logUsage()`, `api.updateLogLimits(body)` | `GET`, `PATCH /api/v1/settings/logs` | `LogUsage`, `LogLimits` |
+| `api.boardAction(id, action)` | `POST /api/v1/boards/:id/<retry, rebaseline, enable or disable>` without a body | `Board` |
+| `api.cleanBoard(id, mode?)` | `POST /api/v1/boards/:id/clean` with `{}` or `{ mode }` | `Board`, `cleaning` |
+| `api.flashTest(id)` | `POST /api/v1/boards/:id/flash-test` | `FlashTestResult`, once the test has ended |
+| `api.identify(id, body)` | `POST /api/v1/boards/:id/identify` with `{ on: true, seconds: 60 }` or `{ on: false }` | `IdentifyResult` |
 
 ### Queries
 
@@ -81,6 +114,13 @@ An aborted request rethrows the abort. `api` holds the calls of the shell:
 | `sessionQuery` | `["session"]` | 60 s: a route reads the server again when its copy is older |
 | `firstRunQuery` | `["first-run"]` | 0 |
 | `boardsQuery` | `["farm", "boards"]` | infinite: the live layer keeps it current |
+| `boardQuery(id)` | `["farm", "board", id]` | infinite |
+| `slotsQuery` | `["farm", "slots"]` | infinite |
+| `leasesQuery` | `["farm", "leases"]` | infinite; `SESSION_LIST_LIMIT` (200) leases |
+| `ticketsQuery` | `["farm", "tickets"]` | infinite |
+| `tokensQuery` | `["farm", "tokens"]` | 0: a token's last use changes with every agent request, which no event announces |
+| `settingsQuery` | `["farm", "settings"]` | 0 |
+| `logUsageQuery` | `["farm", "log-usage"]` | 0: the logs grow with what boards print |
 
 Every query of farm data has a key under `FARM_KEY` (`["farm"]`), so the live layer refetches them all with one `invalidateQueries({ queryKey: FARM_KEY })`; the account queries are outside it. Queries retry twice, except after an answer with a status below 500, and do not refetch when the window regains focus.
 
@@ -109,18 +149,54 @@ stateDiagram-v2
 
 `applyEvent` returns what it did, `patched`, `refetch` or `ignored`, and the `switch` over every event type makes the compiler ask for a decision on each new one:
 
-| Event | Effect on the cached board list |
+| Event | Effect on the cached board list (and on a cached board detail, `["farm", "board", id]`) |
 |---|---|
-| `board.status` | Sets `status` and `unavailableReason` of the board. A status to or from `leased` is also a `refetch`: a lease granted at once, without a ticket, sends `board.status` alone, and the holder and its deadlines are not in it. A board the list does not hold: `refetch`. |
-| `board.added` | Replaces the board with the event's, or appends it. |
-| `board.removed` | Removes the board. |
-| `lease.renewed` | Sets `holder.idleExpiresAt` and `holder.until` of the board whose holder has the lease. |
-| `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.ended`, `lease.power`, `lease.power_restored`, `board.interface_changed`, `board.flash_health` | `refetch`: they change what the list shows (holder, queue length, power, interfaces, health) in ways the event does not carry. |
+| `board.status` | Sets `status` and `unavailableReason` of the board, in the list and its detail. A status to or from `leased` is also a `refetch`: a lease granted at once, without a ticket, sends `board.status` alone, and the holder and its deadlines are not in it. A board the list does not hold: `refetch`. |
+| `board.added` | Replaces the board with the event's, or appends it; a cached detail takes the event's board and keeps its `recentLeases`. |
+| `board.removed` | Keeps the board, as `GET /api/v1/boards` does, with every interface `present: false` and `tty: null` and `power: null`, in the list and its detail, and asks for a `refetch` for its status and its slot (`ignored` without a cached list). The unplug check reads the patched detail, so it sees the board go at once. |
+| `lease.renewed` | Sets `holder.idleExpiresAt` and `holder.until` of the board whose holder has the lease, in the list and in every cached detail. |
+| `ticket.queued`, `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.ended`, `lease.power`, `lease.power_restored`, `board.interface_changed`, `board.flash_health` | `refetch`: they change what the views show (holder, queue, queue length, leases, power, interfaces, health) in ways the event does not carry. |
 | `lease.operation.started`, `lease.operation.finished`, `server.clock_unsynchronized` | `ignored`. |
 
 Without a cached board list a patch is `ignored`. While a request for the board list is under way a patch is a `refetch` too (after it is applied, when there is a list): that request's answer may have been computed before the event and would overwrite the patch, and on a first load there was no list to patch. The refetch's `invalidateQueries` cancels the request and sends a new one.
 
-No event says that a ticket joined the queue: the lease engine's `#createTicket` emits none, so a board's `queueLength` changes on the page only with the next refetch (a ticket granted, expired, cancelled or ended, a lease that ended, a reconnection, or a reload). An event for a new ticket would have to be added to the server's events ([the API technical document](api-technical.md)) first; `applyEvent` would then answer it with `refetch`. Each `refetch` starts a timer of `REFRESH_DELAY_MS` (250 ms) unless one runs, after which the farm queries are invalidated once, so a burst of events costs one request.
+A ticket that joins the queue sends `ticket.queued` ([the API technical document](api-technical.md)), so the Queue view and a board's `queueLength` change at once. Each `refetch` starts a timer of `REFRESH_DELAY_MS` (250 ms) unless one runs, after which the farm queries are invalidated once, so a burst of events costs one request.
+
+### The views
+
+The views of the spec's UI table, each a route under `_app` (plan U25). Their data are the queries above; what changes them is the live layer; their actions are mutations whose `onSuccess` invalidates `FARM_KEY`, so the views read the farm again even where no event follows.
+
+- **Boards** (`BoardsPage`): `boardsQuery` and `slotsQuery`. `hubsOf` groups the slots by hub path, ports in order; `slotContent(slot, boards)` gives each card its board: the board whose `slot` is the card's and that has an interface `present`, else a board with a present interface in that slot (`interface`: a second socket of a board shown elsewhere), else `empty` with the board whose `slot` names it last (an `offline` board keeps its last slot). The slot list comes from `GET /api/v1/slots`, but which board sits where comes from the live board list, so a board plugged in or out moves without waiting for the slots to be read again. Boards with `slot: null` (simulated) and boards in a slot the list lacks get sections of their own. `BoardSummary` is a card's board part; the time counted down by `useNow(1000)` is `hardDeadline(holder)`, `hardExpiresAt` or else `until`, which activity cannot move. The idle deadline is not counted down: the lease engine moves it on every activity (`#touch`) without an event, and only an explicit renew sends `lease.renewed`, so a countdown of it would reach `expiring` on a lease in use; the Board view shows it as a time, as last read. The Sessions view counts down the same deadline.
+- **Board** (`BoardPage`): `boardQuery(id)` and `slotsQuery`. Its sections read the `BoardDetail`; the serial preview is mounted only when `previewPlaceholder(board)` is null, that is unless the board is `offline`, has no interface present, or is `unreachable`, so a board unplugged while its page is open closes its preview socket.
+- **Queue** (`QueuePage`): `ticketsQuery`, grouped by `describeTicket` (the selectors in words, `describeSelector` each: `board <id>`, or family, chip, `#tag`s and `via <interface>`, fields this version does not know as `key=value`, `any board` for `{}`).
+- **Sessions** (`SessionsPage`): `leasesQuery` in `sessionOrder` (active, then ended, each newest first); each board of a lease has a `DownloadLogButton`.
+- **Tokens** (`TokensPage`): `tokensQuery`. The new token dialog checks the name with the shared `TokenNameSchema` and the expiry with `expiryFrom` (a `datetime-local` value read as local time, in the future, sent as UTC) before `api.createToken`; its mutation has `meta: { toast: false }` and shows its error in the dialog. On success the dialog switches to the reveal, `dismissible={false}` until the acknowledgement checkbox is ticked, so neither Escape nor a close button can lose the token; **Close** is disabled until then. Revoke's confirmation counts `token.activeLeases`.
+- **Settings** (`SettingsPage`): `settingsQuery`, `slotsQuery` and `logUsageQuery`. `checkSetting(key, text)` accepts a whole number from 1 to `LEASE_SETTING_MAX[key]` of `@boardyard/shared`, the same bounds the server's `LeaseSettingsUpdateSchema` enforces, and the form sends only the values that changed. The log limits form shows `maxBytes` in whole MiB, at least 1, and sends only the limits that changed (nothing at all when none did), so saving the age does not round the size.
+
+`ConfirmAction` is every destructive action's button: it opens a `Dialog` with what will happen, runs `onConfirm` (a mutation's `mutateAsync`) only on its red button, closes when that resolves, and stays open when it fails (the toast says why). The actions that use it: force release, remove a ticket, revoke a token, a cleanup by hand, re-baseline and the flash test.
+
+`IdentifyToggle` sends `{ on: true, seconds: IDENTIFY_SECONDS }` (60), so it knows when the blink ends, and keeps each board's end in a small store of the page (`setBlinking`, read with `useSyncExternalStore`), so the state survives leaving and reopening the board's page. It shows the blink while the end is ahead and the board is `free`; an effect forgets it once either stops holding. `cannotBlink` greys the button out for a simulated board, a board of another family and a board that is not `free`; the server decides the rest (idle firmware, `led=none`).
+
+`UnplugCheck` draws the ports of the board's hub from `slotsQuery` and holds `idle`, `watching` or `found`. While `watching`, an effect turns it `found` as soon as the board is `offline` or has no interface `present`, which the `board.removed` patch of the cached detail makes true the moment the event arrives; the board's port then gets `data-found` and the success colour.
+
+### The serial preview
+
+`SerialPreview({ boardId, connect?, buffer? })` holds a `LogBuffer` and a `PreviewConnection` for its board and renders the buffer's lines.
+
+`PreviewConnection` opens `previewUrl(window.location, boardId)` (`ws://<host>/api/v1/boards/<id>/preview`, `wss://` over TLS) with `connect`, parses each text frame with `PreviewFrameSchema` of `@boardyard/shared` and drops what does not parse, pushes `data` frames into the buffer, and keeps the last `source` frame in its snapshot (`connection`, `source`, `reason`). It never sends. A close other than `4401` opens a new socket after the next of `PREVIEW_RETRY_MS` (0.5, 1, 2, then every 5 s) and shows `Reconnecting…`. It stops (`ended`) on `4401` (the session ended, which the live layer handles), and once `PREVIEW_GIVE_UP` (6) sockets in a row closed without opening, about 18 s: the server refuses a preview before the upgrade (`not_found` for a board it does not know, `board_unavailable` without a preview), which the browser reports only as a close with `1006`, so a refusal cannot be told from a server that is restarting. The line above the preview then says `The preview stopped: the server refused it or did not answer.` with **Retry**, which calls `retry()` and starts again. `stop()`, when the component unmounts, closes the socket with `1000`.
+
+`LogBuffer.push(at, text)` cuts the text into `LogLine`s (`{ id, at, spans, text }`):
+
+- `\n` ends a line, also an empty one; `\r\n` is a line ending too. A `\r` followed by anything else makes the text that follows replace the current line, with the time of that text: a progress bar redrawn with `\r` stays one line.
+- `ESC [ <params> m` (SGR) changes the style of the text after it, across lines, as `applySgr` reads it: reset, bold, dim, italic, underline, the 8 and 16 colours of 30–37, 90–97, 40–47 and 100–107 in `ANSI_COLORS` (a dark terminal's palette), 256 colours (`38;5;n`, `color256`) and 24-bit colours (`38;2;r;g;b`). Every other CSI sequence, OSC sequences ended by BEL or `ESC \`, and two-character escapes are dropped; an escape cut by the end of a frame is completed by the next one. Control characters other than tab are dropped.
+- A line without an ending is cut at `MAX_LINE_LENGTH` (4 000 characters); the buffer keeps the newest `MAX_PREVIEW_LINES` (10 000) lines. IDs only grow (`lastId`), and `clear()` empties the buffer.
+- Listeners hear about changes at most once per 50 ms (`notifyMs`), with a new `lines` array each time: a copy that later pushes never change, so a view can compare it with the one it rendered before.
+
+The rows are `h-5` (`ROW_HEIGHT`, 20 px) on one line each (`whitespace-pre`, scrolling sideways), the RPi time (`formatLineTime`: `HH:MM:SS.mmm` in the browser's time zone, `select-none`, so a selection copies the text alone) and the spans with their style set as style properties. Only the rows in view, plus 20 above and below, are rendered, inside a spacer as tall as all rows; without a height (jsdom) 60 rows are. The view follows the last row while `follow` holds: every change scrolls to the bottom. A scroll that leaves the bottom (`atBottom`: within half a row) clears `follow` and remembers `lastId`; the button over the view counts the lines since and scrolls back, and a scroll back to the bottom sets `follow` again. While paused, when the buffer drops its oldest lines past `MAX_PREVIEW_LINES`, the view scrolls up by as many rows as were dropped among those it last rendered, so the rows the owner reads stay where they are. The search keeps the lines whose text contains the query, in any case, and wraps each match in `<mark>`. **Copy** writes the rows shown, with their times, through `navigator.clipboard`, and says so in a toast.
+
+### Downloading a session log
+
+`downloadLog(leaseId, boardId)` reads `api.sessionLog` from the start, page by page (`LOG_PAGE_BYTES`, 1 MiB of data each, the route's maximum), following `cursor` while `truncated` and at most `MAX_LOG_PAGES` (512) pages, and writes each entry with `formatLogEntry`: `<at>\t<rx|tx>\t<text>` for a line, `<at>\t--\t[<marker> <detail>]` for a marker. Each page becomes one string, and the strings go into a `Blob`, which a temporary link with `download="<lease>-<board>.log"` saves; its object URL is revoked 10 s later. A log still `truncated` after `MAX_LOG_PAGES` pages ends with `LOG_CUT_LINE` (`--\t--\t[the download stops after 512 MiB of log data; the log goes on]`), and `DownloadLogButton` shows the toast `The log of <board> was cut after 512 MiB.` with `The file holds its beginning and says where it stops.`
 
 ### Query and mutation states
 
@@ -140,9 +216,10 @@ The server's CSP is `default-src 'self'` ([the server technical document](server
 - `vite.config.ts` sets `assetsInlineLimit: 0` and turns the module-preload polyfill off, so the build is one module script and one stylesheet under `/assets/`, and `index.html` holds no inline script;
 - zod would compile object parsers with `new Function` and probe for it with a caught `Function("")`, which a CSP reports as a violation; `src/zod-config.ts` sets `jitless` before `@boardyard/shared` builds its schemas, which is why `main.tsx` imports it first;
 - the toasts are `src/components/toaster.tsx`, because toast libraries such as sonner inject a `<style>` element at runtime;
-- React and Radix set inline styles as properties from JavaScript (the popover's position), which the CSP does not govern.
+- React and Radix set inline styles as properties from JavaScript (the popover's position, the serial preview's colours and row offsets), which the CSP does not govern;
+- dialogs are the browser's `<dialog>` (`src/components/ui/dialog.tsx`, `showModal()`), because Radix's Dialog locks scrolling with an injected `<style>` element; the browser gives the focus trap, the backdrop (`backdrop:` classes) and Escape, which `onCancel` turns into `onClose` unless the dialog is not `dismissible`.
 
-`WS /api/v1/events` on the page's own host is `'self'` for `connect-src`.
+`WS /api/v1/events` and `WS /api/v1/boards/:id/preview` on the page's own host are `'self'` for `connect-src`, and a log download is a `blob:` URL the page navigates a link to, which `default-src` does not govern.
 
 ## Interfaces
 
@@ -163,6 +240,14 @@ The router's types are registered with `declare module "@tanstack/react-router" 
 | `RETRY_DELAYS_MS` | `src/api/live.ts` | 500, 1000, 2000, 5000, 10 000 | Waits before each reconnection; the last repeats. |
 | `REFRESH_DELAY_MS` | `src/api/live.ts` | 250 | How long events that need a refetch are gathered. |
 | `TOAST_MS` | `src/components/toaster.tsx` | 8000 | How long a toast stays. |
+| `IDENTIFY_SECONDS` | `src/components/board-actions.tsx` | 60 | How long identify asks a board to blink. |
+| `PREVIEW_RETRY_MS` | `src/api/preview.ts` | 500, 1000, 2000, 5000 | Waits before each new preview socket; the last repeats. |
+| `PREVIEW_GIVE_UP` | `src/api/preview.ts` | 6 | Sockets in a row that may fail to open before the preview stops trying. |
+| `MAX_PREVIEW_LINES` | `src/lib/log-buffer.ts` | 10 000 | Lines the serial preview keeps. |
+| `MAX_LINE_LENGTH` | `src/lib/log-buffer.ts` | 4 000 | Length at which a line without an ending is cut. |
+| `ROW_HEIGHT` | `src/components/serial-preview.tsx` | 20 | Height of a preview row, in pixels. |
+| `SESSION_LIST_LIMIT` | `src/api/queries.ts` | 200 | Leases the Sessions view reads. |
+| `LOG_PAGE_BYTES`, `MAX_LOG_PAGES` | `src/api/client.ts`, `src/lib/log-download.ts` | 1 048 576, 512 | Size of one page of a log download, and the most pages one download reads. |
 
 The production build has no settings: it reaches the server that served it.
 
@@ -177,6 +262,13 @@ The production build has no settings: it reaches the server that served it.
 | Account creation | `The two passwords differ.` | The confirmation differs; nothing is sent. |
 | Sign-in | `Invalid email or password`, or `Too many sign-in attempts from <address>; try again in <n> s.` | The server's answers ([the auth user document](auth-user.md#signing-in)). |
 | Any page | `Page not found`, `This page does not exist in boardyard.` | A path no route matches. |
+| Board view | `No board <id>.`, hint `GET /api/v1/boards lists the boards of this farm.`, with **Retry** | The board ID is unknown. |
+| Board view, serial preview | `The board is not plugged in, so there is nothing to show.`, `The board does not answer on its port. Retry it once its firmware lets the farm reach it again.` | The board is `offline` or has no interface present; it is `unreachable`. |
+| Serial preview, Copy | `The browser did not allow copying.`, `Select the rows and copy them instead.` | `navigator.clipboard` refused, e.g. on plain HTTP outside `localhost`. |
+| Tokens, new token | The rule of `TokenNameSchema` (`Not a token name: 1 to 32 letters, digits and ._-, starting with a letter or digit, e.g. laptop-claude.`), `Pick the date and time the token stops working.`, `The expiry must be in the future.` | Checked before anything is sent. |
+| Tokens, Copy | `The browser did not allow copying.`, `Select the text and copy it.` | As for the preview. |
+| Settings | `A whole number from 1 to <maximum>.` under a lease setting; `Both limits are whole numbers of at least 1.` for the log limits | Checked before anything is sent. |
+| Board view, Flash test | `The flash of <id> failed the test.`, `A sector read back differently; the board is out of the pool (error, flash_worn).` | The deep test found a bad sector. |
 | Any page | The error of the session or first-run read, with **Retry** (`RouteError`) | A route's `beforeLoad` failed: the server did not answer, or answered `5xx`. |
 | `main.tsx` | `index.html has no #root element` (thrown) | A broken `index.html`. |
 
@@ -184,12 +276,15 @@ The production build has no settings: it reaches the server that served it.
 
 | Test file | What it covers |
 |---|---|
-| `packages/web/test/live.test.ts` | On a fake socket and fake timers, with a query observer on the board list: a `board.status` event changes the cached list with no refetch; a status to `leased` shows at once and refetches once for the holder, and so does one from `leased`; an event that arrives while the list is being fetched, whose answer predates it, refetches once and the list ends with the event's status; the socket's first `open` refetches once; a dropped socket goes `reconnecting`, reconnects after the first delay, and refetches the lists exactly once, picking up a board removed while no socket listened, and no more after; failing reconnections turn `stale` after 10 s with `downSince` kept and the attempts spaced by the delays, and an `open` makes it `live`; a `4401` close calls `onAuthEnded`, turns `stale` and never reconnects; a burst of events that need a refetch, an unknown event type among them, refetches once; `stop` closes with `1000` and stops reconnecting. `applyEvent` adds, replaces and removes boards, moves a holder's deadlines, asks for a refetch for a board the list lacks and for `lease.ended`, ignores operations, and leaves an uncached list alone. `eventsUrl` uses `ws://` or `wss://` on the page's host. |
+| `packages/web/test/live.test.ts` | On a fake socket and fake timers, with a query observer on the board list: a `board.status` event changes the cached list with no refetch; a status to `leased` shows at once and refetches once for the holder, and so does one from `leased`; an event that arrives while the list is being fetched, whose answer predates it, refetches once and the list ends with the event's status; the socket's first `open` refetches once; a dropped socket goes `reconnecting`, reconnects after the first delay, and refetches the lists exactly once, picking up a board removed while no socket listened, and no more after; failing reconnections turn `stale` after 10 s with `downSince` kept and the attempts spaced by the delays, and an `open` makes it `live`; a `4401` close calls `onAuthEnded`, turns `stale` and never reconnects; a burst of events that need a refetch, an unknown event type among them, refetches once; `stop` closes with `1000` and stops reconnecting. `applyEvent` adds and replaces boards, moves a holder's deadlines, keeps an unplugged board with every interface absent and asks for a refetch, asks for a refetch for a board the list lacks, for `lease.ended` and for `ticket.queued`, ignores operations, and leaves an uncached list alone. `eventsUrl` uses `ws://` or `wss://` on the page's host. |
+| `packages/web/test/boards.test.tsx` | Under jsdom, the app rendered with React on a memory history against a fake farm behind `fetch` (seven slots on one hub, boards in ports 1, 2 and 5) and fake event and preview sockets. Boards: seven cards in port order, the empty ones `Empty`, the leased one with its holder and the time before its hard deadline (`ends in 1:23:45 at most`) and the slot's power verdict; a `tainted` board's badge marked for attention after its `board.status`. Force release: nothing is sent before the dialog's button, then `POST /api/v1/leases/l-1/force-release` and the dialog closes. Board: the chosen cleanup (`{"mode":"reset"}`) after confirmation, then the badge `cleaning` and `free` from `board.status` events; identify sends `{ on: true, seconds: 60 }`, shows `Blinking, 1:00 left`, stops on the second click with `{ on: false }`, and turns itself off once the minute has passed (on a faked clock); the unplug check lights the board's port within a second of `board.removed`; a board unplugged with its page open gets the placeholder and its preview socket closes. Tokens: a bad name is refused before anything is sent; the reveal shows the token and the command, has no close button, ignores Escape, and closes only after the acknowledgement; revoke says `It ends 2 active leases` and sends `DELETE` only on its confirm button. Serial preview: ESP-IDF colour codes become styles (`rgb(13, 188, 121)` for green) with no escape character left, and `\r`-redrawn progress lines stay one row with the last value; scrolling up stops the autoscroll while lines keep arriving (`5 new lines, resume autoscroll`), and scrolling back to the bottom resumes it; the search marks the matches and counts them; the preview never writes to its socket; while paused, the rows in view stay put when the buffer drops its oldest lines; a preview whose sockets never open stops after `PREVIEW_GIVE_UP` of them with its message, and Retry starts it again. |
+| `packages/web/test/log-download.test.ts` | `readWholeLog` follows the cursor until the log is complete, and stops after `MAX_LOG_PAGES` pages with `LOG_CUT_LINE` last; `formatLogEntry` writes a marker with `--` and its detail. |
+| `packages/web/test/log-buffer.test.ts` | `LogBuffer`: line endings, empty lines and the time of a line's first byte; a lone `\r` replacing the line with the new text's time; an escape sequence cut between frames, OSC and non-colour sequences dropped; control characters dropped and long lines cut; the newest lines kept with IDs never reused, and `lines` changing only when a change is announced. `applySgr` and `color256`: attributes, 8, 16, 256 and 24-bit colours, and resets. |
 | `packages/web/test/router.test.ts` | Under jsdom, `createWebApp` on a memory history with a stubbed `fetch`: without a session, `/`, `/login`, `/setup` and an unknown path go to `/setup` while first run is needed; once the owner exists they go to `/login`, keeping a deep path and its search in `redirect`; a signed-in owner stays on `/`, and `/login` and `/setup` send them to `/`. Rendered with React into jsdom: while `fetch` fails, the page shows `The boardyard server did not answer.` with its hint and **Retry**, and once the server answers, Retry loads the sign-in screen. `safeRedirect` keeps app paths with their search and hash, and refuses absolute URLs, `//host`, `/\host`, `/` with a tab or newline before `/host`, relative paths and non-strings. |
 
 `packages/server/test/web.test.ts` covers how the server serves the build ([the server technical document](server-technical.md#tests)), and the container smoke test that the image serves it ([the testing guide](../guides/testing.md#container)).
 
-Not covered by automated tests: rendering the other components (the setup and login forms, the layout, the badge and banner, `QueryState`, the toasts); they were checked in Chrome against a development server: first run, the password mismatch, sign-out and sign-in with a wrong password, the redirect back to a deep path, a simulated board added through the API appearing without a reload, the badge going `Reconnecting`, then `Stale` with its banner when the server stopped and `Live` when it came back, and a sign-out in one tab sending another tab to the sign-in screen, with no CSP violation in the console.
+Not covered by automated tests: rendering the account screens, the layout, the badge and banner, `QueryState` and the toasts, and the Queue, Sessions and Settings views; they were checked in Chrome against a development server (U24: first run, the password mismatch, sign-out and sign-in with a wrong password, the redirect back to a deep path, a simulated board appearing without a reload, the badge going `Reconnecting`, `Stale` and `Live`, a sign-out in one tab reaching another). The views of U25 were checked with headless Chrome against the branch's server on the Raspberry Pi with the UH720 (seven slots on its two internal hubs, four ESP boards and an ESP8266): the grid with its empty ports; a free ESP32-C3's preview showing the idle heartbeat from its console, identify turning on, the preview pausing while it blinked and going on after **Stop blinking**; a token created (a bad name refused, Escape and **Close** doing nothing before the acknowledgement); an ESP32-C6 leased with that token, its preview fed from the lease while the lease's idle deadline stayed where it was; a ticket for it appearing on the Queue page within 0.3 s and removed there, after which the agent's heartbeat answered `ticket_cancelled` with reason `owner`; force release (`leased`, `cleaning`, `free` within 9 s) and the lease in Sessions as `revoked_by_user (force_release)` with its log downloaded as text; a reset-only cleanup by hand (`cleaning`, then `free`, and the preview live again 4 s after it began); exclude and return to the pool; the settings refused above 604 800 and saved; a revocation saying `It ends 1 active lease`; and the flash test of the C3 (passed in 18 s, its health updated). No CSP violation was reported. Not checked on the hardware: the unplug check (it needs a hand at the hub) and **Retry** and **Re-baseline** (they need a board in `error` or `tainted`).
 
 ## See also
 

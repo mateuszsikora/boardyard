@@ -302,6 +302,7 @@ describe("events", () => {
         "ticket.ended",
         "ticket.expired",
         "ticket.granted",
+        "ticket.queued",
       ].sort(),
     );
   });

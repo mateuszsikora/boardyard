@@ -64,7 +64,7 @@ Commits written with an AI agent end without a `Co-Authored-By:` trailer naming 
 
 Status: decided
 
-Before finishing a change or pushing it, a contributor or an agent runs only the checks that cover the files the branch changes, as [the development guide](../guides/development.md#checks-before-a-push) maps them: the documentation and commit checks always, Biome on the changed files, and the type check and Vitest projects of the touched packages and of those that import them (the server's type check covers `test/e2e/`, which imports the CLI). A change to the root configuration or to `packages/shared/` still runs `pnpm lint`, `pnpm typecheck` and `pnpm test` in full. CI runs `pnpm lint`, `pnpm typecheck` and `pnpm test` on every pull request and every push to `main`, with the image and the end-to-end suite (esp32s3 on pull requests, all four chips on `main` and nightly), and a pull request whose CI fails goes back to draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
+Before finishing a change or pushing it, a contributor or an agent runs only the checks that cover the files the branch changes, as [the development guide](../guides/development.md#checks-before-a-push) maps them: the documentation and commit checks always, Biome on the changed files, and the type check and Vitest projects of the touched packages and of those that import them (the server's type check covers `test/e2e/`, which imports the CLI). A change to the root configuration or to `packages/shared/` still runs `pnpm lint`, `pnpm typecheck` and `pnpm test` in full. CI runs `pnpm lint`, `pnpm typecheck` and `pnpm test` on every pull request and every push to `main`, with the image and the end-to-end suite (esp32s3 on pull requests, all four chips on `main` and nightly), except for a change that only raises the version ([the decision](#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml)), and a pull request whose CI fails goes back to draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
 
 **Rejected:** the full `pnpm lint`, `pnpm typecheck` and `pnpm test` before every push, because the whole Vitest run takes minutes and repeats what CI runs anyway, while a change can only break the projects that contain or import what it changes. The mapping runs those checks when they need no simulator, Docker or board; CI runs the rest.
 
@@ -156,7 +156,9 @@ Replaced by [BOARDYARD_INSECURE_OPEN is ignored, not refused](auth.md#boardyard_
 
 ## The image is built and smoke-tested in every CI run
 
-Status: decided (#21)
+Status: superseded (#21, #113)
+
+Replaced by [a version-only change skips the firmware, end-to-end and image jobs of ci.yml](#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml), which keeps the image job for every other change.
 
 The `image` job of `ci.yml` builds the image for the runner and runs the container smoke test on every pull request and push, so a dependency, a moved file or a Dockerfile change that breaks the image fails before it is merged, not when a release is cut. The runner's build cache keeps the dependency layers, so a run that changes none rebuilds only the source layers.
 
@@ -171,3 +173,11 @@ Replaced by [the web UI built in a stage of its own](web.md#the-image-builds-the
 Plan U20 puts the web build into the image. `packages/web` is still a stub with no sources and no build script (plan U24 creates the UI), so there is nothing to copy, and a build stage for it would run a build that does not exist. The unit that adds the web build adds its stage to `docker/Dockerfile` and its files to `docker/Dockerfile.dockerignore`.
 
 **Rejected:** a placeholder page in the image, because the server does not serve static files yet either, and it would be code without a feature behind it.
+
+## A version-only change skips the firmware, end-to-end and image jobs of ci.yml
+
+Status: decided (#113)
+
+A pull request or push whose only change raises the version, by the rule `release.yml` releases on (`scripts/release-version.ts classify`), runs `checks` of `ci.yml` and skips `firmware`, `sim-e2e` and `image`. Its tree differs from the last tested `main` only in the six version files, and on the single self-hosted runner the full run cost a release about an hour: the pull request ran the image and the esp32s3 suite, its merge ran them again with all four chips, and `release.yml` queued behind that run, though its own `image` job builds and smoke-tests both architectures of the tagged tree. `checks` stays because the version is read at runtime and sets the client range the server accepts. Every other change, the nightly run, and any doubt (no base in the history, `classify` failing, the `scope` job failing) run everything, so a mistake in the detection costs time, not coverage. What the version-only run gives up is the end-to-end suite on the new version, whose handshake of `by` and the server only the unit tests of the client range cover before the tag; the next full run of `ci.yml` on `main` (the nightly run, or the run of a later push that is not version-only) runs it on all four chips against `main`, which then holds the new version, and the draft release waits for the owner, who publishes it after that run. That run tests `main`, not the tag: a commit merged after the tag is in it too, so a failure there may come from that commit. The image is still built and smoke-tested on every other pull request and push, for the reason of [the decision this replaces](#the-image-is-built-and-smoke-tested-in-every-ci-run).
+
+**Rejected:** a `paths-ignore` filter on the version files, because it would skip the whole workflow, `checks` included, and with it any change confined to those files, such as a new dependency in a `package.json`: a path filter cannot tell a raised version from any other edit. **Rejected:** skipping `checks` too, because the bump changes what the server reports and accepts at runtime, and `checks` is cheap.

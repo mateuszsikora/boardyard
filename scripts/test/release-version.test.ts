@@ -138,6 +138,34 @@ describe("classify", () => {
     rmSync(output);
   });
 
+  // ci.yml's scope job classifies the pull request's head while the merge commit is checked out.
+  test("classify compares BASE with the HEAD it is given, not the checked-out one", () => {
+    git("checkout", "-q", "mixed");
+    const bump = git("rev-parse", "bump");
+    assert.equal(classify(root, base, bump), "0.4.0");
+    const run = spawnSync(process.execPath, [SCRIPT, "classify", base, bump], {
+      cwd: root,
+      env: cleanEnv(),
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, "version=0.4.0\n");
+    git("checkout", "-q", "bump");
+    assert.equal(classify(root, base, git("rev-parse", "mixed")), null);
+  });
+
+  // ci.yml's scope job writes its own output and calls classify with GITHUB_OUTPUT emptied.
+  test("classify writes nothing to GITHUB_OUTPUT when it is empty", () => {
+    git("checkout", "-q", "bump");
+    const run = spawnSync(process.execPath, [SCRIPT, "classify", base], {
+      cwd: root,
+      env: cleanEnv({ GITHUB_OUTPUT: "" }),
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, "version=0.4.0\n");
+  });
+
   test("bump writes the files and refuses a version that is not greater", () => {
     git("checkout", "-q", "-b", "cli-bump", base);
     const run = (args: string[]) =>

@@ -19,6 +19,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether this run tests a version-only change (docs/guides/development.md#ci): a pull request or push that changes
+  # exactly the six version files to a greater version, by the rule release.yml releases on
+  # (scripts/release-version.ts classify). Such a run keeps checks and skips firmware, sim-e2e and image; release.yml
+  # builds and smoke-tests the image of the tagged commit itself. The nightly run, any other change, and any doubt
+  # (no base in the history, classify failing, this job failing) run everything.
+  scope:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    outputs:
+      version-only: ${{ steps.scope.outputs.version-only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          full() {
+            echo "$1; the full CI runs."
+            echo "version-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          case "$EVENT" in
+            pull_request)
+              base=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || full "No merge base of $PR_BASE and $PR_HEAD"
+              head=$PR_HEAD ;;
+            push)
+              git cat-file -e "$BEFORE^{commit}" 2>/dev/null || full "The commit before the push ($BEFORE) is not in the history"
+              base=$BEFORE
+              head=$GITHUB_SHA ;;
+            *) full "A $EVENT run" ;;
+          esac
+          # GITHUB_OUTPUT is emptied so classify does not write its own version= line there.
+          result=$(GITHUB_OUTPUT= node scripts/release-version.ts classify "$base" "$head") || full "classify $base $head failed"
+          case "$result" in
+            version=?*) echo "$base..$head only raises the version (${result#version=}): checks run, firmware, sim-e2e and image are skipped."
+              echo "version-only=true" >> "$GITHUB_OUTPUT" ;;
+            *) full "$base..$head is not a version-only change" ;;
+          esac
+
   checks:
     # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
     runs-on: [self-hosted, Linux, X64]
@@ -67,6 +117,9 @@ jobs:
   # chip and cached by a hash of firmware/, so the build runs only when the firmware changes. Later jobs of this
   # workflow (the e2e job, the image build) take the images from the idle-firmware artifact.
   firmware:
+    needs: scope
+    # Runs unless scope says version-only, so a failed scope job still runs everything.
+    if: ${{ !cancelled() && needs.scope.outputs.version-only != 'true' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     steps:
@@ -98,6 +151,8 @@ jobs:
   # this workflow's schedule, so the images come from the firmware job of the same run (docs/decisions/tooling.md).
   sim-e2e:
     needs: firmware
+    # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
+    if: ${{ !cancelled() && needs.firmware.result == 'success' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     strategy:
@@ -147,6 +202,8 @@ jobs:
   # not at the next release. The release workflow builds both architectures (docs/guides/development.md#releases).
   image:
     needs: firmware
+    # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
+    if: ${{ !cancelled() && needs.firmware.result == 'success' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     env:

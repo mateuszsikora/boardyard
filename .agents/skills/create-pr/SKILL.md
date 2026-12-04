@@ -65,7 +65,7 @@ gh pr list --head "$(git branch --show-current)" --state all --json number,state
 
 ## 3. Verify
 
-Run only the checks for what the branch touches, never the full `pnpm lint`, `pnpm typecheck` and `pnpm test` for a change that the narrower commands cover: CI runs the full set after the push (step 9). The section "Checks before a push" of `docs/guides/development.md` maps changed files to checks; the table below adds what to read in the output of the checks this skill relies on. Read the output, not only the exit code. Never claim a check passes unless you ran it in this session, on the state that is pushed (step 6 says when to run them again).
+Run only the checks for what the branch touches, never the full `pnpm lint`, `pnpm typecheck` and `pnpm test` for a change that the narrower commands cover: CI runs the full set after the push (step 9; a version-only change skips the firmware, image and end-to-end jobs). The section "Checks before a push" of `docs/guides/development.md` maps changed files to checks; the table below adds what to read in the output of the checks this skill relies on. Read the output, not only the exit code. Never claim a check passes unless you ran it in this session, on the state that is pushed (step 6 says when to run them again).
 
 | The change touches | Run | Read in the output |
 |---|---|---|

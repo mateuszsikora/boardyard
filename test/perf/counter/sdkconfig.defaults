@@ -1,0 +1,13 @@
+# Settings for every chip of the counter firmware (test/perf/seven-boards.md).
+
+# UART0 at 115200 is the console of the bootloader and of the banner; the application then switches it to 921600.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+# The counter writes to USB-Serial/JTAG through its driver, so the console stays off it.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# Fewer log lines from the startup code; the counter lines are the output.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+# CONFIG_APP_COMPILE_TIME_DATE is not set
+CONFIG_APP_REPRODUCIBLE_BUILD=y

@@ -24,6 +24,14 @@ Run `pnpm test:e2e` with the native simulator, ROM ELFs, esptool (with pySerial,
 
 It needs no boards: detecting a plugged board in the container without `privileged` is a check on the Raspberry Pi. CI runs it in the `image` job of `.github/workflows/ci.yml`, and `release.yml` on both architectures before it publishes an image ([the development guide](development.md#releases)).
 
+## Seven-board recording test
+
+`test/perf/` holds the test of plan U35 and R32 that seven boards at 921600 baud are recorded without data loss: the counter firmware, `check-log-integrity.ts`, which checks a board's log through the API for gaps and corruption, and `run-seven-boards.ts`, which runs the whole test against a farm. It needs real boards and an agent token, so CI does not run it; `test/perf/seven-boards.md` is the procedure and holds the results. The check itself has unit tests that need nothing: `node --test test/perf/*.test.ts` (Node's built-in test runner; Vitest does not run them).
+
+| Test file | What it covers |
+|---|---|
+| `test/perf/check-log-integrity.test.ts` | The counter line format and its check value against the firmware's; a continuous stream after boot noise and a partial last line; a stream that starts at a count other than 0; gaps with their missing count; corrupt lines (a changed digit, a cut line); a count that starts again; a log with no counter line; the same report for a stream split into chunks anywhere. |
+
 ## Repository tooling
 
 Run with `pnpm test:docs` or `node --test "scripts/test/**/*.test.ts"`. They use Node's built-in test runner (`node:test`) and need Node 24 and git on `PATH`; nothing is installed. Vitest does not run them.

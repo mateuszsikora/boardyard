@@ -92,7 +92,7 @@ Nobody has tried the read-only root on the farm's Pi, which has only its SD card
 
 ## Avahi and Docker's bridge
 
-Avahi publishes the host name on every interface, Docker's bridge `docker0` included, and answers each query with the addresses of the interface it came in on. On the farm's Pi, `getent hosts <host name>.local` run on the Pi itself answers `172.17.0.1`, the bridge's address, but an mDNS query sent out of its network interface (`wlan0`) got only the Pi's LAN address, `192.168.24.253`, both with `docker0` down and with a container on the bridge bringing it up. A laptop in the Pi's subnet therefore gets the LAN address for `boardyard.local`, and Avahi needs no change.
+Avahi publishes the host name on every interface, Docker's bridge `docker0` included, and answers each query with the addresses of the interface it came in on. On the farm's Pi, `getent hosts <host name>.local` run on the Pi itself answers `172.17.0.1`, the bridge's address, but an mDNS query sent out of its network interface (`wlan0`) got only the Pi's LAN address, both with `docker0` down and with a container on the bridge bringing it up. A laptop in the Pi's subnet therefore gets the LAN address for `boardyard.local`, and Avahi needs no change.
 
 ## See also
 

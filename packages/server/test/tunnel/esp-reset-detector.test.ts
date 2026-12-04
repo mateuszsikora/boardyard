@@ -65,7 +65,7 @@ it.each(["uart", "usb-serial-jtag", "usb-cdc"] as const)("maps esptool controls 
 it("acknowledges the purges esptool sends while its reset sequence runs as a driver reset on a UART bridge", async () => {
   const transports = new FakeTransports();
   const uart: PortDevice = { tty: "/dev/ttyUSB0", usbPath: "1-1.2.1", interfaceNumber: 0, interfaceType: "uart" };
-  const port = await LogicalPort.open({ boardId: "esp32-8e97f7", open: transports.open }, uart);
+  const port = await LogicalPort.open({ boardId: "esp32-0a1b2c", open: transports.open }, uart);
   const driver = Promise.withResolvers<void>();
   const kinds: string[] = [];
   const stop = new AbortController();

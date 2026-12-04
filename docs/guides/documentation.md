@@ -115,7 +115,7 @@ A behaviour change without its documentation is a Major finding in review. The c
 - Use real paths, real names and real defaults. Quote messages and command output verbatim.
 - Refer to code by path and symbol, never by line number, because lines move.
 - Write `TODO(owner): <what is unknown>` instead of guessing.
-- Every fact lives in one document. Link to it; do not restate it. The root `README.md` is an entry point that links into `docs/`.
+- Every fact lives in one document. Link to it; do not restate it. The root `README.md` is the exception, an overview for people who do not know boardyard yet: it may summarise what boardyard does, its hardware and how to start, linking to the document that owns each fact ([the decision](../decisions/docs.md#the-root-readme-summarises-for-strangers-and-links-to-the-owning-documents)).
 - Use plain, precise language and measured claims with their numbers. Avoid filler words such as "comprehensive", "robust" or "seamless".
 - All documentation is in English.
 

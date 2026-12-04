@@ -122,6 +122,14 @@ The workflow runs on the repository's self-hosted runner (`[self-hosted, Linux, 
 
 **Rejected:** GitHub-hosted `ubuntu-24.04`, because its jobs do not start on this account.
 
+## The root README summarises for strangers and links to the owning documents
+
+Status: decided (#114)
+
+The repository becomes public, and its first readers do not know boardyard: a README that only links into `docs/` does not tell them what the farm does, what it runs on or how to start. So the root `README.md` may summarise what boardyard does, its hardware and a quick start, each summary linking to the document that owns the fact, which stays the one place to change it. The rest of the style rules still hold there: what is true now, no roadmap.
+
+**Rejected:** keeping the README a list of links, because a stranger landing on the repository could not tell what it is for without opening several documents.
+
 ## No path-scoped agent rule file
 
 Status: postponed

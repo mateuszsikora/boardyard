@@ -12,6 +12,8 @@ Everything committed and everything sent to GitHub (issues, branch names, commit
 
 Each implementation unit of [the plan](docs/plan.md) has one issue, titled like its future pull request with the unit ID at the end, for example `feat(server): lease engine (U9)`, and filed under its milestone (`M1: Core without UI`, `M2: Human v1`, `M3: Agent v1 and 1.0`). The issue body copies the unit: goal, files, approach, test scenarios and verification.
 
+A bug is reported with the bug report form (`.github/ISSUE_TEMPLATE/bug_report.yml`), which asks for the versions, the hardware and the logs. A vulnerability is reported privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+
 ## Branches
 
 `<type>/<issue>-<slug>`, or `<type>/<slug>` when no issue fits:

@@ -2,20 +2,20 @@
 
 A zero-configuration farm of ESP dev boards on a Raspberry Pi. Plug boards into a USB hub on the Pi, and agents (and the people they work for) on the local network can lease a board, flash it, and talk to its serial port through an RFC2217 tunnel, as if it were plugged into their own machine.
 
-It is built for AI coding agents and test scripts first: everything an agent needs is in the `by` CLI and its MCP server, every command answers in JSON when asked, and nothing ever prompts. A web UI lets the owner run the farm.
+It is built for AI coding agents and test scripts first: the `by` CLI and its MCP server cover leasing, flashing and serial access, every command that returns data answers in JSON with `--json`, and nothing ever prompts. A web UI lets the owner run the farm.
 
 > [!NOTE]
 > boardyard is in development and has no release yet; the release pipeline publishes prereleases until 1.0.
 
 ## What it does
 
-- **No board configuration.** The server finds boards as they are plugged in, detects the chip (ESP32, ESP32-S3, ESP32-C3, ESP32-C6) and its interfaces (UART bridge, USB-Serial/JTAG, USB CDC), and follows native USB boards across the re-enumeration of every reset.
-- **Leases with a queue.** An agent asks for a board by chip, tags or interface; it gets one now or waits in a FIFO queue. A lease ends when it is released, after a period without activity, or at its maximum duration, so a crashed agent does not block a board; a long lease, for soak tests, ends at the time it was given.
-- **Native-feeling serial.** `by attach` opens `rfc2217://localhost:<port>` for esptool, idf.py or a serial monitor; the server also flashes images itself and keeps a log of each session's serial output.
-- **Clean boards between leases.** After every lease the farm erases what the agent flashed, checks the eFuses, and puts an idle firmware back, so the next agent starts from a known board; a board whose eFuses changed is kept out of the pool.
-- **Power cycle** of a leased board, emulated with a reset; per-port power control with uhubctl, on hubs that can switch a port's power, comes after 1.0.
-- **One owner, tokens for agents.** The owner creates API tokens in the web UI; every route but the health check, the version, first run and sign-in needs a token or the owner's session.
-- **Simulated boards** through esp32sim, for tests without hardware.
+- **No board configuration.** The server finds boards as they are plugged in, detects the chip (any ESP32; the ESP32, ESP32-S3, ESP32-C3 and ESP32-C6 have an idle firmware and are tested) and its interfaces (UART bridge, USB-Serial/JTAG, USB CDC), and follows native USB boards across the re-enumeration of every reset ([boards](docs/features/boards-user.md)).
+- **Leases with a queue.** An agent asks for a board by chip, tags or interface; it gets one now or waits in a queue. A lease ends when it is released, after a period without activity, or at its maximum duration, so a crashed agent does not block a board; a long lease, for soak tests, ends at the time it was given and is requested through the HTTP API ([leases](docs/features/leases-user.md)).
+- **Native-feeling serial.** `by attach` opens `rfc2217://localhost:<port>` for esptool, idf.py or a serial monitor; the server also flashes images itself and keeps a log of each session's serial output ([the tunnel](docs/features/tunnel-user.md), [serial logs](docs/features/serial-logs-user.md)).
+- **Clean boards between leases.** After every lease the farm erases the flash the agent used, checks the eFuses and puts an idle firmware back (unless the owner set the board to reset only), so the next agent starts from a known board; a board whose eFuses changed unexpectedly is kept out of the pool ([cleanup](docs/features/cleanup-user.md)).
+- **Power cycle** of a leased board, emulated with a reset (see [Hardware](#hardware) and [power control](docs/features/power-user.md)).
+- **One owner, tokens for agents.** The owner creates API tokens in the web UI; every route but a few public ones (the health check, the version, first run and sign-in) needs a token or the owner's session ([authentication](docs/features/auth-user.md)).
+- **Simulated boards** through esp32sim (installed separately), for tests without hardware ([simulated boards](docs/features/sim-boards-user.md)).
 
 The farm is one Docker container on the Pi, with SQLite on a data volume. It is meant for a local network, not for exposure to the internet.
 
@@ -47,7 +47,7 @@ The [install guide](docs/guides/install.md) has the details, including two host 
 Each release carries standalone `by` binaries for Linux, macOS and Windows. Point `by` at the farm:
 
 ```bash
-export BOARDYARD_SERVER=boardyard.local
+export BOARDYARD_SERVER=boardyard.local   # the default; set the Pi's address when mDNS does not reach it
 export BOARDYARD_TOKEN=<token>
 
 by boards                                              # what is plugged in, and what is free
@@ -65,7 +65,7 @@ and give it [the agent instructions](docs/guides/agent-instructions.md), either 
 
 ## Hardware
 
-The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP-Link UH720 hub. The image is built for `linux/arm64` and `linux/amd64`. The UH720 switches only the data lines of a port, not its power, so a power cycle is emulated with a reset. Real power control with [uhubctl](https://github.com/mvp/uhubctl), on a hub that can switch a port's power, comes after 1.0. Nothing is soldered or wired to the boards' pins.
+The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP-Link UH720 hub. The image is built for `linux/arm64` and `linux/amd64`. The UH720 switches only the data lines of a port, not its power, so a power cycle is emulated with a reset; v1 has no backend that switches a port's power ([the plan](docs/plan.md), KTD14). Nothing is soldered or wired to the boards' pins.
 
 ## Documentation
 
@@ -88,4 +88,4 @@ The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP
 
 ## License
 
-[MIT](LICENSE). esptool and other GPL tools run as separate processes and are not linked into boardyard.
+[MIT](LICENSE). esptool and other GPL tools run as separate processes and are not linked into boardyard; the container image ships esptool and espefuse as separate programs under GPL-2.0-or-later.

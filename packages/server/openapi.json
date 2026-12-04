@@ -862,6 +862,13 @@
             ],
             "format": "date-time",
             "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner's note on a manual hold, e.g. on my desk; null otherwise."
           }
         },
         "required": [
@@ -871,7 +878,8 @@
           "since",
           "idleExpiresAt",
           "hardExpiresAt",
-          "until"
+          "until",
+          "note"
         ]
       },
       "Owner": {
@@ -1415,6 +1423,13 @@
               "null"
             ]
           },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner's note on a manual hold, e.g. on my desk; null otherwise."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time",
@@ -1515,6 +1530,7 @@
           "mode",
           "owner",
           "label",
+          "note",
           "createdAt",
           "claimedAt",
           "idleTimeout",
@@ -3324,6 +3340,74 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "board.settings"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Absolute UTC time, ISO 8601 with Z."
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "boardId": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+                    "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+                      "description": "Tag, e.g. psram or bme280@i2c."
+                    }
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "efuseWritable": {
+                    "type": "boolean",
+                    "description": "The board's efuse_writable capability: eFuse protection is off."
+                  }
+                },
+                "required": [
+                  "boardId",
+                  "tags",
+                  "note",
+                  "efuseWritable"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "at",
+              "level",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "board.status"
                 ]
               },
@@ -4464,6 +4548,148 @@
             "minimum": 1,
             "maximum": 600,
             "description": "How long to blink, 1 to 600 s; the firmware's default (60 s) when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BoardSettings": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "fingerprint",
+              "slot"
+            ],
+            "description": "`slot` for a weak fingerprint: the settings stay with the slot, not the board."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "efuseProtection": {
+            "type": "boolean",
+            "description": "false makes the board efuse_writable: only selectors with allowEfuseWritable match it."
+          },
+          "keepPowered": {
+            "type": "boolean",
+            "description": "Don't power off: idlePowerOff (after 1.0) never switches the board off."
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/CleanupSetting"
+          },
+          "excluded": {
+            "type": "boolean",
+            "description": "Excluded from the pool: agents get no lease on the board."
+          },
+          "led": {
+            "$ref": "#/components/schemas/LedSetting"
+          },
+          "autoLedPins": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The GPIOs led=auto drives on this board's chip; empty when the board has no idle firmware."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          }
+        },
+        "required": [
+          "boardId",
+          "scope",
+          "tags",
+          "note",
+          "efuseProtection",
+          "keepPowered",
+          "cleanup",
+          "excluded",
+          "led",
+          "autoLedPins",
+          "updatedAt"
+        ]
+      },
+      "CleanupSetting": {
+        "type": "string",
+        "enum": [
+          "full",
+          "reset"
+        ]
+      },
+      "LedSetting": {
+        "type": "string",
+        "pattern": "^(?:auto|none|(?:gpio|ws2812):(?:0|[1-9]\\d?))$",
+        "description": "auto, none, gpio:<n> or ws2812:<n>."
+      },
+      "BoardSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
+              "description": "Tag, e.g. psram or bme280@i2c."
+            },
+            "maxItems": 32
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500,
+            "description": "null or an empty string removes the note."
+          },
+          "efuseProtection": {
+            "type": "boolean"
+          },
+          "keepPowered": {
+            "type": "boolean"
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/CleanupSetting"
+          },
+          "excluded": {
+            "type": "boolean"
+          },
+          "led": {
+            "$ref": "#/components/schemas/LedSetting"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HoldRequest": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why the owner holds the board, e.g. on my desk."
+          },
+          "forceRelease": {
+            "type": "boolean",
+            "default": false,
+            "description": "End an agent's lease on the board first (revoked_by_user); without it such a board is refused."
           }
         },
         "additionalProperties": false
@@ -6763,6 +6989,150 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IdentifyResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/settings": {
+      "get": {
+        "operationId": "getBoardSettings",
+        "summary": "A board's settings: tags, note, eFuse protection, don't power off, cleanup, pool, LED",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The board's settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateBoardSettings",
+        "summary": "Change a board's settings",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoardSettingsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The board's settings after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/boards/{id}/hold": {
+      "post": {
+        "operationId": "holdBoard",
+        "summary": "Put a manual hold on a board: a lease of the owner with no deadline, released with DELETE /leases/:id",
+        "x-boardyard-scope": "owner",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+              "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+            },
+            "required": true,
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3.",
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The hold: a lease of the owner with mode hold and no deadline, new or already there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
                 }
               }
             }

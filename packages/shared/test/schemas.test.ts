@@ -72,6 +72,7 @@ const board = {
     idleExpiresAt: "2026-11-27T10:05:00Z",
     hardExpiresAt: "2026-11-27T12:00:00Z",
     until: null,
+    note: null,
   },
   queueLength: 1,
   health: {
@@ -248,6 +249,7 @@ describe("LeaseSchema", () => {
       mode: "normal",
       owner: { kind: "token", name: "laptop-claude" },
       label: null,
+      note: null,
       createdAt: "2026-11-27T10:00:00Z",
       claimedAt: "2026-11-27T10:00:01Z",
       idleTimeout: 300,
@@ -290,6 +292,7 @@ describe("events", () => {
         "board.flash_health",
         "board.interface_changed",
         "board.removed",
+        "board.settings",
         "board.status",
         "lease.ended",
         "lease.operation.finished",

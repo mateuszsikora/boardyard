@@ -171,6 +171,7 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
     case "lease.power_restored":
     case "board.interface_changed":
     case "board.flash_health":
+    case "board.settings":
       return "refetch";
     case "lease.operation.started":
     case "lease.operation.finished":

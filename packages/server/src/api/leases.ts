@@ -141,6 +141,7 @@ export function leaseResponses(
     mode: view.mode,
     owner: view.owner,
     label: view.label,
+    note: view.note,
     createdAt: view.createdAt,
     claimedAt: view.claimedAt,
     idleTimeout: view.idleTimeout,

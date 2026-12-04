@@ -82,7 +82,7 @@ Every call that names a lease counts as activity and moves `idleExpiresAt` to no
 | `expired_idle` | Nothing named it for `idleTimeout` seconds. |
 | `expired_max` | It reached `maxDuration` (2 hours by default) after its grant, however active. Request a new one. |
 | `expired_until` | A long lease reached its `until`. |
-| `revoked_by_user` | The farm owner ended it, or your token ended: `end.detail` is `token_revoked` when the owner revoked the token and `token_expired` when it expired. |
+| `revoked_by_user` | The farm owner ended it, or your token ended: `end.detail` is `token_revoked` when the owner revoked the token, `token_expired` when it expired, and `hold` when the owner took the board for a manual hold. |
 | `board_error` | A board failed, including when a leased simulator could not start or its process exited; `ended.boardId` names it. |
 | `board_removed` | One of its boards was unplugged; `ended.boardId` names it. |
 | `board_replaced` | Another board appeared in the slot of one of its boards while it was away; `ended.boardId` names the board that was replaced. |
@@ -119,6 +119,20 @@ An update, a crash or a reboot of the Raspberry Pi does not end your lease or ta
 - A board missing after the restart ends its lease with `server_restart`.
 
 An ended lease never comes back: every call on it answers `410` `lease_ended` with the reason, for example `The lease has ended: expired_idle.` A second release of the same lease answers `lease_ended` with `reason` `released`, which means your release had already worked. Another token's lease answers `403` `lease_not_owned`, even with its ID.
+
+## Hold a board for yourself
+
+The farm owner can keep a board for themselves with a manual hold: "Hold for me" in the Board view of the web UI ([the web UI](web-ui-user.md#a-board)), or `POST /api/v1/boards/<id>/hold` with an optional note such as `on my desk` ([the API](api-user.md#boards-settings-and-holds)). Only the owner can place or release a hold; an agent token gets `403` `forbidden`, and `lease_not_owned` when it tries to release one.
+
+- A hold is a lease of the owner with `mode` `hold` and no deadline: no `idleTimeout`, no `maxDuration`. It ends only when the owner releases it (`DELETE /api/v1/leases/<id>`, Release hold in the web UI); then the board is cleaned and returns to the pool. A hold does not count toward a limit and survives a server restart.
+- The held board is `leased`, and `GET /api/v1/boards` shows its `holder` with `mode` `hold` and the note, and `unavailableReason` `held` (`The owner holds the board.`).
+- The board can be unplugged: its hold stays, nothing raises an alarm, and when it is plugged back into any slot it returns to the hold (a board bound to its slot by a weak fingerprint only in the same slot).
+- A request that names the board (`{"boardId": "c6-a1b2c3"}`) waits in the queue for the hold to end, and does not end as unsatisfiable meanwhile. Any other request gets other boards; one only the held board could serve is `409` `no_matching_board` at once.
+- A board an agent leases cannot be held as it is, because there are no priority tickets. The owner either force-releases it and holds it in one step (Force release and hold, `"forceRelease": true`: the agent's lease ends `revoked_by_user` with `end.detail` `hold`, and the board goes to the hold without being cleaned first; it is cleaned when the hold ends), or queues an ordinary ticket for the board (Queue for this board), waits behind the agents already waiting, and holds the board once that ticket's lease is granted, before its `idleTimeout` ends it: holding a board under the owner's own lease ends that lease `released` and keeps the board.
+- A hold ends the whole lease it takes over: when that lease holds several boards (an agent's multi-board lease, or your own), it ends on all of them, and the others are cleaned and return to the pool. The dialog in the web UI names them.
+- A board reserved for a ticket that has waited too long for several boards can still be held; the ticket then waits for another board.
+- Placing the hold again with a note replaces its note; the note is in the answer and in the board's `holder`.
+- A board that is being cleaned, probed or power-cycled cannot be held until that has finished, and a board in `error`, `unreachable` or `tainted` has to be retried or re-baselined first (`409` `board_unavailable`). A board excluded from the pool, or unplugged, can be held.
 
 ## See also
 

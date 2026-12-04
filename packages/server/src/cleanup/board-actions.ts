@@ -10,12 +10,11 @@ import {
   SIM_FAMILY,
 } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
-import { GENERIC_SERIAL } from "../boards/identity.ts";
+import { updateBoardSettings } from "../boards/settings.ts";
 import type { Clock } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
 import { board, boardSettings, slot } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
-import type { CommandContext } from "../leases/scheduler.ts";
 import type { FreeBoardHealthcheck } from "./healthcheck.ts";
 import { checkKind } from "./healthcheck.ts";
 import { IdleCommandError, waitForHeartbeat } from "./idle-console.ts";
@@ -27,9 +26,6 @@ export const IDENTIFY_TIMEOUT_MS = 5_000;
 
 /** How long the idle firmware blinks after `identify on` without seconds (docs/idle-heartbeat-v1.md). */
 export const IDENTIFY_DEFAULT_SECONDS = 60;
-
-/** Statuses `disable` turns into `disabled` and `enable` turns back. */
-const POOL_STATUSES = new Set(["free", "unidentified"]);
 
 export type BoardActionsOptions = {
   repo: Repository;
@@ -82,26 +78,17 @@ export class BoardActions {
     return this.#options.pipeline.request(boardId, "flash-test");
   }
 
-  /** Excludes the board from the pool; a board in the pool becomes `disabled` at once, any other when it returns. */
+  /**
+   * Excludes the board from the pool (the `excluded` setting, boards/settings.ts); a board in the pool becomes
+   * `disabled` at once, any other when it returns.
+   */
   disable(boardId: string): void {
-    const { engine } = this.#options;
-    engine.scheduler.run("disableBoard", (ctx) => {
-      const row = this.#row(boardId);
-      this.#setExcluded(ctx, boardId, true);
-      if (POOL_STATUSES.has(row.status)) engine.transitionBoard(ctx, boardId, "disabled");
-    });
+    updateBoardSettings(this.#options.engine, boardId, { excluded: true });
   }
 
   /** Returns the board to the pool: a `disabled` board becomes `free` (`unidentified` for generic-serial). */
   enable(boardId: string): void {
-    const { engine } = this.#options;
-    engine.scheduler.run("enableBoard", (ctx) => {
-      const row = this.#row(boardId);
-      this.#setExcluded(ctx, boardId, false);
-      if (row.status === "disabled") {
-        engine.transitionBoard(ctx, boardId, row.family === GENERIC_SERIAL ? "unidentified" : "free");
-      }
-    });
+    updateBoardSettings(this.#options.engine, boardId, { excluded: false });
   }
 
   /**
@@ -168,15 +155,6 @@ export class BoardActions {
       });
     }
     return { boardId, identify: state, led, slot: row.lastSlotId };
-  }
-
-  /** Writes `excluded`, creating the settings row a board may lack (a simulated board has none). */
-  #setExcluded(ctx: CommandContext, boardId: string, excluded: boolean): void {
-    ctx.tx
-      .insert(boardSettings)
-      .values({ boardId, excluded, updatedAt: ctx.now })
-      .onConflictDoUpdate({ target: boardSettings.boardId, set: { excluded, updatedAt: ctx.now } })
-      .run();
   }
 
   #row(boardId: string) {

@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { boardIdFor, REENUMERATION_GRACE_MS } from "../../src/boards/identity.ts";
 import { BoardRegistry, PROBE_TIMEOUT_MS, REFRESH_TIMEOUT_MS } from "../../src/boards/registry.ts";
+import { updateBoardSettings } from "../../src/boards/settings.ts";
 import { board, boardInterface, boardSettings, event, lease as leaseTable } from "../../src/db/schema.ts";
 import { FakeDeviceSource, type FakePlug } from "../../src/devices/fake-source.ts";
 import type { Driver, DriverCall, DriverTarget, ProbeResult } from "../../src/drivers/contract.ts";
@@ -524,6 +525,43 @@ describe("re-enumeration during a lease", () => {
         new RegExp(`^board ${id} in slot 1-2.1:3 was replaced by board s3-[0-9a-f]{6}; lease ${leaseId} ends$`),
       ),
     );
+  });
+
+  it("keeps a board excluded from the pool disabled when it comes back in another slot or after a restart", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC }).answer("1-2.4", { chip: "esp32c6", mac: C6_MAC });
+    await f.plug(cp2102());
+    const id = f.only().id;
+    updateBoardSettings(f.engine, id, { excluded: true });
+    expect(f.only().status).toBe("disabled");
+
+    await f.unplug("1-2.1.3");
+    expect(f.only().status).toBe("offline");
+    await f.plug(cp2102({ usbPath: "1-2.4", tty: "ttyUSB1" }));
+    expect(f.only()).toMatchObject({ status: "disabled", lastSlotId: "1-2:4" });
+    expect(f.statuses(id).slice(-2)).toEqual(["offline", "disabled"]);
+
+    // A restart: a new registry over the same engine and database finds the board again.
+    const next = new BoardRegistry({
+      repo: f.repo,
+      engine: f.engine,
+      drivers: new DriverRegistry([f.fake]),
+      clock: f.clock,
+      logger: f.logger,
+    });
+    const source = FakeDeviceSource.uh720();
+    await source.start((e) => next.handle(e));
+    next.reconcile();
+    expect(f.only().status).toBe("offline");
+    f.fake.answer("1-2.4", { chip: "esp32c6", mac: C6_MAC });
+    source.plug(cp2102({ usbPath: "1-2.4", tty: "ttyUSB1" }));
+    await next.settled();
+    expect(f.only().status).toBe("disabled");
+
+    // Returned to the pool, it is free.
+    updateBoardSettings(f.engine, id, { excluded: false });
+    expect(f.only().status).toBe("free");
+    expectValidEvents(f.events);
   });
 
   it("returns a held board that is away to its hold when it comes back with the same USB identity", async () => {

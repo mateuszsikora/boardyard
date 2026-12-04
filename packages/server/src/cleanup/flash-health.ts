@@ -130,8 +130,8 @@ export function recordServerFlash(
 }
 
 /**
- * The self-test of a heartbeat: its results, and the `psram` tag added to the board's tags when PSRAM is reported.
- * The tag is never removed here; the owner's tags may drop it.
+ * The self-test of a heartbeat: its results, and the `psram` tag added to the board's tags when PSRAM is reported,
+ * with `board.settings`. The tag is never removed here; the owner's tags may drop it.
  */
 export function recordSelfTest(ctx: CommandContext, boardId: string, heartbeat: IdleHeartbeat): void {
   healthOf(ctx, boardId);
@@ -147,16 +147,19 @@ export function recordSelfTest(ctx: CommandContext, boardId: string, heartbeat: 
   if (heartbeat.flash === "fail") recordFailure(ctx, boardId, "self_test");
   if (heartbeat.psramMb === null) return;
   const settings = ctx.tx
-    .select({ tags: boardSettings.tags })
+    .select({ tags: boardSettings.tags, note: boardSettings.note, efuseProtection: boardSettings.efuseProtection })
     .from(boardSettings)
     .where(eq(boardSettings.boardId, boardId))
     .get();
   if (settings === undefined || settings.tags.includes(PSRAM_TAG)) return;
-  ctx.tx
-    .update(boardSettings)
-    .set({ tags: [...settings.tags, PSRAM_TAG] })
-    .where(eq(boardSettings.boardId, boardId))
-    .run();
+  const tags = [...settings.tags, PSRAM_TAG];
+  ctx.tx.update(boardSettings).set({ tags, updatedAt: ctx.now }).where(eq(boardSettings.boardId, boardId)).run();
+  // As for the owner's own changes, so an open settings form shows the new tag (boards/settings.ts).
+  ctx.emit({
+    type: "board.settings",
+    boardId,
+    data: { boardId, tags, note: settings.note, efuseWritable: !settings.efuseProtection },
+  });
 }
 
 /**

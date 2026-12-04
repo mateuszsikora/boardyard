@@ -101,7 +101,7 @@ Wear (`recordErase`): `board_health.erase_regions` holds non-overlapping segment
 
 The odometer: `countLeases` adds one lease and its seconds from claim (or grant) to end to every board of an ended lease; each pipeline run adds one cleanup and its resets; each write adds one flash write. The counters are keyed by board ID, which follows the fingerprint, so a board with a MAC keeps them in another slot, and a board with a slot-bound fingerprint is a new board there with a new row.
 
-`recordSelfTest` writes `last_self_test_*` and adds `psram` (`PSRAM_TAG`) to `board_settings.tags` when the heartbeat reports PSRAM. It never removes the tag.
+`recordSelfTest` writes `last_self_test_*` and adds `psram` (`PSRAM_TAG`) to `board_settings.tags` when the heartbeat reports PSRAM, with `updated_at` and a `board.settings` event (`tags`, `note`, `efuseWritable`), so an open settings form in the web UI shows the tag. It never removes the tag.
 
 ### The healthcheck of free boards
 
@@ -126,8 +126,8 @@ Each board's port has one user at a time from the healthcheck's side (`ConsoleKi
 | `rebaseline(id)` | `request(id, "full", { rebaseline: true })`: the eFuse dump becomes the baseline without a diff, then the rest of the cleanup. |
 | `clean(id, mode?)` | `request(id, mode ?? board_settings.cleanup)`; `mode` is `full`, `reset` or `idle`. |
 | `flashTest(id)` | `request(id, "flash-test")`, awaited; a board of another family than `esp` or `sim` is refused first with `board_unavailable`. |
-| `disable(id)` | `board_settings.excluded` 1 (the row is created for a board without one, such as a simulated board); a `free` or `unidentified` board becomes `disabled`. |
-| `enable(id)` | `excluded` 0; a `disabled` board becomes `free` (`unidentified` for generic-serial). |
+| `disable(id)` | `updateBoardSettings(engine, id, { excluded: true })` ([the boards technical document](boards-technical.md#board-settings)): `board_settings.excluded` 1 (the row is created for a board without one, such as a simulated board), a `free` or `unidentified` board becomes `disabled`, and `board.settings` is emitted when the flag changed. |
+| `enable(id)` | The same with `excluded: false`; a `disabled` board becomes `free` (`unidentified` for generic-serial). |
 | `identify(id, { on, seconds? })` | Below. |
 
 Identify (plan R35): refused with `board_unavailable` unless the board is `free` without `needs_cleanup`, its `checkKind` is `heartbeat`, and `board_settings.led` is not `none`. Then, holding the console (`withConsole`), it reads the board's status again (waiting for the port, it may have been leased or sent to cleanup, and is then refused the same way), sends `identify on [<seconds>] led=<led>` or `identify off` and waits up to 5 s (`IDENTIFY_TIMEOUT_MS`) for a heartbeat whose `identify` is the asked state. The refusal's hint names the board's last slot and its hub and port, and the unplug check.

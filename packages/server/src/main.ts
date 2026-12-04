@@ -141,8 +141,9 @@ export type RunningServer = {
 };
 
 /**
- * The libuv thread pool size `boardyard serve` sets when `UV_THREADPOOL_SIZE` is unset: serial reads and control
- * calls of up to seven boards, session log writes and SQLite backups share the pool, whose default is 4 threads.
+ * The libuv thread pool size `boardyard serve` sets when `UV_THREADPOOL_SIZE` is unset: serial writes and control
+ * calls of up to seven boards, session log writes and SQLite backups share the pool, whose default is 4 threads. The
+ * serial reads run in the tty reader thread (serial/read-worker.ts).
  */
 export const THREADPOOL_SIZE = 16;
 

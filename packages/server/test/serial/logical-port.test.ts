@@ -15,13 +15,9 @@ import {
   SerialQueueFull,
 } from "../../src/serial/logical-port.ts";
 import { MemorySegmentIndex } from "../../src/serial/segment-index.ts";
-import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
 import type { LineState, TransportOpener } from "../../src/serial/transport.ts";
 import { tempDir } from "../db/helpers.ts";
 import { MemoryLogger } from "../helpers.ts";
-
-const bindingOpen = vi.hoisted(() => vi.fn());
-vi.mock("@serialport/bindings-cpp", () => ({ autoDetect: () => ({ open: bindingOpen }) }));
 
 const cleanup: (() => Promise<void>)[] = [];
 const BOARD = "c6-a1b2c3";
@@ -75,37 +71,18 @@ describe("LogicalPort", () => {
     for (const close of cleanup.splice(0).reverse()) await close();
   });
 
-  it("keeps delivering native reads across a failed index insert and records the gap before later bytes", async () => {
-    let next = Promise.withResolvers<string>();
-    const binding = {
-      isOpen: true,
-      async read(buffer: Buffer) {
-        const chunk = await next.promise;
-        if (!binding.isOpen) throw new Error("read cancelled");
-        next = Promise.withResolvers<string>();
-        return { bytesRead: buffer.write(chunk) };
-      },
-      close: vi.fn(async () => {
-        binding.isOpen = false;
-        next.resolve("");
-      }),
-    };
-    bindingOpen.mockResolvedValueOnce(binding);
-    const { port, index, read, errors } = await setup(JTAG, { open: openSerialportTransport, segmentBytes: 52 });
+  it("keeps delivering reads across a failed index insert and records the gap before later bytes", async () => {
+    const { transports, port, index, read, errors } = await setup(JTAG, { segmentBytes: 52 });
     const received: string[] = [];
     port.subscribe((data) => received.push(Buffer.from(data).toString()));
     const error = new Error("SQLITE_BUSY");
     vi.spyOn(index, "add").mockImplementationOnce(() => {
       throw error;
     });
-    for (const [i, chunk] of ["abcd", "efgh", "ok\n"].entries()) {
-      next.resolve(chunk);
-      // The read loop waits READ_COALESCE_MS after each read before it asks for the next chunk.
-      await vi.waitFor(() => expect(received).toHaveLength(i + 1));
-    }
+    for (const chunk of ["abcd", "efgh", "ok\n"]) transports.emit("/dev/ttyACM0", chunk);
     expect(received).toEqual(["abcd", "efgh", "ok\n"]);
     expect(port.state).toBe("open");
-    expect(binding.close).not.toHaveBeenCalled();
+    expect(transports.calls.filter((call) => call.op === "close")).toEqual([]);
     expect(errors).toEqual([error]);
     expect(raw(await read("raw"))).toBe("abcdok\n");
     expect(entries(await read("lines"))).toEqual([

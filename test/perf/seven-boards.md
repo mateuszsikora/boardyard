@@ -91,9 +91,11 @@ The run of all seven boards for 30 minutes is still to do.
 
 To see whether the CH340 losses are particular to the Raspberry Pi, the counter firmware ran on a LOLIN32 (ESP32, CH340) plugged straight into a laptop with an Intel Core i5-7200U and its Sunrise Point xHCI, on Ubuntu 26.04 with its kernel 7.0.0-44, with no boardyard server: a Python reader in a container (pyserial) recorded the tty for 180 s, and from 20 s after the start iperf3 sent about 50 Gbit/s between two containers on a Docker bridge network for 135 s. The log was then checked with `check-log-integrity.ts --file`. The read-urb patches were built from the kernel's own sources (tag `Ubuntu-7.0.0-44.44`) and loaded with `insmod` for their runs only.
 
-| Drivers | Lines missing in each of three runs of about 672,000 |
-|---|---|
-| the kernel's own | 64, 15 and 17 |
-| with 16 read urbs for the CH340 | 0, 0 and 0 |
+Two rounds of runs, each run with the load; lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,000 baud (`COUNTER_BAUD=1500000`):
 
-The losses came 14 to 19 lines at a time, about 5 ms of output, when the load started or stopped, while Docker created or removed the network and the containers; the 16 reads queue about 5.5 ms. Without load, 60 s at 921600 baud lost nothing. At 2,000,000 baud (`COUNTER_BAUD=2000000`) the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.
+| Rate | The kernel's own drivers | With 16 read urbs for the CH340 |
+|---|---|---|
+| 921600 | 64, 15 and 17, then 0, 0 and 0 (and 2 in a first run) | 0, 0 and 0, then 0, 0 and 0 |
+| 1,500,000 | 75, 127 and 74 | 0, 0 and 30 |
+
+The losses came in bursts when the load started or stopped, while Docker created or removed the network and the containers: up to 19 lines at 921600 baud and up to 42 at 1,500,000, about 5 and 7 ms of output. The 16 reads queue 512 bytes, about 5.5 ms at 921600 baud but only 3.5 ms at 1,500,000, so at that rate they cut the losses by nine tenths rather than ending them. Without load, 60 s lost nothing at either rate, with or without the patches. At 2,000,000 baud the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.

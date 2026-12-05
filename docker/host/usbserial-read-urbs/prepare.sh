@@ -10,6 +10,10 @@ kernelver=$1
 # The patched usbserial has to replace the kernel's: a built-in one (CONFIG_USB_SERIAL=y) would stay in use, with the
 # other struct usb_serial_port, under the rebuilt drivers.
 config=/lib/modules/$kernelver/build/.config
+if [ ! -r "$config" ]; then
+  echo "usbserial-read-urbs: $config is missing; install the kernel's headers (linux-headers-$kernelver)" >&2
+  exit 1
+fi
 if ! grep -q '^CONFIG_USB_SERIAL=m$' "$config"; then
   echo "usbserial-read-urbs: $config does not build usbserial as a module (CONFIG_USB_SERIAL=m)" >&2
   exit 1

@@ -66,9 +66,9 @@ On the farm's Raspberry Pi 4 (Debian 13, kernel 6.18, data on the SD card) behin
 | the same without `threadirqs`, the kernel's own command line | 0 and 0 | 0 | 0 |
 | reader thread, no `threadirqs`, the usb-serial drivers with 16 read urbs for the CH340 (`docker/host/usbserial-read-urbs`), 90 s of reads through the proxy; seven boards | 0, 0 and 0 | 0 | 0 |
 | the same with 32 read urbs (version 2 of the package), 90 s of reads through the proxy; six boards, `esp32-7b39f9` was on the x86 laptop | 0 and 0 | 0 | 0 |
-| the kernel's own drivers, the Pi creating and removing a Docker network and two containers in a loop (39 times in 150 s); six boards | 398 and 392 | 0 | 0 |
-| the same load with 32 read urbs (38 times) | 0 and 0 | 0 | 0 |
-| the same with version 3 of the package (the same 32 read urbs) | 0 and 0 | 0 | 0, 0, and 30 at the ESP32-S3's start (see below) |
+| the kernel's own drivers, the Pi creating and removing a Docker network and two containers in a loop (39 times in 150 s, from 10 s after all boards record; the CH340 boards recorded for 223 and 224 s); six boards | 398 and 392 | 0 | 0 |
+| the same load with 32 read urbs (38 times; 218 and 221 s) | 0 and 0 | 0 | 0 |
+| the same with version 3 of the package (the same 32 read urbs; 38 times; 224 and 226 s) | 0 and 0 | 0 | 0, 0, and 30 at the ESP32-S3's start (see below) |
 
 In that last run the ESP32-S3 on USB-Serial/JTAG (`s3-777a40`) missed counts 621 to 650, with a line cut short before them (`CNT 0000CNT 0000000650 b8dafb6a`), 0.16 s after the counter started and seconds before the load did: the firmware's first lines after a reset, written before the host read the port again, which ESP-IDF's USB-Serial/JTAG driver drops. The check starts at the first valid line, so such a start can show as a gap; it is not a loss while recording.
 
@@ -97,7 +97,7 @@ The run of all seven boards for 30 minutes is still to do.
 
 To see whether the CH340 losses are particular to the Raspberry Pi, the counter firmware ran on a LOLIN32 (ESP32, CH340) plugged straight into a laptop with an Intel Core i5-7200U and its Sunrise Point xHCI, on Ubuntu 26.04 with its kernel 7.0.0-44, with no boardyard server: a Python reader in a container (pyserial) recorded the tty for 180 s, with load from 20 s after the start, as below. The log was then checked with `check-log-integrity.ts --file`. The read-urb patches were built from the kernel's own sources (tag `Ubuntu-7.0.0-44.44`) and loaded with `insmod` for their runs only, with 16 and with 32 read urbs.
 
-Lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,000 baud (`COUNTER_BAUD=1500000`). *Bridge* is iperf3 between two containers for 135 s; *churn* creates a network, an iperf3 server and a client, runs them for 4 s and removes them again, 23 times in a run:
+Lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,000 baud (`COUNTER_BAUD=1500000`). Each run records for 180 s, and the load runs from 20 s after the start for 135 s. *Bridge* is iperf3 between two containers; *churn* creates a network, an iperf3 server and a client, runs them for 4 s and removes them again, 23 times in the 135 s:
 
 | Rate, load | The kernel's own drivers | 16 read urbs | 32 read urbs |
 |---|---|---|---|

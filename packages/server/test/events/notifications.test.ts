@@ -7,6 +7,7 @@ import { NOTIFICATION_REPEAT_WINDOW_MS, notificationText, POWER_CYCLE_FAILED } f
 import { apiSetup } from "../api/helpers.ts";
 import { AGENT, flush } from "../leases/helpers.ts";
 
+const DAY = 24 * 60 * 60 * 1000;
 const C6 = { selector: { chip: "esp32c6" } };
 
 async function notificationSetup() {
@@ -281,10 +282,18 @@ describe("notifications", () => {
     t.engine.setBoardStatus("c6-000001", "tainted");
     t.engine.setBoardStatus("c6-000002", "tainted");
     const c62 = (await t.list()).notifications.find((n) => n.boardId === "c6-000002") as Notification;
+    // Wall time only: advancing 30 days would run the engine's 10-minute timers thousands of times.
+    const later = (ms: number) => t.clock.setWall(new Date(t.clock.now().getTime() + ms));
+    const boards = async () => (await t.list()).notifications.map((n) => n.boardId).sort();
+    later(5 * DAY);
     await t.read(c62.id);
-    t.clock.advance(EVENT_RETENTION_MS + 1);
+    // Both events are past the retention, but the read one was read only 25 days ago.
+    later(EVENT_RETENTION_MS - 5 * DAY + 1);
     t.repo.pruneEvents(t.clock.now());
-    expect((await t.list()).notifications.map((n) => n.boardId)).toEqual(["c6-000001"]);
+    expect(await boards()).toEqual(["c6-000001", "c6-000002"]);
+    later(5 * DAY);
+    t.repo.pruneEvents(t.clock.now());
+    expect(await boards()).toEqual(["c6-000001"]);
   });
 
   it("is for the owner only", async () => {

@@ -107,3 +107,19 @@ Lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,00
 | 1,500,000, churn | 703 and 681 | 237 and 279 | 0, 0 and 0 |
 
 The losses came in bursts while Docker created or removed a network and containers: up to 21 lines at 921600 baud and up to 42 at 1,500,000, about 5 and 7 ms of output. 16 reads queue 512 bytes, about 5.5 ms at 921600 baud and 3.5 ms at 1,500,000; 32 reads queue 1 KiB, about 11 and 7 ms, and lost nothing. Without load, 60 s lost nothing at either rate, with or without the patches. esptool wrote the counter firmware through the drivers with 32 read urbs as it did through the kernel's own. At 2,000,000 baud the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.
+
+### 2026-12-05, bursts that end on a packet boundary
+
+The runs above are continuous streams, in which the CH340 always has more to send, so they cannot show what made Linux revert 512-byte reads: a read longer than a packet waits for a short packet, which the CH340 does not send after a transfer that is a multiple of 32 bytes. On the x86 laptop, a burst firmware on the LOLIN32 sent one burst every 200 ms at 921600 baud, cycling through 32, 64, 96, 128, 31, 33, 1 and 512 bytes of one letter, and a reader timed each read for 60 s. The delay of a burst's last byte behind the 200 ms rhythm, median and largest, in ms, of 37 or 38 bursts of each length:
+
+| Burst | The kernel's own drivers | 512-byte reads (the change Linux reverted) | 32 read urbs |
+|---|---|---|---|
+| 32 bytes | 0.5, 1.0 | 801, 801 | 0.6, 0.8 |
+| 64 bytes | 0.6, 1.1 | 601, 601 | 0.6, 0.9 |
+| 96 bytes | 1.1, 1.4 | 401, 401 | 1.0, 1.4 |
+| 128 bytes | 1.4, 1.7 | 201, 201 | 1.3, 1.7 |
+| 31, 33 and 1 bytes | 2.1 to 3.0 | 0.5 to 1.5 | 2.0 to 2.8 |
+| 512 bytes | 6.4, 6.8 | 5.1, 5.4 | 6.2, 6.6 |
+
+With 512-byte reads every burst of a multiple of 32 bytes stayed in the read until the next burst that ended with a short packet, the 31-byte one, and arrived with it; with 32 read urbs every burst arrived as it did with the kernel's own drivers. All 300 bursts arrived whole in each case. The firmware, the reader and the analysis are kept with the drafted kernel patches, not in this repository.
+

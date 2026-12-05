@@ -1,18 +1,30 @@
 #!/bin/sh
 # PRE_BUILD of the usbserial-read-urbs DKMS package (dkms.conf; docs/guides/host-setup.md, "CH340 boards at high baud
-# rates"). Fetches the usb-serial drivers of the kernel's own version (the stable tag of its first three numbers, from
-# a mirror of the stable tree), applies read-urbs.patch and leaves them in src/ for the build. Any failure, such as a
-# kernel whose sources the patch no longer applies to, fails the build, and the kernel's own drivers stay in use.
+# rates"). Fetches the usb-serial drivers the kernel was built from, applies read-urbs.patch and leaves them in src/ for
+# the build. On Raspberry Pi OS that is the Raspberry Pi kernel commit its package's changelog names ("Linux commit:");
+# elsewhere, the stable tag of the kernel's first three numbers. Any failure, such as a kernel whose sources the patch
+# no longer applies to, fails the build, and the kernel's own drivers stay in use.
 set -eu
 
 kernelver=$1
-version=${kernelver%%[+-]*}
-tag=v${version%.0}
-mirror=${USBSERIAL_READ_URBS_MIRROR:-https://github.com/gregkh/linux}
+changelog=/usr/share/doc/linux-image-$kernelver/changelog.Debian.gz
+commit=$(zcat "$changelog" 2>/dev/null | sed -n '1,/^ -- /s/.*Linux commit: \([0-9a-f]\{40\}\).*/\1/p' | head -n 1 || true)
+if [ -n "$commit" ]; then
+  repository=${USBSERIAL_READ_URBS_RPI:-https://github.com/raspberrypi/linux}
+  ref=$commit
+else
+  version=${kernelver%%[+-]*}
+  repository=${USBSERIAL_READ_URBS_MIRROR:-https://github.com/gregkh/linux}
+  ref=refs/tags/v${version%.0}
+fi
+echo "usbserial-read-urbs: drivers of $repository $ref"
 
 rm -rf linux src
-git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse "$mirror" linux
+git init --quiet linux
+git -C linux remote add origin "$repository"
 git -C linux sparse-checkout set --no-cone /drivers/usb/serial/ /include/linux/usb/serial.h
+git -C linux fetch --quiet --depth 1 --filter=blob:none origin "$ref"
+git -C linux -c advice.detachedHead=false checkout --quiet FETCH_HEAD
 (cd linux && patch --quiet --forward -p1 < ../read-urbs.patch)
 
 mkdir src

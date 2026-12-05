@@ -68,6 +68,9 @@ On the farm's Raspberry Pi 4 (Debian 13, kernel 6.18, data on the SD card) behin
 | the same with 32 read urbs (version 2 of the package), 90 s of reads through the proxy; six boards, `esp32-7b39f9` was on the x86 laptop | 0 and 0 | 0 | 0 |
 | the kernel's own drivers, the Pi creating and removing a Docker network and two containers in a loop (39 times in 150 s); six boards | 398 and 392 | 0 | 0 |
 | the same load with 32 read urbs (38 times) | 0 and 0 | 0 | 0 |
+| the same with version 3 of the package (the same 32 read urbs) | 0 and 0 | 0 | 0, 0, and 30 at the ESP32-S3's start (see below) |
+
+In that last run the ESP32-S3 on USB-Serial/JTAG (`s3-777a40`) missed counts 621 to 650, with a line cut short before them (`CNT 0000CNT 0000000650 b8dafb6a`), 0.16 s after the counter started and seconds before the load did: the firmware's first lines after a reset, written before the host read the port again, which ESP-IDF's USB-Serial/JTAG driver drops. The check starts at the first valid line, so such a start can show as a gap; it is not a loss while recording.
 
 The CH343 losses and the reordering came from the server's read loop, which ran on the main thread; the tty reader thread ended them ([the decision](../../docs/decisions/server.md#ttys-are-read-in-a-thread-of-their-own)). The CH340 losses come with traffic through Docker's bridge network, and are lost before the kernel's tty buffer, because the CH340 driver queues too little to read:
 

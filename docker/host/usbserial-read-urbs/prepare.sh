@@ -7,6 +7,13 @@
 set -eu
 
 kernelver=$1
+# The patched usbserial has to replace the kernel's: a built-in one (CONFIG_USB_SERIAL=y) would stay in use, with the
+# other struct usb_serial_port, under the rebuilt drivers.
+config=/lib/modules/$kernelver/build/.config
+if ! grep -q '^CONFIG_USB_SERIAL=m$' "$config"; then
+  echo "usbserial-read-urbs: $config does not build usbserial as a module (CONFIG_USB_SERIAL=m)" >&2
+  exit 1
+fi
 changelog=/usr/share/doc/linux-image-$kernelver/changelog.Debian.gz
 commit=$(zcat "$changelog" 2>/dev/null | sed -n '1,/^ -- /s/.*Linux commit: \([0-9a-f]\{40\}\).*/\1/p' | head -n 1 || true)
 if [ -n "$commit" ]; then

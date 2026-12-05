@@ -98,15 +98,15 @@ They change a structure that every usb-serial driver uses, so `docker/host/usbse
 
 ```bash
 sudo apt install dkms
-sudo cp -r docker/host/usbserial-read-urbs /usr/src/usbserial-read-urbs-2
-sudo dkms add usbserial-read-urbs/2
-sudo dkms install usbserial-read-urbs/2
+sudo cp -r docker/host/usbserial-read-urbs /usr/src/usbserial-read-urbs-3
+sudo dkms add usbserial-read-urbs/3
+sudo dkms install usbserial-read-urbs/3
 sudo reboot
 ```
 
-Check it: `dkms status` prints `usbserial-read-urbs/2, 6.18.50+rpt-rpi-v8, aarch64: installed (Original modules exist)`, `/sbin/modinfo -n ch341` prints `/lib/modules/6.18.50+rpt-rpi-v8/updates/dkms/ch341.ko.xz`, and the kernel log has `usbserial: loading out-of-tree module taints kernel.`, which is expected.
+Check it: `dkms status` prints `usbserial-read-urbs/3, 6.18.50+rpt-rpi-v8, aarch64: installed (Original modules exist)`, `/sbin/modinfo -n ch341` prints `/lib/modules/6.18.50+rpt-rpi-v8/updates/dkms/ch341.ko.xz`, and the kernel log has `usbserial: loading out-of-tree module taints kernel.`, which is expected.
 
-When apt installs a new kernel, DKMS builds the package for it, so the build fetches that kernel's sources and needs the network. When the patches no longer apply or the build fails, the new kernel keeps its own drivers, and the CH340 losses come back; `dkms status` then shows no `installed` line for that kernel. `sudo dkms remove usbserial-read-urbs/2 --all` and a reboot bring the kernel's own drivers back. The package's version is `PACKAGE_VERSION` in `dkms.conf` and the end of its `/usr/src` directory's name; version 1 queued 16 reads, so after an update, remove the old version before adding the new one: `sudo dkms remove usbserial-read-urbs/1 --all`.
+When apt installs a new kernel, DKMS builds the package for it, so the build fetches that kernel's sources and needs the network. When the patches no longer apply or the build fails, the new kernel keeps its own drivers, and the CH340 losses come back; `dkms status` then shows no `installed` line for that kernel. `sudo dkms remove usbserial-read-urbs/3 --all` and a reboot bring the kernel's own drivers back. The package's version is `PACKAGE_VERSION` in `dkms.conf` and the end of its `/usr/src` directory's name; after an update of the package, remove the old version before adding the new one, for example `sudo dkms remove usbserial-read-urbs/2 --all`. Version 1 queued 16 reads; version 3 has the patches as drafted for the kernel and refuses to build for a kernel whose usbserial is built in (`CONFIG_USB_SERIAL=y`), since the rebuilt drivers would then run under the kernel's own usbserial: `prepare.sh` then stops with `usbserial-read-urbs: /lib/modules/<kernel>/build/.config does not build usbserial as a module (CONFIG_USB_SERIAL=m)`.
 
 ## Avahi and Docker's bridge
 

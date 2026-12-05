@@ -121,5 +121,5 @@ The runs above are continuous streams, in which the CH340 always has more to sen
 | 31, 33 and 1 bytes | 2.1 to 3.0 | 0.5 to 1.5 | 2.0 to 2.8 |
 | 512 bytes | 6.4, 6.8 | 5.1, 5.4 | 6.2, 6.6 |
 
-With 512-byte reads every burst of a multiple of 32 bytes stayed in the read until the next burst that ended with a short packet, the 31-byte one, and arrived with it; with 32 read urbs every burst arrived as it did with the kernel's own drivers. All 300 bursts arrived whole in each case. The firmware, the reader and the analysis are kept with the drafted kernel patches, not in this repository.
+With 512-byte reads every burst of a multiple of 32 bytes stayed in the read until the next burst that ended with a short packet, the 31-byte one, and arrived with it; with 32 read urbs every burst arrived as it did with the kernel's own drivers. All 300 bursts arrived whole in each case. WCH's own out-of-tree driver (`github.com/WCHSoftGroup/ch341ser_linux`, V1.9 of December 2025) does not configure ZLPs either: it also reads in endpoint-sized urbs, four of them. The firmware, the reader and the analysis are kept with the drafted kernel patches, not in this repository.
 

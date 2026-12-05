@@ -61,7 +61,8 @@ describe("placing a hold", () => {
     const placed = t.events.filter((e) => e.type === "board.status").at(-1);
     expect(placed?.type === "board.status" && placed.data.unavailableReason).toMatchObject({ code: "held" });
 
-    t.clock.advance(30 * DAY);
+    // A day past the longest deadline any lease has (a long lease's 7 days), with every timer running on the way.
+    t.clock.advance(LEASE_SETTINGS.longLeaseMaxDuration.default * 1000 + DAY);
     await flush();
     expect(t.engine.getLease(hold.id)?.ended).toBeNull();
     expect(t.errors).toEqual([]);

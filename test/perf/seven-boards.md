@@ -110,16 +110,22 @@ The losses came in bursts while Docker created or removed a network and containe
 
 ### 2026-12-05, bursts that end on a packet boundary
 
-The runs above are continuous streams, in which the CH340 always has more to send, so they cannot show what made Linux revert 512-byte reads: a read longer than a packet waits for a short packet, which the CH340 does not send after a transfer that is a multiple of 32 bytes. On the x86 laptop, a burst firmware on the LOLIN32 sent one burst every 200 ms at 921600 baud, cycling through 32, 64, 96, 128, 31, 33, 1 and 512 bytes of one letter, and a reader timed each read for 60 s. The delay of a burst's last byte behind the 200 ms rhythm, median and largest, in ms, of 37 or 38 bursts of each length:
+The runs above are continuous streams, in which the CH340 always has more to send, so they cannot show what made Linux revert 512-byte reads: a read longer than a packet waits for a short packet, which the CH340 does not send after a transfer that is a multiple of 32 bytes. On the x86 laptop, the burst firmware of `test/perf/ch340/burst/` on the LOLIN32 sent one burst every 200 ms at 921600 baud, cycling through 32, 64, 96, 128, 31, 33, 1 and 512 bytes of one letter, `test/perf/ch340/burstrec.py` timed each read for 60 s, and `test/perf/ch340/zlpcheck.py` measured how late each burst's last byte came behind the 200 ms rhythm. The board and the host share no clock, so the delays are relative: 0 is the earliest 1-byte burst of the same recording. Median and range, in ms, of 37 or 38 bursts of each length:
 
 | Burst | The kernel's own drivers | 512-byte reads (the change Linux reverted) | 32 read urbs |
 |---|---|---|---|
-| 32 bytes | 0.5, 1.0 | 801, 801 | 0.6, 0.8 |
-| 64 bytes | 0.6, 1.1 | 601, 601 | 0.6, 0.9 |
-| 96 bytes | 1.1, 1.4 | 401, 401 | 1.0, 1.4 |
-| 128 bytes | 1.4, 1.7 | 201, 201 | 1.3, 1.7 |
-| 31, 33 and 1 bytes | 2.1 to 3.0 | 0.5 to 1.5 | 2.0 to 2.8 |
-| 512 bytes | 6.4, 6.8 | 5.1, 5.4 | 6.2, 6.6 |
+| 32 bytes | -1.3 (-1.8 to -0.8) | 801 (800 to 801) | -1.1 (-1.7 to -0.8) |
+| 64 bytes | -1.2 (-1.5 to -0.7) | 601 (600 to 601) | -1.0 (-1.4 to -0.8) |
+| 96 bytes | -0.8 (-1.2 to -0.4) | 401 (400 to 401) | -0.7 (-1.1 to -0.3) |
+| 128 bytes | -0.5 (-0.8 to -0.1) | 201 (200 to 201) | -0.4 (-0.7 to 0.0) |
+| 31 and 33 bytes | 0.6 to 0.7 (0.3 to 1.2) | 1.1 (0.4 to 1.5) | 0.7 to 0.9 (0.3 to 1.2) |
+| 1 byte | 0.3 (0.0 to 0.6) | 0.5 (0.0 to 0.9) | 0.4 (0.0 to 0.8) |
+| 512 bytes | 4.5 (4.2 to 5.0) | 5.1 (4.9 to 5.4) | 4.6 (4.3 to 5.0) |
 
-With 512-byte reads every burst of a multiple of 32 bytes stayed in the read until the next burst that ended with a short packet, the 31-byte one, and arrived with it; with 32 read urbs every burst arrived as it did with the kernel's own drivers. All 300 bursts arrived whole in each case. WCH's own out-of-tree driver (`github.com/WCHSoftGroup/ch341ser_linux`, V1.9 of December 2025) does not configure ZLPs either: it also reads in endpoint-sized urbs, four of them. The firmware, the reader and the analysis are kept with the drafted kernel patches, not in this repository.
+With 512-byte reads every burst of a multiple of 32 bytes stayed in the read until the next burst that ended with a short packet, the 31-byte one, and arrived with it; with 32 read urbs every burst arrived as with the kernel's own drivers. A full packet goes out at once, about a millisecond before the CH340 sends the last, short packet of a burst, which is why the full-packet bursts come out ahead of the 1-byte ones; a 512-byte burst takes 5.6 ms on the wire. All 300 bursts arrived whole in each case. WCH's own out-of-tree driver (`github.com/WCHSoftGroup/ch341ser_linux`, V1.9 of December 2025) does not configure ZLPs either: it also reads in endpoint-sized urbs, four of them.
 
+To repeat it: `test/perf/ch340/burst/build.sh`, flash `test/perf/ch340/burst/dist/boardyard-burst-esp32.bin` at 0x0 with esptool, run `python3 test/perf/ch340/burstrec.py /dev/ttyUSB0 921600 60 burst.json` (pyserial) and `python3 test/perf/ch340/zlpcheck.py burst.json`. The 512-byte reads were `ch341` built with `.bulk_in_size = 512` and no `num_read_urbs` over the patched usbserial, loaded with `insmod` like the other drivers of these runs.
+
+### 2026-12-05, hardware flow control
+
+`ch341` has driven the CH340's hardware flow control since Linux commit 35478bc369a6. On the LOLIN32 on the x86 laptop, with the counter firmware, `test/perf/ch340/ctstest.py` read the CH340's modem inputs while it reset the board through RTS, then opened the port with `rtscts` and read in turns of 1 s on and 2 s off, then opened it without again. CTS, DSR, DCD and RI read as inactive in all 115 samples, across the reset and the boot. With `rtscts` set, 29 bytes arrived and then nothing for six turns; opened without it, the port began with the ROM's boot output at 115200 baud and the counter from 1: the CH340's RTS, which would ask the board to pause, holds the ESP32 in reset through the DevKit's auto-reset circuit.

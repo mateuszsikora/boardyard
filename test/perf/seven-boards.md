@@ -64,6 +64,7 @@ On the farm's Raspberry Pi 4 (Debian 13, kernel 6.18, data on the SD card) behin
 | the same with the USB controller's interrupt thread at SCHED_FIFO priority 90 | 3 and 4 | 0 | 0 |
 | reader thread, `threadirqs`, the CH340 driver (`ch341`) rebuilt with 512-byte reads (see below), 90 s of reads through the proxy; six boards | 0 and 0 | 0 | 0 |
 | the same without `threadirqs`, the kernel's own command line | 0 and 0 | 0 | 0 |
+| reader thread, no `threadirqs`, the usb-serial drivers with 16 read urbs for the CH340 (`docker/host/usbserial-read-urbs`), 90 s of reads through the proxy; seven boards | 0, 0 and 0 | 0 | 0 |
 
 The CH343 losses and the reordering came from the server's read loop, which ran on the main thread; the tty reader thread ended them ([the decision](../../docs/decisions/server.md#ttys-are-read-in-a-thread-of-their-own)). The CH340 losses come with traffic through Docker's bridge network, and are lost before the kernel's tty buffer, because the CH340 driver queues too little to read:
 
@@ -74,19 +75,14 @@ The CH343 losses and the reordering came from the server's read loop, which ran 
 
 Threaded interrupts (`threadirqs` on the kernel command line) cut the losses through the proxy to a third; the USB controller's interrupt thread then runs on any core, but a real-time priority of 90 for it changed nothing further.
 
-The two 32-byte reads are the driver's choice, not the chip's: the usb-serial core sizes a port's two queued reads as the driver's `bulk_in_size` or, when the driver sets none, the endpoint's packet size, 32 bytes on the CH340. `ch341` sets none, in Linux 6.18 and in the mainline kernel of December 2026, while `ftdi_sio` sets 512 and `cp210x` and `pl2303` 256. A 32-byte read completes with every packet, so the chip may send only while one of the two is free. With `ch341` rebuilt with `.bulk_in_size = 512` (`usbmon` then showed 512-byte reads queued, `S Bi:1:007:2 -115 512`), the CH340 boards lost nothing through the proxy, with `threadirqs` and without. A larger read gives the chip a place to send for as long as the host takes to hand a finished read back, up to 512 bytes, about 5.5 ms at 921600 baud.
+The two 32-byte reads are the driver's choice, not the chip's. The usb-serial core queues two reads per port, each the size of the driver's `bulk_in_size` or, when the driver sets none, of the endpoint's packet, 32 bytes on the CH340; `ch341` sets none. A 32-byte read completes with every packet, so the chip may send only while one of the two is free. (`cdc_acm`, the CH343's driver, queues 16 reads.)
 
-To build it on the Pi, with the kernel's headers installed (`linux-headers-$(uname -r)`, already installed on the farm):
+With `ch341` rebuilt with `.bulk_in_size = 512` (`usbmon` then showed 512-byte reads queued, `S Bi:1:007:2 -115 512`), the CH340 boards lost nothing through the proxy, with `threadirqs` and without. But Linux had that change in 2021 and reverted it within a month ([commit df7b16d1c00e](https://github.com/torvalds/linux/commit/df7b16d1c00ecb3da3a30c999cdb39f273c99a2f)): the CH340 sends no zero-length packet after a transfer that is a multiple of 32 bytes, so a read larger than a packet can hold received bytes until more arrive.
 
-```bash
-mkdir ch341-512 && cd ch341-512
-curl -fLO https://raw.githubusercontent.com/raspberrypi/linux/rpi-6.18.y/drivers/usb/serial/ch341.c
-sed -i 's/^\t.num_ports         = 1,$/&\n\t.bulk_in_size      = 512,/' ch341.c
-echo 'obj-m := ch341.o' > Makefile
-make -C /lib/modules/$(uname -r)/build M=$PWD modules
-sudo rmmod ch341 && sudo insmod ch341.ko
-```
+So the farm's drivers keep 32-byte reads and queue more of them: with the read-urb patches of `docker/host/usbserial-read-urbs`, the usb-serial core lets a driver ask for up to 16 reads per port and `ch341` asks for 16, 512 bytes queued, about 5.5 ms at 921600 baud, each read still completing with its packet. `usbmon` showed 16 reads killed when a CH340 port closed (`C Bi:1:007:2 -2 0`), and with seven boards, through the proxy and without `threadirqs`, the three CH340 boards lost nothing. The host setup guide has how a farm installs them ([CH340 boards at high baud rates](../../docs/guides/host-setup.md#ch340-boards-at-high-baud-rates)); the same patches are drafted for the kernel's usb-serial tree.
 
-`insmod` lasts until the next boot, and a kernel update needs the module built again; the CH340's ttys disappear for a moment while the module is swapped. TODO(mateuszsikora): decide whether the farm keeps the module across boots (DKMS or `/lib/modules/<kernel>/updates/`) and whether to send the change upstream.
+### 2026-12-05, 30 minutes with the read-urb patches
 
-The 30-minute run is still to do.
+The same farm, the tty reader thread patched into the 0.1.0 container, the usb-serial drivers of `docker/host/usbserial-read-urbs` installed through DKMS and loaded at boot, no `threadirqs`. Six boards, since `esp32-1ea3c5` was not attached after the reboot: two ESP32 on a CH340, the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads through the proxy every five minutes (547 reads of 1 MiB). Every log was whole: 6,984,201 to 7,649,150 lines per board, 44,025,247 in all, no line missing or corrupt and no restart.
+
+The run of all seven boards for 30 minutes is still to do.

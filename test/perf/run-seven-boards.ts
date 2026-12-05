@@ -116,12 +116,16 @@ async function main(): Promise<number> {
   if (boards.length === 0) throw new Error("no free ESP32 board");
   log(`boards: ${boards.map((b) => `${b.id} (${b.chip})`).join(", ")}`);
 
-  const granted = await api<{ kind: string; lease?: { id: string } }>("POST", "/api/v1/leases", {
-    items: boards.map((b) => ({ boardId: b.id })),
-    idleTimeout: 1800,
-    label: "u35-seven-boards",
-  });
-  if (granted.kind !== "lease" || !granted.lease) throw new Error(`not granted at once: ${JSON.stringify(granted)}`);
+  const granted = await api<{ kind: string; lease?: { id: string }; ticket?: { id: string } }>(
+    "POST",
+    "/api/v1/leases",
+    { items: boards.map((b) => ({ boardId: b.id })), idleTimeout: 1800, label: "u35-seven-boards" },
+  );
+  if (granted.kind !== "lease" || !granted.lease) {
+    // A board was not free, so the server queued a ticket: cancel it, or it becomes a lease no one releases.
+    if (granted.ticket) await api("DELETE", `/api/v1/tickets/${granted.ticket.id}`).catch(() => undefined);
+    throw new Error(`not granted at once, ticket cancelled: ${JSON.stringify(granted)}`);
+  }
   const leaseId = granted.lease.id;
   log(`lease ${leaseId}`);
 

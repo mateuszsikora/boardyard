@@ -1,17 +1,17 @@
 The read-urb patches of docker/host/usbserial-read-urbs (docs/guides/host-setup.md, "CH340 boards at high
-baud rates"): the usb-serial core can queue more than two bulk-in urbs per port, and ch341 queues 16, so a CH340
-at 921600 baud has 512 bytes of reads queued instead of 64. Drafted for the usb-serial tree (usb-next) and
-applied by prepare.sh to the drivers of the running kernel's version.
+baud rates"): the usb-serial core can queue up to 32 bulk-in urbs per port, and ch341 queues 32, so a CH340
+has 1 KiB of reads queued instead of 64 bytes. Drafted for the usb-serial tree (usb-next) and applied by
+prepare.sh to the drivers of the running kernel.
 
 diff --git a/drivers/usb/serial/ch341.c b/drivers/usb/serial/ch341.c
-index 569f4aede..9937ab7dc 100644
+index 569f4aede..c9ac114b8 100644
 --- a/drivers/usb/serial/ch341.c
 +++ b/drivers/usb/serial/ch341.c
 @@ -868,6 +868,7 @@ static struct usb_serial_driver ch341_device = {
  	},
  	.id_table          = id_table,
  	.num_ports         = 1,
-+	.num_read_urbs     = 16,
++	.num_read_urbs     = 32,
  	.open              = ch341_open,
  	.dtr_rts	   = ch341_dtr_rts,
  	.carrier_raised	   = ch341_carrier_raised,
@@ -50,7 +50,7 @@ index 4a19621f0..1208a43ff 100644
  	/* Prevent individual ports from being unbound. */
  	driver->driver.suppress_bind_attrs = true;
 diff --git a/include/linux/usb/serial.h b/include/linux/usb/serial.h
-index 5866f19d3..6c7615cb9 100644
+index 5866f19d3..a28c6c120 100644
 --- a/include/linux/usb/serial.h
 +++ b/include/linux/usb/serial.h
 @@ -18,6 +18,9 @@
@@ -58,7 +58,7 @@ index 5866f19d3..6c7615cb9 100644
  #define MAX_NUM_PORTS		16
  
 +/* The maximum number of bulk-in urbs per port */
-+#define USB_SERIAL_MAX_READ_URBS	16
++#define USB_SERIAL_MAX_READ_URBS	32
 +
  /* USB serial flags */
  #define USB_SERIAL_WRITE_BUSY	0

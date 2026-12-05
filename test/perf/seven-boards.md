@@ -65,6 +65,9 @@ On the farm's Raspberry Pi 4 (Debian 13, kernel 6.18, data on the SD card) behin
 | reader thread, `threadirqs`, the CH340 driver (`ch341`) rebuilt with 512-byte reads (see below), 90 s of reads through the proxy; six boards | 0 and 0 | 0 | 0 |
 | the same without `threadirqs`, the kernel's own command line | 0 and 0 | 0 | 0 |
 | reader thread, no `threadirqs`, the usb-serial drivers with 16 read urbs for the CH340 (`docker/host/usbserial-read-urbs`), 90 s of reads through the proxy; seven boards | 0, 0 and 0 | 0 | 0 |
+| the same with 32 read urbs (version 2 of the package), 90 s of reads through the proxy; six boards, `esp32-7b39f9` was on the x86 laptop | 0 and 0 | 0 | 0 |
+| the kernel's own drivers, the Pi creating and removing a Docker network and two containers in a loop (39 times in 150 s); six boards | 398 and 392 | 0 | 0 |
+| the same load with 32 read urbs (38 times) | 0 and 0 | 0 | 0 |
 
 The CH343 losses and the reordering came from the server's read loop, which ran on the main thread; the tty reader thread ended them ([the decision](../../docs/decisions/server.md#ttys-are-read-in-a-thread-of-their-own)). The CH340 losses come with traffic through Docker's bridge network, and are lost before the kernel's tty buffer, because the CH340 driver queues too little to read:
 
@@ -79,23 +82,25 @@ The two 32-byte reads are the driver's choice, not the chip's. The usb-serial co
 
 With `ch341` rebuilt with `.bulk_in_size = 512` (`usbmon` then showed 512-byte reads queued, `S Bi:1:007:2 -115 512`), the CH340 boards lost nothing through the proxy, with `threadirqs` and without. But Linux had that change in 2021 and reverted it within a month ([commit df7b16d1c00e](https://github.com/torvalds/linux/commit/df7b16d1c00ecb3da3a30c999cdb39f273c99a2f)): the CH340 sends no zero-length packet after a transfer that is a multiple of 32 bytes, so a read larger than a packet can hold received bytes until more arrive.
 
-So the farm's drivers keep 32-byte reads and queue more of them: with the read-urb patches of `docker/host/usbserial-read-urbs`, the usb-serial core lets a driver ask for up to 16 reads per port and `ch341` asks for 16, 512 bytes queued, about 5.5 ms at 921600 baud, each read still completing with its packet. `usbmon` showed 16 reads killed when a CH340 port closed (`C Bi:1:007:2 -2 0`), and with seven boards, through the proxy and without `threadirqs`, the three CH340 boards lost nothing. The host setup guide has how a farm installs them ([CH340 boards at high baud rates](../../docs/guides/host-setup.md#ch340-boards-at-high-baud-rates)); the same patches are drafted for the kernel's usb-serial tree.
+So the farm's drivers keep 32-byte reads and queue more of them: with the read-urb patches of `docker/host/usbserial-read-urbs`, the usb-serial core lets a driver ask for up to 32 reads per port and `ch341` asks for 32, 1 KiB queued, about 11 ms at 921600 baud, each read still completing with its packet. The first version of the patches asked for 16, 512 bytes, which ended the losses through the proxy but not those on the x86 laptop below; with 32, the Pi's CH340 boards lost nothing through the proxy nor while Docker created and removed networks and containers, which cost them about 400 lines each with the kernel's own drivers. `usbmon` showed 16 reads killed when a CH340 port closed with the first version (`C Bi:1:007:2 -2 0`). The host setup guide has how a farm installs them ([CH340 boards at high baud rates](../../docs/guides/host-setup.md#ch340-boards-at-high-baud-rates)); the same patches are drafted for the kernel's usb-serial tree.
 
 ### 2026-12-05, 30 minutes with the read-urb patches
 
-The same farm, the tty reader thread patched into the 0.1.0 container, the usb-serial drivers of `docker/host/usbserial-read-urbs` installed through DKMS and loaded at boot, no `threadirqs`. Six boards, since `esp32-1ea3c5` was not attached after the reboot: two ESP32 on a CH340, the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads through the proxy every five minutes (547 reads of 1 MiB). Every log was whole: 6,984,201 to 7,649,150 lines per board, 44,025,247 in all, no line missing or corrupt and no restart.
+The same farm, the tty reader thread patched into the 0.1.0 container, the usb-serial drivers of `docker/host/usbserial-read-urbs` installed through DKMS and loaded at boot (version 1, 16 read urbs), no `threadirqs`. Six boards, since `esp32-1ea3c5` was not attached after the reboot: two ESP32 on a CH340, the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads through the proxy every five minutes (547 reads of 1 MiB). Every log was whole: 6,984,201 to 7,649,150 lines per board, 44,025,247 in all, no line missing or corrupt and no restart.
 
 The run of all seven boards for 30 minutes is still to do.
 
 ### 2026-12-05, one CH340 on an x86 laptop
 
-To see whether the CH340 losses are particular to the Raspberry Pi, the counter firmware ran on a LOLIN32 (ESP32, CH340) plugged straight into a laptop with an Intel Core i5-7200U and its Sunrise Point xHCI, on Ubuntu 26.04 with its kernel 7.0.0-44, with no boardyard server: a Python reader in a container (pyserial) recorded the tty for 180 s, and from 20 s after the start iperf3 sent about 50 Gbit/s between two containers on a Docker bridge network for 135 s. The log was then checked with `check-log-integrity.ts --file`. The read-urb patches were built from the kernel's own sources (tag `Ubuntu-7.0.0-44.44`) and loaded with `insmod` for their runs only.
+To see whether the CH340 losses are particular to the Raspberry Pi, the counter firmware ran on a LOLIN32 (ESP32, CH340) plugged straight into a laptop with an Intel Core i5-7200U and its Sunrise Point xHCI, on Ubuntu 26.04 with its kernel 7.0.0-44, with no boardyard server: a Python reader in a container (pyserial) recorded the tty for 180 s, with load from 20 s after the start, as below. The log was then checked with `check-log-integrity.ts --file`. The read-urb patches were built from the kernel's own sources (tag `Ubuntu-7.0.0-44.44`) and loaded with `insmod` for their runs only, with 16 and with 32 read urbs.
 
-Two rounds of runs, each run with the load; lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,000 baud (`COUNTER_BAUD=1500000`):
+Lines missing per run, of about 672,000 at 921600 baud and 1,080,000 at 1,500,000 baud (`COUNTER_BAUD=1500000`). *Bridge* is iperf3 between two containers for 135 s; *churn* creates a network, an iperf3 server and a client, runs them for 4 s and removes them again, 23 times in a run:
 
-| Rate | The kernel's own drivers | With 16 read urbs for the CH340 |
-|---|---|---|
-| 921600 | 64, 15 and 17, then 0, 0 and 0 (and 2 in a first run) | 0, 0 and 0, then 0, 0 and 0 |
-| 1,500,000 | 75, 127 and 74 | 0, 0 and 30 |
+| Rate, load | The kernel's own drivers | 16 read urbs | 32 read urbs |
+|---|---|---|---|
+| 921600, bridge | 64, 15 and 17, then 0, 0 and 0 (and 2 in a first run) | 0, 0 and 0, then 0, 0 and 0 | |
+| 921600, churn | 436 and 335 | 13 and 6 | 0 and 0 |
+| 1,500,000, bridge | 75, 127 and 74 | 0, 0 and 30 | 0, 0 and 0 |
+| 1,500,000, churn | 703 and 681 | 237 and 279 | 0, 0 and 0 |
 
-The losses came in bursts when the load started or stopped, while Docker created or removed the network and the containers: up to 19 lines at 921600 baud and up to 42 at 1,500,000, about 5 and 7 ms of output. The 16 reads queue 512 bytes, about 5.5 ms at 921600 baud but only 3.5 ms at 1,500,000, so at that rate they cut the losses by nine tenths rather than ending them. Without load, 60 s lost nothing at either rate, with or without the patches. At 2,000,000 baud the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.
+The losses came in bursts while Docker created or removed a network and containers: up to 21 lines at 921600 baud and up to 42 at 1,500,000, about 5 and 7 ms of output. 16 reads queue 512 bytes, about 5.5 ms at 921600 baud and 3.5 ms at 1,500,000; 32 reads queue 1 KiB, about 11 and 7 ms, and lost nothing. Without load, 60 s lost nothing at either rate, with or without the patches. esptool wrote the counter firmware through the drivers with 32 read urbs as it did through the kernel's own. At 2,000,000 baud the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.

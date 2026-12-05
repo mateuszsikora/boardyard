@@ -92,21 +92,21 @@ Nobody has tried the read-only root on the farm's Pi, which has only its SD card
 
 ## CH340 boards at high baud rates
 
-An ESP32 board on a CH340 at 921600 baud loses a few bytes now and then while the Pi is busy with network traffic through a Docker bridge network, such as log reads through a reverse proxy in its own container ([the seven-board test](../../test/perf/seven-boards.md#results)). Linux's CH340 driver, `ch341`, keeps two reads of 32 bytes queued, about 0.7 ms at that rate, and the Raspberry Pi 4 hands finished USB transfers back on one core, which that traffic can keep busy for longer. The patches in `docker/host/usbserial-read-urbs/` (`read-urbs.patch`) let the usb-serial core queue up to 16 reads per port, and `ch341` queues 16, 512 bytes; with them the CH340 boards of the test lost nothing.
+An ESP32 board on a CH340 at 921600 baud loses a few bytes now and then while the Pi is busy with network traffic through a Docker bridge network, such as log reads through a reverse proxy in its own container ([the seven-board test](../../test/perf/seven-boards.md#results)). Linux's CH340 driver, `ch341`, keeps two reads of 32 bytes queued, about 0.7 ms at that rate, and the Raspberry Pi 4 hands finished USB transfers back on one core, which that traffic can keep busy for longer. The patches in `docker/host/usbserial-read-urbs/` (`read-urbs.patch`) let the usb-serial core queue up to 32 reads per port, and `ch341` queues 32, 1 KiB, about 11 ms at 921600 baud; with them the CH340 boards of the test lost nothing.
 
 They change a structure that every usb-serial driver uses, so `docker/host/usbserial-read-urbs/` is a DKMS package that builds all of them, 53 modules on Raspberry Pi OS's kernel 6.18, and installs them in `/lib/modules/<kernel>/updates/dkms/`, where they take the place of the kernel's own. Its `prepare.sh` fetches the drivers the kernel was built from and applies the patches: on Raspberry Pi OS the commit of `https://github.com/raspberrypi/linux` that the kernel package's changelog names (`Linux commit: …` in `/usr/share/doc/linux-image-<kernel>/changelog.Debian.gz`; `USBSERIAL_READ_URBS_RPI` names another repository), elsewhere the stable tag `v<x.y.z>` of `uname -r` from a mirror of the stable tree, `https://github.com/gregkh/linux` (`USBSERIAL_READ_URBS_MIRROR` names another). For the farm's kernel, 6.18.50 of Raspberry Pi OS (commit `cff533aec2fa`), the drivers are the same as those of the stable tag `v6.18.50`, file for file, and the rebuilt modules differ from the kernel's own only by the patches. The kernel's headers are needed, `linux-headers-$(uname -r)`, which the farm's Raspberry Pi already had. From a checkout of the repository:
 
 ```bash
 sudo apt install dkms
-sudo cp -r docker/host/usbserial-read-urbs /usr/src/usbserial-read-urbs-1
-sudo dkms add usbserial-read-urbs/1
-sudo dkms install usbserial-read-urbs/1
+sudo cp -r docker/host/usbserial-read-urbs /usr/src/usbserial-read-urbs-2
+sudo dkms add usbserial-read-urbs/2
+sudo dkms install usbserial-read-urbs/2
 sudo reboot
 ```
 
-Check it: `dkms status` prints `usbserial-read-urbs/1, 6.18.50+rpt-rpi-v8, aarch64: installed (Original modules exist)`, `/sbin/modinfo -n ch341` prints `/lib/modules/6.18.50+rpt-rpi-v8/updates/dkms/ch341.ko.xz`, and the kernel log has `usbserial: loading out-of-tree module taints kernel.`, which is expected.
+Check it: `dkms status` prints `usbserial-read-urbs/2, 6.18.50+rpt-rpi-v8, aarch64: installed (Original modules exist)`, `/sbin/modinfo -n ch341` prints `/lib/modules/6.18.50+rpt-rpi-v8/updates/dkms/ch341.ko.xz`, and the kernel log has `usbserial: loading out-of-tree module taints kernel.`, which is expected.
 
-When apt installs a new kernel, DKMS builds the package for it, so the build fetches that kernel's sources and needs the network. When the patches no longer apply or the build fails, the new kernel keeps its own drivers, and the CH340 losses come back; `dkms status` then shows no `installed` line for that kernel. `sudo dkms remove usbserial-read-urbs/1 --all` and a reboot bring the kernel's own drivers back.
+When apt installs a new kernel, DKMS builds the package for it, so the build fetches that kernel's sources and needs the network. When the patches no longer apply or the build fails, the new kernel keeps its own drivers, and the CH340 losses come back; `dkms status` then shows no `installed` line for that kernel. `sudo dkms remove usbserial-read-urbs/2 --all` and a reboot bring the kernel's own drivers back. The package's version is `PACKAGE_VERSION` in `dkms.conf` and the end of its `/usr/src` directory's name; version 1 queued 16 reads, so after an update, remove the old version before adding the new one: `sudo dkms remove usbserial-read-urbs/1 --all`.
 
 ## Avahi and Docker's bridge
 

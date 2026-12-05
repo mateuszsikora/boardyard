@@ -27,7 +27,10 @@
 #include "driver/usb_serial_jtag.h"
 #endif
 
+// The rate UART0 switches to; build.sh sets another with COUNTER_BAUD.
+#ifndef COUNTER_BAUD
 #define COUNTER_BAUD 921600
+#endif
 // 8N1: ten bits on the line per byte.
 #define BYTES_PER_SECOND (COUNTER_BAUD / 10)
 #define LINE_BYTES 24

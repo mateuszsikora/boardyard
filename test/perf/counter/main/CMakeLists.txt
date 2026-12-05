@@ -6,3 +6,8 @@ idf_component_register(
     esp_driver_usb_serial_jtag
     esp_timer
 )
+
+# COUNTER_BAUD in the environment of the build (build.sh) replaces the default rate of 921600 baud.
+if(DEFINED ENV{COUNTER_BAUD})
+  target_compile_definitions(${COMPONENT_LIB} PRIVATE COUNTER_BAUD=$ENV{COUNTER_BAUD})
+endif()

@@ -33,7 +33,7 @@ node test/perf/check-log-integrity.ts --file <raw bytes>
 
 ## Running the test
 
-1. Build the firmware: `test/perf/counter/build.sh` (Docker, the 9 GB ESP-IDF image).
+1. Build the firmware: `test/perf/counter/build.sh` (Docker, the 9 GB ESP-IDF image). `COUNTER_BAUD=<rate> test/perf/counter/build.sh esp32` builds it for another UART rate, into `test/perf/counter/dist-<rate>/boardyard-counter-esp32-<rate>.bin`.
 2. Make sure no one else needs the farm: the test leases every board it uses for its whole run, and the cleanup after it flashes the idle firmware back.
 3. With an agent token of the farm:
 
@@ -86,3 +86,14 @@ So the farm's drivers keep 32-byte reads and queue more of them: with the read-u
 The same farm, the tty reader thread patched into the 0.1.0 container, the usb-serial drivers of `docker/host/usbserial-read-urbs` installed through DKMS and loaded at boot, no `threadirqs`. Six boards, since `esp32-1ea3c5` was not attached after the reboot: two ESP32 on a CH340, the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads through the proxy every five minutes (547 reads of 1 MiB). Every log was whole: 6,984,201 to 7,649,150 lines per board, 44,025,247 in all, no line missing or corrupt and no restart.
 
 The run of all seven boards for 30 minutes is still to do.
+
+### 2026-12-05, one CH340 on an x86 laptop
+
+To see whether the CH340 losses are particular to the Raspberry Pi, the counter firmware ran on a LOLIN32 (ESP32, CH340) plugged straight into a laptop with an Intel Core i5-7200U and its Sunrise Point xHCI, on Ubuntu 26.04 with its kernel 7.0.0-44, with no boardyard server: a Python reader in a container (pyserial) recorded the tty for 180 s, and from 20 s after the start iperf3 sent about 50 Gbit/s between two containers on a Docker bridge network for 135 s. The log was then checked with `check-log-integrity.ts --file`. The read-urb patches were built from the kernel's own sources (tag `Ubuntu-7.0.0-44.44`) and loaded with `insmod` for their runs only.
+
+| Drivers | Lines missing in each of three runs of about 672,000 |
+|---|---|
+| the kernel's own | 64, 15 and 17 |
+| with 16 read urbs for the CH340 | 0, 0 and 0 |
+
+The losses came 14 to 19 lines at a time, about 5 ms of output, when the load started or stopped, while Docker created or removed the network and the containers; the 16 reads queue about 5.5 ms. Without load, 60 s at 921600 baud lost nothing. At 2,000,000 baud (`COUNTER_BAUD=2000000`) the same board lost about 4% of its output even without load, with the patches and without: lines missing one or two at a time all through the log, which points at the CH340 not keeping up with a continuous stream at that rate rather than at the host.

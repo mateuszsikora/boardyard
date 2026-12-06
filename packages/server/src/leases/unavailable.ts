@@ -23,6 +23,9 @@ const UNREACHABLE_UART_MESSAGE =
   "The board does not enter download mode; release EN and GPIO0 (or whatever holds them), then retry the board. " +
   "Only a board without auto-reset needs BOOT held while it resets.";
 
+/** The `status_detail` of a board that is `probing` while the power verification tests its slot (plan U29). */
+export const POWER_VERIFICATION = "power_verification";
+
 /**
  * What else about a board decides its reason: its `status_detail`, its holder's lease mode, `recoverable`, and
  * whether it is reserved for a starving ticket (plan U32).
@@ -39,7 +42,7 @@ const RESERVABLE: ReadonlySet<BoardStatus> = new Set(["free", "powered_off", "un
 
 /**
  * The reason for a board in `status`, or null when it can be granted (`free`, `powered_off`, and `unidentified`,
- * which generic-serial selectors can get). `detail` `flash_worn` on an `error` board and a `hold` lease on a
+ * which generic-serial selectors can get). `detail` `flash_worn` on an `error` board, `power_verification` on a `probing` one, and a `hold` lease on a
  * leased board give their own codes; an `unreachable` board that is `recoverable` gets the UART bridge's message;
  * a board that could be granted but is reserved for a starving ticket is `reserved`.
  */
@@ -49,6 +52,9 @@ export function unavailableReason(status: BoardStatus, context: UnavailableConte
   }
   if (status === "error" && context.detail === "flash_worn") {
     return { code: "flash_worn", message: "The board's flash looks worn out; it is out of the pool." };
+  }
+  if (status === "probing" && context.detail === POWER_VERIFICATION) {
+    return { code: "probing", message: "The farm is testing whether the board's slot can cut its power." };
   }
   if (status === "leased" && context.leaseMode === "hold") {
     return { code: "held", message: "The owner holds the board." };

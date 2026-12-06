@@ -43,6 +43,7 @@ import type { BoardOperations } from "./leases/board-operations.ts";
 import type { LeaseEngine } from "./leases/engine.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import type { PowerService } from "./power/service.ts";
+import type { PowerVerifier } from "./power/verification.ts";
 import type { SerialPreview } from "./serial/preview.ts";
 import type { LogRetention } from "./serial/retention.ts";
 import type { SerialEndpoint } from "./tunnel/endpoint.ts";
@@ -75,6 +76,8 @@ export type Services = {
   retention: LogRetention;
   logCursor: LogCursorSource;
   power?: PowerService;
+  /** The automatic power verification (plan U29); absent without a port switch. */
+  powerVerifier?: PowerVerifier;
   /** Flash and reset as lease operations (plan U13). */
   operations?: BoardOperations;
   /** Reads a board's session log of a lease (plan U8), for `GET /leases/:id/log`. */

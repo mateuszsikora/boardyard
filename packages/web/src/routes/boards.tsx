@@ -11,7 +11,7 @@ import { cannotBlink, ForceReleaseButton, IdentifyToggle, PoolButton } from "../
 import { BoardStatusBadge } from "../components/board-status.tsx";
 import { InlineError, QueryState } from "../components/query-state.tsx";
 import { Badge } from "../components/ui/badge.tsx";
-import { formatOwner, formatRemaining, hardDeadline, useNow } from "../lib/format.ts";
+import { formatOwner, formatPowerVerdict, formatRemaining, hardDeadline, useNow } from "../lib/format.ts";
 import { cn } from "../lib/utils.ts";
 
 /** Whether a board has an interface plugged in now. */
@@ -132,7 +132,7 @@ function SlotCard({ slot, boards, now }: { slot: Slot; boards: readonly Board[];
           <p className="font-mono text-xs text-muted-foreground">{slot.id}</p>
         </div>
         <span className="text-xs text-muted-foreground" title={`Power backend ${slot.power.backend}`}>
-          power: {slot.power.verdict}
+          power: {formatPowerVerdict(slot.power.verdict)}
         </span>
       </header>
       {content.kind === "board" ? <BoardSummary board={content.board} now={now} /> : null}

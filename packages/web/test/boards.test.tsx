@@ -172,7 +172,9 @@ function defaultSettings(boardId: string): BoardSettings {
 /** A farm of seven slots on one hub with boards in ports 1, 2 and 5, answering the routes the views call. */
 function fakeFarm() {
   const state = {
-    slots: [1, 2, 3, 4, 5, 6, 7].map(slot),
+    slots: [1, 2, 3, 4, 5, 6, 7].map((port) =>
+      port === 2 ? { ...slot(port), power: { backend: "none", verdict: "none", state: "unknown" } } : slot(port),
+    ),
     boards: [LEASED, board("c6-d4e5f6", 2), board("c3-2f0e35", 5, { chip: "esp32c3" })],
     notifications: [] as Notification[],
     host: {
@@ -466,6 +468,8 @@ describe("the Boards view", () => {
     );
     expect(leased.textContent).toContain("power: unverified");
     expect(cards[4]?.textContent).toContain("esp32c3");
+    // A slot whose test found that its port keeps VBUS on, as on the UH720.
+    expect(cards[1]?.textContent).toContain("power: not available");
   });
 
   it("marks the statuses that need attention", async () => {

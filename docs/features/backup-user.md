@@ -16,7 +16,7 @@ What the file holds:
 |---|---|
 | Settings | The lease settings in force (longest lease, ticket without a heartbeat, leases and tickets per token, multi-board ticket starvation, longest long lease, the long-lease cap per chip), the session log limits (age, total size, and the cap of a long lease's log), and the host health settings (the disk and temperature thresholds and the daily version check). |
 | Boards | Every board but [simulated boards](sim-boards-user.md): its ID, chip and fingerprint, so a new install knows it when it is plugged in; its tags, note, cleanup mode, eFuse protection, LED, keep-powered setting and whether it is excluded from the pool; its odometer and the results of its last verify, self-test and deep flash test. |
-| Slots | Every slot the farm has recorded, with its hub and its power backend and verdict. In v1 every slot is `none` and `unverified` ([power control](power-user.md)), so this part carries nothing an import writes. |
+| Slots | Every slot the farm has recorded, with its hub and its power backend and verdict. A slot the farm has not tested yet carries nothing an import writes ([power control](power-user.md#which-slots-can-cut-power)). |
 | Tokens | Every agent token: its name, the start of the token (`by_` and three more characters), its expiry, when it was created and last used, and the hash of the token. |
 | Account | The owner's email, name and password hash. |
 

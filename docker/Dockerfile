@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The boardyard server image (plan U20, U24): Node 24, esptool and espefuse in a Python venv, udevadm, the idle
+# The boardyard server image (plan U20, U24): Node 24, esptool and espefuse in a Python venv, udevadm, uhubctl, the idle
 # firmware images, the server and the web UI, on Debian 13. Built from the repository root, after the idle images are in
 # firmware/idle/dist (firmware/idle/build.sh, or the idle-firmware artifact of CI):
 #
@@ -66,8 +66,9 @@ LABEL org.opencontainers.image.title="boardyard" \
       org.opencontainers.image.description="A farm of ESP dev boards that agents lease, flash and reach over RFC2217" \
       org.opencontainers.image.source="https://github.com/mateuszsikora/boardyard"
 # udev: udevadm, which the server runs to see USB devices come and go (plan KTD5). python3-venv: esptool's venv.
+# uhubctl: switches hub port power for the power verification and the uhubctl backend (plan U29).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends udev python3 python3-venv \
+    && apt-get install -y --no-install-recommends udev python3 python3-venv uhubctl \
     && rm -rf /var/lib/apt/lists/*
 COPY docker/esptool-build-requirements.txt docker/esptool-requirements.txt /opt/esptool/
 # Two steps, every file checked against its hash: esptool's build backend first, then esptool and its dependencies,

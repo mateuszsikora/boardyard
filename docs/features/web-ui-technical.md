@@ -95,6 +95,7 @@ An aborted request rethrows the abort. `api` holds every call of the app:
 | `api.boards()` | `GET /api/v1/boards` | `BoardList` |
 | `api.board(id)` | `GET /api/v1/boards/:id` | `BoardDetail` |
 | `api.slots()` | `GET /api/v1/slots` | `SlotList` |
+| `api.verifySlotPower(slotId)` | `POST /api/v1/slots/:id/power/verify` | `Slot` |
 | `api.leases(limit)` | `GET /api/v1/leases?owner=all&limit=<limit>` | `LeaseList`: every owner's newest leases, oldest first |
 | `api.forceRelease(leaseId)` | `POST /api/v1/leases/:id/force-release` | `LeaseSummary` |
 | `api.sessionLog(leaseId, boardId, since?)` | `GET /api/v1/leases/:id/session-log?board=<id>&format=lines&limit=1048576[&since=<cursor>]` | `LogRead` |
@@ -165,7 +166,7 @@ stateDiagram-v2
 | `board.added` | Replaces the board with the event's, or appends it; a cached detail takes the event's board and keeps its `recentLeases`. |
 | `board.removed` | Keeps the board, as `GET /api/v1/boards` does, with every interface `present: false` and `tty: null` and `power: null`, in the list and its detail, and asks for a `refetch` for its status and its slot (`ignored` without a cached list). The unplug check reads the patched detail, so it sees the board go at once. |
 | `lease.renewed` | Sets `holder.idleExpiresAt` and `holder.until` of the board whose holder has the lease, in the list and in every cached detail. |
-| `ticket.queued`, `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.ended`, `lease.power`, `lease.power_restored`, `board.interface_changed`, `board.flash_health` | `refetch`: they change what the views show (holder, queue, queue length, leases, power, interfaces, health) in ways the event does not carry. |
+| `ticket.queued`, `ticket.granted`, `ticket.expired`, `ticket.cancelled`, `ticket.ended`, `lease.ended`, `lease.power`, `lease.power_restored`, `board.interface_changed`, `board.flash_health`, `slot.power` | `refetch`: they change what the views show (holder, queue, queue length, leases, power, a slot's power verdict, interfaces, health) in ways the event does not carry. |
 | `lease.operation.started`, `lease.operation.finished`, `server.clock_unsynchronized`, `server.host_health`, `server.new_version`, `notification.read` | `ignored`. |
 
 Without a cached board list a patch is `ignored`. While a request for the board list is under way a patch is a `refetch` too (after it is applied, when there is a list): that request's answer may have been computed before the event and would overwrite the patch, and on a first load there was no list to patch. The refetch's `invalidateQueries` cancels the request and sends a new one.

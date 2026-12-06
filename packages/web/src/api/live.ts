@@ -91,10 +91,12 @@ function patchBoards(queryClient: QueryClient, patch: (boards: Board[]) => Board
   return fetching ? "refetch" : "patched";
 }
 
-/** Applies `patch` to the cached detail of board `id` (the Board view's query), when it is cached. */
-function patchDetail(queryClient: QueryClient, id: string, patch: (board: BoardDetail) => BoardDetail): void {
+/** Applies `patch` to the cached detail of board `id` (the Board view's query), when it is cached; false if not. */
+function patchDetail(queryClient: QueryClient, id: string, patch: (board: BoardDetail) => BoardDetail): boolean {
   const detail = queryClient.getQueryData<BoardDetail>(queryKeys.board(id));
-  if (detail !== undefined) queryClient.setQueryData<BoardDetail>(queryKeys.board(id), patch(detail));
+  if (detail === undefined) return false;
+  queryClient.setQueryData<BoardDetail>(queryKeys.board(id), patch(detail));
+  return true;
 }
 
 /** A board whose last interface is gone, as `GET /boards` shows it: every interface absent, no slot power. */
@@ -116,15 +118,16 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
   switch (event.type) {
     case "board.status": {
       const { boardId, status, previous, unavailableReason } = event.data;
-      patchDetail(queryClient, boardId, (board) => ({ ...board, status, unavailableReason }));
+      const detail = patchDetail(queryClient, boardId, (board) => ({ ...board, status, unavailableReason }));
       const applied = patchBoards(queryClient, (boards) =>
         boards.some((board) => board.id === boardId)
           ? boards.map((board) => (board.id === boardId ? { ...board, status, unavailableReason } : board))
           : undefined,
       );
       // A lease granted at once (no ticket) sends board.status alone, and its holder and deadlines are not in it:
-      // the badge changes now, the holder with the refetch.
-      return applied === "patched" && (status === "leased" || previous === "leased") ? "refetch" : applied;
+      // the badge changes now, the holder with the refetch, also on a Board view opened without the list.
+      const leaseChanged = status === "leased" || previous === "leased";
+      return leaseChanged && (applied === "patched" || detail) ? "refetch" : applied;
     }
     case "board.added": {
       const added = event.data.board;

@@ -1,4 +1,4 @@
-import type { Board, BoardList, FarmEvent } from "@boardyard/shared";
+import type { Board, BoardDetail, BoardList, FarmEvent } from "@boardyard/shared";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -345,6 +345,18 @@ describe("the live layer", () => {
 });
 
 describe("applyEvent", () => {
+  it("refetches a Board view opened without the list when its board is leased or released", () => {
+    // Opened by its URL or reloaded, the Board view caches only the board's detail: the holder that a lease brings
+    // is not in board.status, so it needs the refetch as much as the list does.
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<BoardDetail>(queryKeys.board("c6-d4e5f6"), { ...board("c6-d4e5f6"), recentLeases: [] });
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "leased", "free"))).toBe("refetch");
+    expect(queryClient.getQueryData<BoardDetail>(queryKeys.board("c6-d4e5f6"))?.status).toBe("leased");
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "cleaning", "leased"))).toBe("refetch");
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "free", "cleaning"))).toBe("ignored");
+    expect(applyEvent(queryClient, statusEvent("c6-a1b2c3", "leased", "free"))).toBe("ignored");
+  });
+
   it("adds, replaces and removes boards, and moves a holder's deadlines", () => {
     const queryClient = new QueryClient();
     const holder = {

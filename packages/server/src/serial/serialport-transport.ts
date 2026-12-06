@@ -72,21 +72,33 @@ class TtyReader {
     if (!this.#ports.has(id)) return;
     await this.#ask((token) => ({ type: "stop", id, token }));
     this.#ports.delete(id);
-    if (this.#ports.size === 0) this.#worker?.unref();
+    this.#updateRef();
   }
 
   #ask(request: (token: number) => ReaderRequest): Promise<void> {
     const token = this.#nextToken++;
     return new Promise<void>((resolve) => {
       this.#waiting.set(token, resolve);
-      this.#send(request(token));
+      if (!this.#send(request(token))) {
+        this.#waiting.delete(token);
+        resolve();
+      }
     });
   }
 
-  #send(request: ReaderRequest): void {
+  /** Posts the request; false, without starting a thread, when the port is gone and no thread runs. */
+  #send(request: ReaderRequest): boolean {
+    if (this.#worker === null && !this.#ports.has(request.id)) return false;
     const worker = this.#worker ?? this.#spawn();
-    if (this.#ports.size > 0) worker.ref();
     worker.postMessage(request);
+    this.#updateRef();
+    return true;
+  }
+
+  /** The thread keeps the process alive only while it reads a port, so the server can exit once none is open. */
+  #updateRef(): void {
+    if (this.#ports.size > 0) this.#worker?.ref();
+    else this.#worker?.unref();
   }
 
   #spawn(): Worker {
@@ -116,6 +128,7 @@ class TtyReader {
       case "lost": {
         const port = this.#ports.get(event.id);
         this.#ports.delete(event.id);
+        this.#updateRef();
         const error: NodeJS.ErrnoException = new Error(event.message);
         if (event.code !== undefined) error.code = event.code;
         port?.lost(error);

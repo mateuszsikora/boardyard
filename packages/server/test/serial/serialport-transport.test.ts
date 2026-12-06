@@ -1,9 +1,12 @@
 // openSerialportTransport on a real pseudo-terminal: the wait between reads (READ_COALESCE_MS), reading at once
 // while coalescing is off, the drain, on close and before a rate change, of what arrived during the wait, and
-// reading on while the main thread is busy.
+// reading on while the main thread is busy, and a process exiting by itself once its last tty hung up.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
@@ -162,4 +165,39 @@ describe.skipIf(process.platform === "win32")("openSerialportTransport", () => {
     expect(flooded).toBeLessThan(busyUntil);
     await vi.waitFor(() => expect(received.join("").length).toBe(bytes), { timeout: 5000 });
   });
+  it("lets the process exit by itself once its last tty hung up", async () => {
+    // A process of its own, since this one keeps running: it opens a pty, the keeper closes the master (a hang-up),
+    // and once the transport reported the lost tty nothing may keep the process alive, not the reader thread either.
+    const transportUrl = new URL("../../src/serial/serialport-transport.ts", import.meta.url).href;
+    const keeper = `
+import os, pty, sys, tty
+master, slave = pty.openpty()
+tty.setraw(slave)
+print(os.ttyname(slave), flush=True)
+sys.stdin.readline()
+os.close(master)
+`;
+    const child = `
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { openSerialportTransport } from ${JSON.stringify(transportUrl)};
+const keeper = spawn("python3", ["-I", "-S", "-c", ${JSON.stringify(keeper)}], { stdio: ["pipe", "pipe", "inherit"] });
+const path = (await createInterface({ input: keeper.stdout })[Symbol.asyncIterator]().next()).value;
+await openSerialportTransport({ path, baud: 115200 }, {
+  data: () => {},
+  closed: (error) => console.log("closed:", error?.message ?? null),
+});
+keeper.stdin.end("hang up\\n");
+`;
+    // A file, not --eval: the reader thread inherits the process's flags, and --input-type would make it fail.
+    const dir = mkdtempSync(join(tmpdir(), "tty-hangup-"));
+    stops.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const script = join(dir, "child.mjs");
+    writeFileSync(script, child);
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, [script], { timeout: 8000 }, (error, out) => (error ? reject(error) : resolve(out)));
+    });
+    // Linux answers a read of a hung-up pty with EIO, macOS with the end of file.
+    expect(stdout).toMatch(/^closed: (The tty hung up\.|EIO)/m);
+  }, 15000);
 });

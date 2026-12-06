@@ -44,3 +44,19 @@ cp linux/include/linux/usb/serial.h src/serial.h
 # Every driver must see the patched struct usb_serial_port, not the one in the kernel's headers.
 sed -i 's|#include <linux/usb/serial.h>|#include "serial.h"|' src/*.c src/*.h
 rm -rf linux
+
+# dkms.conf lists the modules to install, and they must be the ones this kernel builds as modules: a listed one it does
+# not build fails the build late, and one it builds that is not listed would stay the kernel's own, built against the
+# other struct usb_serial_port, and fail to load.
+listed=$(sed -n '/^modules="/,/"$/p' dkms.conf | sed 's/^modules=//; s/"//g' | tr -s ' \n' '\n' | sed '/^$/d' | sort)
+# shellcheck disable=SC2016 # the $( is the Makefile's, not the shell's
+built=$(sed -n 's/^obj-\$(\(CONFIG_[A-Z0-9_]*\))[[:space:]]*+=[[:space:]]*\([A-Za-z0-9_-]*\)\.o[[:space:]]*$/\1 \2/p' src/Makefile |
+  while read -r option module; do
+    if grep -q "^$option=m$" "$config"; then echo "$module"; fi
+  done | sort)
+if [ "$listed" != "$built" ]; then
+  echo "usbserial-read-urbs: the modules in dkms.conf are not the ones $config builds; set modules= to:" >&2
+  echo "$built" | tr '\n' ' ' >&2
+  echo >&2
+  exit 1
+fi

@@ -42,6 +42,8 @@ Every signed-in page has a header with:
 
 The header fits the width of the screen. On a narrower window the email is left out first (below 1280 px), then the words of **Sign out**, which stays as its icon (below 1024 px). On a phone or another screen narrower than 768 px the header keeps **boardyard**, the connection badge, the notification icon and a menu button (☰); the menu opens under the header with the navigation, the email, the theme switch and **Sign out**, and closes when another page opens, on the button (✕) or on Escape. The current page is marked in the navigation by darker, heavier text, and in the menu also by a grey background.
 
+Every page fits the width of a phone, without zooming out or scrolling sideways. Below 768 px the lists of the Queue, Sessions and Tokens pages, **Power per slot** in Settings and **Recent leases** on a board's page show each row as a card: each value under the name of its column on the left, and the row's button (**Remove**, **Revoke**, **Check again**, **Download log**) on a line of its own at the bottom. Sessions has no such button: **End** stays under the state in **Ended**, and **Log** beside each board in **Boards and logs**. A board's interfaces stay a table, which scrolls sideways inside **Details**. From 768 px the lists are tables again.
+
 An address that is no page shows `Page not found` with **Back to the boards**.
 
 ### The theme

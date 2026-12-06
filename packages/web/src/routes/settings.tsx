@@ -204,8 +204,8 @@ function SlotPower({ slots }: { slots: readonly Slot[] }) {
     },
   });
   return (
-    <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full text-sm">
+    <div className="relative overflow-x-auto rounded-lg border">
+      <table className="stacked-table w-full text-sm">
         <thead className="bg-muted/50 text-left text-muted-foreground">
           <tr>
             <th className="px-4 py-2 font-medium">Slot</th>
@@ -222,16 +222,26 @@ function SlotPower({ slots }: { slots: readonly Slot[] }) {
         <tbody>
           {slots.map((slot) => (
             <tr key={slot.id} className="border-t" data-slot-id={slot.id}>
-              <td className="px-4 py-2 font-mono text-xs">{slot.id}</td>
-              <td className="px-4 py-2">
-                <span className="font-mono text-xs">{slot.hub.path}</span>, port {slot.port}
+              <td data-label="Slot" className="px-4 py-2 font-mono text-xs">
+                {slot.id}
               </td>
-              <td className="px-4 py-2">{slot.power.backend}</td>
-              <td className="px-4 py-2" title={slot.power.verdict}>
+              <td data-label="Hub, port" className="px-4 py-2">
+                <span>
+                  <span className="font-mono text-xs">{slot.hub.path}</span>, port {slot.port}
+                </span>
+              </td>
+              <td data-label="Backend" className="px-4 py-2">
+                {slot.power.backend}
+              </td>
+              <td data-label="Verdict" className="px-4 py-2" title={slot.power.verdict}>
                 {formatPowerVerdict(slot.power.verdict)}
               </td>
-              <td className="px-4 py-2">{slot.power.state}</td>
-              <td className="px-4 py-2 font-mono text-xs">{slot.boardId ?? "–"}</td>
+              <td data-label="State" className="px-4 py-2">
+                {slot.power.state}
+              </td>
+              <td data-label="Board" className="px-4 py-2 font-mono text-xs">
+                {slot.boardId ?? "–"}
+              </td>
               <td className="px-4 py-2 text-right">
                 <Button
                   variant="outline"

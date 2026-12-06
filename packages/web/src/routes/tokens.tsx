@@ -231,8 +231,8 @@ export function TokensPage() {
         empty="No token yet. Create one for each agent or computer that uses the farm."
       >
         {(list) => (
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-sm">
+          <div className="relative overflow-x-auto rounded-lg border">
+            <table className="stacked-table w-full text-sm">
               <thead className="bg-muted/50 text-left text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2 font-medium">Name</th>
@@ -250,13 +250,27 @@ export function TokensPage() {
               <tbody>
                 {list.tokens.map((token) => (
                   <tr key={token.id} className="border-t" data-token={token.name}>
-                    <td className="px-4 py-2 font-medium">{token.name}</td>
-                    <td className="px-4 py-2 font-mono text-xs">{token.start === null ? "–" : `${token.start}…`}</td>
-                    <td className="px-4 py-2">{formatTime(token.createdAt)}</td>
-                    <td className="px-4 py-2">{token.lastUsedAt === null ? "never" : formatTime(token.lastUsedAt)}</td>
-                    <td className="px-4 py-2 font-mono text-xs">{token.lastIp ?? "–"}</td>
-                    <td className="px-4 py-2">{token.expiresAt === null ? "never" : formatTime(token.expiresAt)}</td>
-                    <td className="px-4 py-2 tabular-nums">{token.activeLeases.length}</td>
+                    <td data-label="Name" className="px-4 py-2 font-medium">
+                      {token.name}
+                    </td>
+                    <td data-label="Token" className="px-4 py-2 font-mono text-xs">
+                      {token.start === null ? "–" : `${token.start}…`}
+                    </td>
+                    <td data-label="Created" className="px-4 py-2">
+                      {formatTime(token.createdAt)}
+                    </td>
+                    <td data-label="Last use" className="px-4 py-2">
+                      {token.lastUsedAt === null ? "never" : formatTime(token.lastUsedAt)}
+                    </td>
+                    <td data-label="Address" className="px-4 py-2 font-mono text-xs">
+                      {token.lastIp ?? "–"}
+                    </td>
+                    <td data-label="Expires" className="px-4 py-2">
+                      {token.expiresAt === null ? "never" : formatTime(token.expiresAt)}
+                    </td>
+                    <td data-label="Active leases" className="px-4 py-2 tabular-nums">
+                      {token.activeLeases.length}
+                    </td>
                     <td className="px-4 py-2 text-right">
                       <RevokeButton token={token} />
                     </td>

@@ -40,12 +40,22 @@ function TicketRow({ ticket, now }: { ticket: Ticket; now: number }) {
   });
   return (
     <tr className="border-t" data-ticket={ticket.id}>
-      <td className="px-4 py-2 tabular-nums">{ticket.position ?? "–"}</td>
-      <td className="px-4 py-2">{formatOwner(ticket.owner)}</td>
-      <td className="px-4 py-2">{ticket.label ?? "–"}</td>
-      <td className="px-4 py-2 tabular-nums">{formatAge(ticket.createdAt, now)}</td>
-      <td className="px-4 py-2">{ticket.state}</td>
-      <td className="px-4 py-2 tabular-nums">
+      <td data-label="Position" className="px-4 py-2 tabular-nums">
+        {ticket.position ?? "–"}
+      </td>
+      <td data-label="Token" className="px-4 py-2">
+        {formatOwner(ticket.owner)}
+      </td>
+      <td data-label="Label" className="px-4 py-2">
+        {ticket.label ?? "–"}
+      </td>
+      <td data-label="Waiting" className="px-4 py-2 tabular-nums">
+        {formatAge(ticket.createdAt, now)}
+      </td>
+      <td data-label="State" className="px-4 py-2">
+        {ticket.state}
+      </td>
+      <td data-label="Heartbeat due in" className="px-4 py-2 tabular-nums">
         {ticket.heartbeatExpiresAt === null ? "–" : formatRemaining(ticket.heartbeatExpiresAt, now)}
       </td>
       <td className="px-4 py-2 text-right">
@@ -94,8 +104,8 @@ export function QueuePage() {
                       ({group.length} {group.length === 1 ? "ticket" : "tickets"})
                     </span>
                   </h2>
-                  <div className="overflow-x-auto rounded-lg border">
-                    <table className="w-full text-sm">
+                  <div className="relative overflow-x-auto rounded-lg border">
+                    <table className="stacked-table w-full text-sm">
                       <thead className="bg-muted/50 text-left text-muted-foreground">
                         <tr>
                           <th className="px-4 py-2 font-medium">Position</th>

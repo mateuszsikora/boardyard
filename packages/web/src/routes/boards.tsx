@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { boardsQuery, slotsQuery } from "../api/queries.ts";
 import { cannotBlink, ForceReleaseButton, IdentifyToggle, PoolButton } from "../components/board-actions.tsx";
-import { BoardStatusBadge } from "../components/board-status.tsx";
+import { BoardStatusBadge, CARD_TONE, statusTone } from "../components/board-status.tsx";
 import { InlineError, QueryState } from "../components/query-state.tsx";
 import { Badge } from "../components/ui/badge.tsx";
 import { formatOwner, formatRemaining, hardDeadline, useNow } from "../lib/format.ts";
@@ -61,20 +61,57 @@ function Expiry({ board, now }: { board: Board; now: number }) {
   );
 }
 
-/** The board part of a card: what the spec's Boards view lists, and the quick actions. */
-export function BoardSummary({ board, now }: { board: Board; now: number }) {
+/**
+ * A board's ID, a link to its Board view, and its chip: side by side in the body of a slot's card, whose header names
+ * the port; stacked as the header of a simulated board's card, the way a slot's card stacks port and slot ID.
+ */
+function BoardName({ board, header = false }: { board: Board; header?: boolean }) {
   return (
-    <div className="grid gap-2">
-      <div className="flex items-baseline justify-between gap-2">
-        <Link
-          to="/boards/$boardId"
-          params={{ boardId: board.id }}
-          className="font-mono text-sm font-medium hover:underline"
-        >
-          {board.id}
-        </Link>
-        <span className="text-sm text-muted-foreground">{board.chip ?? board.family}</span>
-      </div>
+    <div className={header ? undefined : "flex items-baseline justify-between gap-2"}>
+      <Link
+        to="/boards/$boardId"
+        params={{ boardId: board.id }}
+        className={cn("font-mono text-sm hover:underline", header ? "font-semibold" : "font-medium")}
+      >
+        {board.id}
+      </Link>
+      <p className={cn("text-muted-foreground", header ? "text-xs" : "text-sm")}>{board.chip ?? board.family}</p>
+    </div>
+  );
+}
+
+/** The power row of a card: the slot's verdict, with its backend on hover. */
+function PowerRow({ power }: { power: Slot["power"] }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">Power</dt>
+      <dd data-field="power" title={`Power backend ${power.backend}`}>
+        {power.verdict}
+      </dd>
+    </>
+  );
+}
+
+/**
+ * The board part of a card: what the spec's Boards view lists below the status badge, which the card's header
+ * carries, and the quick actions. It fills the rest of its card, and the holder, queue, power and actions sit at the
+ * card's bottom, so they line up across the cards of a grid row even when one card has tags or a reason the others
+ * lack. `name` false leaves out the ID and chip, for a card whose header names the board; `power` is the slot's.
+ */
+export function BoardSummary({
+  board,
+  now,
+  name = true,
+  power,
+}: {
+  board: Board;
+  now: number;
+  name?: boolean;
+  power?: Slot["power"];
+}) {
+  return (
+    <div className="flex flex-1 flex-col gap-2">
+      {name ? <BoardName board={board} /> : null}
       {board.tags.length === 0 ? null : (
         <div className="flex flex-wrap gap-1">
           {board.tags.map((tag) => (
@@ -84,31 +121,31 @@ export function BoardSummary({ board, now }: { board: Board; now: number }) {
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <BoardStatusBadge status={board.status} />
-        {board.unavailableReason === null || board.unavailableReason.code === "leased" ? null : (
-          <span className="text-xs text-muted-foreground">{board.unavailableReason.message}</span>
-        )}
-      </div>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-        <dt className="text-muted-foreground">Holder</dt>
-        <dd data-field="holder">
-          {board.holder === null ? (
-            "–"
-          ) : (
-            <>
-              {formatOwner(board.holder.owner)}
-              {board.holder.mode === "normal" ? "" : ` (${board.holder.mode})`} · <Expiry board={board} now={now} />
-            </>
-          )}
-        </dd>
-        <dt className="text-muted-foreground">Queue</dt>
-        <dd data-field="queue">{board.queueLength}</dd>
-      </dl>
-      <div className="flex flex-wrap gap-2 pt-1">
-        {cannotBlink(board) === null ? <IdentifyToggle board={board} /> : null}
-        <PoolButton board={board} />
-        <ForceReleaseButton board={board} />
+      {board.unavailableReason === null || board.unavailableReason.code === "leased" ? null : (
+        <p className="text-xs text-muted-foreground">{board.unavailableReason.message}</p>
+      )}
+      <div className="mt-auto grid gap-2">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+          <dt className="text-muted-foreground">Holder</dt>
+          <dd data-field="holder">
+            {board.holder === null ? (
+              "–"
+            ) : (
+              <>
+                {formatOwner(board.holder.owner)}
+                {board.holder.mode === "normal" ? "" : ` (${board.holder.mode})`} · <Expiry board={board} now={now} />
+              </>
+            )}
+          </dd>
+          <dt className="text-muted-foreground">Queue</dt>
+          <dd data-field="queue">{board.queueLength}</dd>
+          {power === undefined ? null : <PowerRow power={power} />}
+        </dl>
+        <div className="flex flex-wrap gap-2 pt-1">
+          {cannotBlink(board) === null ? <IdentifyToggle board={board} size="compact" /> : null}
+          <PoolButton board={board} size="compact" />
+          <ForceReleaseButton board={board} size="compact" />
+        </div>
       </div>
     </div>
   );
@@ -116,14 +153,16 @@ export function BoardSummary({ board, now }: { board: Board; now: number }) {
 
 function SlotCard({ slot, boards, now }: { slot: Slot; boards: readonly Board[]; now: number }) {
   const content = slotContent(slot, boards);
+  const tone = content.kind === "board" ? statusTone(content.board.status) : undefined;
   return (
     <section
       data-slot-id={slot.id}
       data-empty={content.kind === "board" ? undefined : true}
+      data-tone={tone}
       aria-label={`Port ${slot.port}`}
       className={cn(
-        "grid content-start gap-3 rounded-xl border p-4",
-        content.kind === "board" ? "bg-card shadow-sm" : "border-dashed",
+        "flex flex-col gap-3 rounded-xl border p-4",
+        tone === undefined ? "border-dashed" : cn("shadow-sm", CARD_TONE[tone]),
       )}
     >
       <header className="flex items-start justify-between gap-2">
@@ -131,11 +170,9 @@ function SlotCard({ slot, boards, now }: { slot: Slot; boards: readonly Board[];
           <p className="text-sm font-semibold">Port {slot.port}</p>
           <p className="font-mono text-xs text-muted-foreground">{slot.id}</p>
         </div>
-        <span className="text-xs text-muted-foreground" title={`Power backend ${slot.power.backend}`}>
-          power: {slot.power.verdict}
-        </span>
+        {content.kind === "board" ? <BoardStatusBadge status={content.board.status} /> : null}
       </header>
-      {content.kind === "board" ? <BoardSummary board={content.board} now={now} /> : null}
+      {content.kind === "board" ? <BoardSummary board={content.board} now={now} power={slot.power} /> : null}
       {content.kind === "interface" ? (
         <p className="text-sm text-muted-foreground">
           A second interface of{" "}
@@ -159,6 +196,11 @@ function SlotCard({ slot, boards, now }: { slot: Slot; boards: readonly Board[];
           )}
         </div>
       ) : null}
+      {content.kind === "board" ? null : (
+        <dl className="mt-auto grid grid-cols-[auto_1fr] gap-x-3 text-xs">
+          <PowerRow power={slot.power} />
+        </dl>
+      )}
     </section>
   );
 }
@@ -222,8 +264,17 @@ function BoardGroup({ title, boards, now }: { title: string; boards: readonly Bo
       <h2 className="text-sm font-medium text-muted-foreground">{title}</h2>
       <div className={GRID}>
         {boards.map((board) => (
-          <section key={board.id} data-board={board.id} className="rounded-xl border bg-card p-4 shadow-sm">
-            <BoardSummary board={board} now={now} />
+          <section
+            key={board.id}
+            data-board={board.id}
+            data-tone={statusTone(board.status)}
+            className={cn("flex flex-col gap-3 rounded-xl border p-4 shadow-sm", CARD_TONE[statusTone(board.status)])}
+          >
+            <header className="flex items-start justify-between gap-2">
+              <BoardName board={board} header />
+              <BoardStatusBadge status={board.status} />
+            </header>
+            <BoardSummary board={board} now={now} name={false} />
           </section>
         ))}
       </div>

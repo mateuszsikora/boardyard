@@ -23,6 +23,7 @@
   --destructive: oklch(0.577 0.245 27.325);
   --success: oklch(0.6 0.15 150);
   --warning: oklch(0.75 0.16 75);
+  --info: oklch(0.6 0.15 250);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -75,9 +76,27 @@
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-info: var(--info);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+}
+
+/* The slow pulse of a board card whose board is busy (leased, or between states): an outline in the colour the card
+   sets in --pulse grows and fades. An outline, not a box-shadow, so the card keeps its shadow-sm while it pulses. Only
+   with motion-safe, so a system that asks for reduced motion sees a still border. */
+@theme {
+  --animate-card-pulse: card-pulse 2.4s ease-in-out infinite;
+
+  @keyframes card-pulse {
+    0%,
+    100% {
+      outline: 0 solid transparent;
+    }
+    50% {
+      outline: 4px solid color-mix(in oklab, var(--pulse) 30%, transparent);
+    }
+  }
 }
 
 @layer base {

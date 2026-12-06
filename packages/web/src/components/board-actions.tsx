@@ -10,9 +10,13 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "../api/client.ts";
 import { FARM_KEY } from "../api/queries.ts";
 import { formatOwner, formatRemaining, useNow } from "../lib/format.ts";
+import { cn } from "../lib/utils.ts";
 import { ConfirmAction } from "./confirm.tsx";
 import { showToast } from "./toaster.tsx";
 import { Button } from "./ui/button.tsx";
+
+/** The size of a board action's button: `sm` on the Board view, `compact` on the cards of the Boards grid. */
+type ActionSize = "sm" | "compact";
 
 /** How long identify blinks: the UI asks for this many seconds, so it knows when the blink ends. */
 export const IDENTIFY_SECONDS = 60;
@@ -28,7 +32,7 @@ export function isExcluded(board: Board): boolean {
 }
 
 /** Force release of the board's lease, after confirmation; nothing when the board is not leased. */
-export function ForceReleaseButton({ board }: { board: Board }) {
+export function ForceReleaseButton({ board, size = "sm" }: { board: Board; size?: ActionSize }) {
   const refresh = useRefresh();
   const release = useMutation({ mutationFn: api.forceRelease, onSuccess: refresh });
   const holder = board.holder;
@@ -44,6 +48,7 @@ export function ForceReleaseButton({ board }: { board: Board }) {
         </>
       }
       confirm="Force release"
+      size={size}
       onConfirm={() => release.mutateAsync(holder.leaseId)}
     >
       Force release
@@ -52,7 +57,7 @@ export function ForceReleaseButton({ board }: { board: Board }) {
 }
 
 /** Exclude from the pool, or return to it. */
-export function PoolButton({ board }: { board: Board }) {
+export function PoolButton({ board, size = "sm" }: { board: Board; size?: ActionSize }) {
   const refresh = useRefresh();
   const excluded = isExcluded(board);
   const change = useMutation({
@@ -62,7 +67,7 @@ export function PoolButton({ board }: { board: Board }) {
   return (
     <Button
       variant="outline"
-      size="sm"
+      size={size}
       disabled={change.isPending}
       onClick={() => change.mutate()}
       title={
@@ -248,7 +253,7 @@ export function cannotBlink(board: Board): string | null {
  * The Identify toggle (plan R35): the first click makes a free board blink for IDENTIFY_SECONDS, the second stops
  * it; it shows the time left and turns itself off when the blink ends or the board stops being free.
  */
-export function IdentifyToggle({ board }: { board: Board }) {
+export function IdentifyToggle({ board, size = "sm" }: { board: Board; size?: ActionSize }) {
   const now = useNow(1_000);
   const until = useBlinkUntil(board.id);
   const active = until !== undefined && until > now && board.status === "free";
@@ -266,11 +271,16 @@ export function IdentifyToggle({ board }: { board: Board }) {
   if (active) {
     return (
       <div className="flex items-center gap-2" data-identify="on">
-        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-warning">
-          <Lightbulb className="size-4 animate-pulse" />
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 font-medium text-warning",
+            size === "compact" ? "text-sm sm:text-xs" : "text-sm",
+          )}
+        >
+          <Lightbulb className={cn("animate-pulse", size === "compact" ? "size-4 sm:size-3.5" : "size-4")} />
           Blinking, {formatRemaining(new Date(until).toISOString(), now)} left
         </span>
-        <Button variant="outline" size="sm" disabled={identify.isPending} onClick={() => identify.mutate(false)}>
+        <Button variant="outline" size={size} disabled={identify.isPending} onClick={() => identify.mutate(false)}>
           <LightbulbOff />
           Stop blinking
         </Button>
@@ -280,7 +290,7 @@ export function IdentifyToggle({ board }: { board: Board }) {
   return (
     <Button
       variant="outline"
-      size="sm"
+      size={size}
       data-identify="off"
       disabled={reason !== null || identify.isPending}
       title={reason ?? `Blink the board's LED for ${IDENTIFY_SECONDS} s.`}

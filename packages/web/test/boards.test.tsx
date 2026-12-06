@@ -464,20 +464,43 @@ describe("the Boards view", () => {
     expect(leased.querySelector("[data-field=holder]")?.textContent).toMatch(
       /^laptop-claude · ends in \d+:\d\d:\d\d at most$/,
     );
-    expect(leased.textContent).toContain("power: unverified");
+    expect(leased.querySelector("header [data-status]")?.getAttribute("data-status")).toBe("leased");
+    expect(leased.querySelector("[data-field=power]")?.textContent).toBe("unverified");
+    expect(cards[2]?.querySelector("[data-field=power]")?.textContent).toBe("unverified");
     expect(cards[4]?.textContent).toContain("esp32c3");
   });
 
-  it("marks the statuses that need attention", async () => {
+  it("marks the statuses that need attention and colours each card by its board's status", async () => {
     const page = await render("/");
     await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    const tone = (slotId: string) =>
+      page.container.querySelector<HTMLElement>(`[data-slot-id="${slotId}"]`)?.dataset.tone;
+    expect([tone("1-1:1"), tone("1-1:2"), tone("1-1:3"), tone("1-1:5")]).toEqual(["leased", "free", undefined, "free"]);
     await setStatus(page, "c3-2f0e35", "tainted");
     const badge = () => page.container.querySelector('[data-slot-id="1-1:5"] [data-status]');
     await until(() => badge()?.getAttribute("data-status") === "tainted");
     expect(badge()?.getAttribute("data-attention")).toBe("true");
+    expect(tone("1-1:5")).toBe("attention");
     expect(page.container.querySelector('[data-slot-id="1-1:2"] [data-status]')?.hasAttribute("data-attention")).toBe(
       false,
     );
+    await setStatus(page, "c3-2f0e35", "cleaning");
+    await until(() => tone("1-1:5") === "passing");
+  });
+
+  it("shows a simulated board under its own heading, its card headed by its ID, without a power row", async () => {
+    const page = await render("/", (farm) => {
+      farm.state.boards.push(board("s3-5a11e0", 0, { chip: "esp32s3", slot: null, interfaces: [] }));
+    });
+    await until(() => page.container.querySelector('[data-board="s3-5a11e0"]') !== null);
+    const sim = page.container.querySelector<HTMLElement>('[data-board="s3-5a11e0"]') as HTMLElement;
+    expect(sim.parentElement?.closest("section")?.getAttribute("aria-label")).toBe("Simulated boards");
+    expect(sim.querySelector("header")?.textContent).toContain("s3-5a11e0");
+    expect(sim.querySelector("header")?.textContent).toContain("esp32s3");
+    expect(sim.querySelector("header [data-status]")?.getAttribute("data-status")).toBe("free");
+    expect(sim.dataset.tone).toBe("free");
+    expect(sim.querySelector("[data-field=power]")).toBeNull();
+    expect(sim.querySelector("[data-field=queue]")?.textContent).toBe("0");
   });
 
   it("force releases a lease only after confirmation", async () => {

@@ -442,6 +442,89 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+describe("the layout", () => {
+  it("opens the narrow-screen menu with the navigation and closes it on any change of page or Escape", async () => {
+    const page = await render("/");
+    await until(() => page.container.querySelector("[aria-controls=layout-menu]") !== null);
+    const toggle = page.container.querySelector<HTMLButtonElement>("[aria-controls=layout-menu]") as HTMLButtonElement;
+    const menu = () => page.container.querySelector("#layout-menu");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(menu()).toBeNull();
+
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Close menu");
+    const links = [...(menu()?.querySelectorAll("nav a") ?? [])].map((link) => link.textContent);
+    expect(links).toEqual(["Boards", "Queue", "Sessions", "Tokens", "Settings"]);
+    expect(menu()?.querySelector("fieldset[aria-label=Theme]")).not.toBeNull();
+    expect(menu()?.textContent).toContain("owner@example.com");
+    expect(menu()?.textContent).toContain("Sign out");
+
+    await act(async () => menu()?.querySelector<HTMLAnchorElement>('a[href="/queue"]')?.click());
+    await until(() => menu() === null);
+
+    // Any change of page closes it, here the logo, outside the menu, back to the Boards page.
+    await act(async () => toggle.click());
+    expect(menu()).not.toBeNull();
+    await act(async () => page.container.querySelector<HTMLAnchorElement>("header > div > a")?.click());
+    await until(() => menu() === null && page.container.querySelectorAll("[data-slot-id]").length === 7);
+
+    await act(async () => toggle.click());
+    menu()?.querySelector<HTMLAnchorElement>('a[href="/tokens"]')?.focus();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(menu()).toBeNull();
+    expect(toggle.getAttribute("aria-label")).toBe("Open menu");
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("leaves the menu to an Escape of the notifications or a dialog, and closes it when the window widens", async () => {
+    // The window's width, which the test widens past `md` (48rem).
+    const wide = { matches: false, listeners: new Set<() => void>() };
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      media: query,
+      get matches() {
+        return wide.matches;
+      },
+      addEventListener: (_type: string, listener: () => void) => wide.listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => wide.listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const page = await render("/");
+      await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+      const toggle = page.container.querySelector<HTMLButtonElement>(
+        "[aria-controls=layout-menu]",
+      ) as HTMLButtonElement;
+      const menu = () => page.container.querySelector("#layout-menu");
+      const escapeFrom = (element: Element) =>
+        act(async () => {
+          element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+      await click(toggle);
+
+      await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications"]') as HTMLElement);
+      await until(() => document.querySelector("[data-radix-popper-content-wrapper]") !== null);
+      await escapeFrom(document.querySelector("[data-radix-popper-content-wrapper]") as Element);
+      expect(menu()).not.toBeNull();
+
+      await click(button(page.container.querySelector('[data-slot-id="1-1:1"]') as HTMLElement, "Force release"));
+      await until(() => document.querySelector("dialog[open]") !== null);
+      await escapeFrom(document.querySelector("dialog[open]") as Element);
+      expect(menu()).not.toBeNull();
+
+      wide.matches = true;
+      await act(async () => {
+        for (const listener of wide.listeners) listener();
+      });
+      expect(menu()).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+});
+
 describe("the Boards view", () => {
   it("renders the hub's seven slots and shows an empty slot as empty", async () => {
     const page = await render("/");
@@ -466,22 +549,45 @@ describe("the Boards view", () => {
     expect(leased.querySelector("[data-field=holder]")?.textContent).toMatch(
       /^laptop-claude · ends in \d+:\d\d:\d\d at most$/,
     );
-    expect(leased.textContent).toContain("power: unverified");
+    expect(leased.querySelector("header [data-status]")?.getAttribute("data-status")).toBe("leased");
+    expect(leased.querySelector("[data-field=power]")?.textContent).toBe("unverified");
+    expect(cards[2]?.querySelector("[data-field=power]")?.textContent).toBe("unverified");
     expect(cards[4]?.textContent).toContain("esp32c3");
     // A slot whose test found that its port keeps VBUS on, as on the UH720.
-    expect(cards[1]?.textContent).toContain("power: not available");
+    expect(cards[1]?.querySelector("[data-field=power]")?.textContent).toBe("not available");
   });
 
-  it("marks the statuses that need attention", async () => {
+  it("marks the statuses that need attention and colours each card by its board's status", async () => {
     const page = await render("/");
     await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+    const tone = (slotId: string) =>
+      page.container.querySelector<HTMLElement>(`[data-slot-id="${slotId}"]`)?.dataset.tone;
+    expect([tone("1-1:1"), tone("1-1:2"), tone("1-1:3"), tone("1-1:5")]).toEqual(["leased", "free", undefined, "free"]);
     await setStatus(page, "c3-2f0e35", "tainted");
     const badge = () => page.container.querySelector('[data-slot-id="1-1:5"] [data-status]');
     await until(() => badge()?.getAttribute("data-status") === "tainted");
     expect(badge()?.getAttribute("data-attention")).toBe("true");
+    expect(tone("1-1:5")).toBe("attention");
     expect(page.container.querySelector('[data-slot-id="1-1:2"] [data-status]')?.hasAttribute("data-attention")).toBe(
       false,
     );
+    await setStatus(page, "c3-2f0e35", "cleaning");
+    await until(() => tone("1-1:5") === "passing");
+  });
+
+  it("shows a simulated board under its own heading, its card headed by its ID, without a power row", async () => {
+    const page = await render("/", (farm) => {
+      farm.state.boards.push(board("s3-5a11e0", 0, { chip: "esp32s3", slot: null, interfaces: [] }));
+    });
+    await until(() => page.container.querySelector('[data-board="s3-5a11e0"]') !== null);
+    const sim = page.container.querySelector<HTMLElement>('[data-board="s3-5a11e0"]') as HTMLElement;
+    expect(sim.parentElement?.closest("section")?.getAttribute("aria-label")).toBe("Simulated boards");
+    expect(sim.querySelector("header")?.textContent).toContain("s3-5a11e0");
+    expect(sim.querySelector("header")?.textContent).toContain("esp32s3");
+    expect(sim.querySelector("header [data-status]")?.getAttribute("data-status")).toBe("free");
+    expect(sim.dataset.tone).toBe("free");
+    expect(sim.querySelector("[data-field=power]")).toBeNull();
+    expect(sim.querySelector("[data-field=queue]")?.textContent).toBe("0");
   });
 
   it("force releases a lease only after confirmation", async () => {

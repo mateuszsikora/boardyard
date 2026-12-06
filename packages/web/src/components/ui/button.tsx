@@ -20,6 +20,9 @@ export const buttonVariants = cva(
       size: {
         default: "h-9 px-4 py-2",
         sm: "h-8 gap-1.5 rounded-md px-3",
+        // `sm` on a phone, where a one-column grid gives a card the whole width; smaller from the `sm` breakpoint on.
+        compact:
+          "h-8 gap-1.5 rounded-md px-3 sm:h-7 sm:gap-1 sm:px-2.5 sm:text-xs sm:[&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-10 rounded-md px-6",
         icon: "size-9",
       },

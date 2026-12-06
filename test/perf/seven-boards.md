@@ -95,7 +95,16 @@ The same farm, the tty reader thread patched into the 0.1.0 container, the usb-s
 
 The same farm and the same reader thread, with version 3 of the DKMS package (32 read urbs for the CH340) loaded at boot. Six boards again, since `esp32-7b39f9` was on the x86 laptop: two ESP32 on a CH340 (`esp32-1ea3c5`, `esp32-8e97f7`), the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads of four of the boards through the proxy every five minutes (248 reads of 1 MiB until the recording ended). The runner on the Mac was killed five minutes in; a copy of it carried on with the same lease and log cursors, so the recording itself did not stop. Every log was whole: 7,211,776 to 8,830,592 lines per board (each log runs on until it was checked), 48,023,765 in all, no line missing or corrupt and no restart.
 
-The run of all seven boards for 30 minutes is still to do.
+### 2026-12-06, seven boards for 30 minutes
+
+The same farm with all seven boards: three ESP32 on a CH340 (`esp32-1ea3c5`, `esp32-7b39f9`, `esp32-8e97f7`), the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. The container ran the tty reader thread of the final version (the `read-worker.ts` and `serialport-transport.ts` of the branch, copied into the 0.1.0 container), with version 3 of the DKMS package. 30 minutes of recording, with a minute of `format=lines` reads of the four UART boards through the proxy every five minutes.
+
+| Run | Lines (all boards) | Missing or corrupt | Log reads of 1 MiB |
+|---|---|---|---|
+| 1, 22:16 CET | 52,176,685 | 1 corrupt and 1 missing line on `esp32-1ea3c5`, the other six whole | 520 |
+| 2, 22:55 CET | 52,190,337 | none | 516 |
+
+In the first run `esp32-1ea3c5` lost two bytes, the `CN` at the start of line 68080 (`T 0000068080 c0fa4ef0`), 17.7 s after its counter started: while the runner had the server flash `esp32-8e97f7`, another CH340 board, and minutes before the first log reads. The kernel logged nothing then. Ten flashes of `esp32-8e97f7` in a row, while `esp32-1ea3c5` and `esp32-7b39f9` recorded the counter in the same lease, lost nothing in 801,656 lines, and the second run lost nothing at all, its flashes included. Each board held 7.0 to 7.9 million lines per run (each log runs on until it was checked).
 
 ### 2026-12-05, one CH340 on an x86 laptop
 

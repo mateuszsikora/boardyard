@@ -304,6 +304,7 @@ describe("events", () => {
         "server.clock_unsynchronized",
         "server.host_health",
         "server.new_version",
+        "slot.power",
         "ticket.cancelled",
         "ticket.ended",
         "ticket.expired",

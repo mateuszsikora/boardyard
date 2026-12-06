@@ -3,6 +3,7 @@
 
 import { LEASE_SETTING_MAX } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
+import { formatPowerVerdict } from "../src/lib/format.ts";
 import { checkSetting, LEASE_FIELDS, LONG_LEASE_FIELDS } from "../src/routes/settings.tsx";
 
 describe("checkSetting", () => {
@@ -30,5 +31,14 @@ describe("checkSetting", () => {
     expect([...LEASE_FIELDS, ...LONG_LEASE_FIELDS].filter((field) => field.optional).map((field) => field.key)).toEqual(
       ["longLeaseLimitPerChip"],
     );
+  });
+});
+
+describe("formatPowerVerdict", () => {
+  it("names each slot power verdict for the owner", () => {
+    expect(formatPowerVerdict("unverified")).toBe("unverified");
+    expect(formatPowerVerdict("none")).toBe("not available");
+    expect(formatPowerVerdict("per-port")).toBe("per port");
+    expect(formatPowerVerdict("ganged")).toBe("ganged");
   });
 });

@@ -66,6 +66,11 @@ export interface BoardPresence {
   interfaceOf(boardId: string, type: InterfaceType): SerialDevice | undefined;
   /** What the boards of `family` can do, from their driver; undefined for a family without a driver here. */
   capabilities(family: string): DriverCapabilities | undefined;
+  /**
+   * Whether the server can switch hub ports (it was given a port switch, plan U29): a board in a `uhubctl` slot has
+   * `capabilities.power` only then. Absent: it cannot.
+   */
+  switchesPorts?(): boolean;
 }
 
 export type BoardRegistryOptions = {
@@ -79,6 +84,8 @@ export type BoardRegistryOptions = {
   probeTimeoutMs?: number;
   efuseTimeoutMs?: number;
   graceMs?: number;
+  /** Whether the server can switch hub ports (`BoardPresence.switchesPorts`); false by default. */
+  switchesPorts?: boolean;
   /**
    * Brings the registry up to date with the USB devices before each driver operation (`LinuxDeviceSource.scan`),
    * so a reset at the end of the previous operation, which the source reports only after its settle delay, is
@@ -214,11 +221,13 @@ export class BoardRegistry implements BoardPresence {
   readonly #verifyLateReturn: BoardRegistryOptions["verifyLateReturn"];
   readonly #onInterface: BoardRegistryOptions["onInterface"];
   readonly #refresh: BoardRegistryOptions["refresh"];
+  readonly #switchesPorts: boolean;
 
   constructor(options: BoardRegistryOptions) {
     this.#verifyLateReturn = options.verifyLateReturn;
     this.#onInterface = options.onInterface;
     this.#refresh = options.refresh;
+    this.#switchesPorts = options.switchesPorts ?? false;
     this.#repo = options.repo;
     this.#engine = options.engine;
     this.#drivers = options.drivers;
@@ -238,6 +247,10 @@ export class BoardRegistry implements BoardPresence {
   }
 
   // --- Presence ---------------------------------------------------------------------------------------------
+
+  switchesPorts(): boolean {
+    return this.#switchesPorts;
+  }
 
   isPresent(boardId: string): boolean {
     return (

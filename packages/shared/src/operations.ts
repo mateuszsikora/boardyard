@@ -637,6 +637,16 @@ export const OPERATIONS = [
     summary: "Every hub slot the farm has recorded, empty ones included, with its power and the board in it",
   },
   {
+    id: "verifySlotPower",
+    transport: "http",
+    method: "POST",
+    path: api("/slots/:id/power/verify"),
+    scope: "owner",
+    resend: "never",
+    perBoard: false,
+    summary: "Test again whether a slot's hub cuts power: switch its port off for 2 s under the free board in it",
+  },
+  {
     id: "previewBoard",
     transport: "ws",
     method: "GET",

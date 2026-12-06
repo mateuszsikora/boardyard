@@ -7,10 +7,11 @@ import { FakeClock } from "../../src/clock.ts";
 import { board as boardTable, operation, slot } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
+import type { PortSwitch } from "../../src/power/uhubctl.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { eventually, startTestServer } from "../helpers.ts";
 
-async function setup(real = false, native = false, bundle = false) {
+async function setup(real = false, native = false, bundle = false, portSwitch?: PortSwitch) {
   const clock = new FakeClock();
   const devices = FakeDeviceSource.uh720();
   const usbPath = "1-2.2";
@@ -33,6 +34,7 @@ async function setup(real = false, native = false, bundle = false) {
     devices,
     drivers: [driver],
     openTransport: transports.open,
+    ...(portSwitch === undefined ? {} : { portSwitch }),
   });
   await server.boards.settled();
   const post = (path: string, body: unknown) =>
@@ -597,3 +599,33 @@ it.each(["CDC first", "switch first", "switch before CDC appears"] as const)(
     }
   },
 );
+
+it("gives a board in a uhubctl slot real power only on a server that can switch hub ports", async () => {
+  const uhubctl = { powerBackend: "uhubctl" as const, powerVerdict: "per-port" as const };
+  const powerOf = async (url: string, id: string) =>
+    BoardListSchema.parse(await (await fetch(`${url}/api/v1/boards`)).json()).boards.find((b) => b.id === id)
+      ?.capabilities.power;
+
+  // A per-port slot from another farm's backup, on a server without uhubctl: no power, and no action reaches it.
+  const without = await setup();
+  without.server.repo.db.update(slot).set(uhubctl).where(eq(slot.id, without.slotId)).run();
+  expect(await powerOf(without.server.url, without.board.id)).toBe(false);
+  const refused = await without.power("off");
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: "capability_missing" } });
+  expect(without.server.engine.getLease(without.id)?.ended).toBeFalsy();
+
+  const switched: string[] = [];
+  const ports: PortSwitch = {
+    describe: async () => "ppps",
+    async set(address, state) {
+      switched.push(`${address.hubPath}:${address.port} ${state}`);
+      return state;
+    },
+  };
+  const withSwitch = await setup(false, false, false, ports);
+  withSwitch.server.repo.db.update(slot).set(uhubctl).where(eq(slot.id, withSwitch.slotId)).run();
+  expect(await powerOf(withSwitch.server.url, withSwitch.board.id)).toBe(true);
+  expect((await withSwitch.power("off")).ok).toBe(true);
+  expect(switched).toEqual([`${withSwitch.slotId} off`]);
+});

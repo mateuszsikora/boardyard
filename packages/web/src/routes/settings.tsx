@@ -1,7 +1,7 @@
 // The Settings view (plan U25, U27, U31; docs/spec.md, "UI"; docs/features/web-ui-user.md): one page in sections.
 // The lease defaults and the long-lease settings (the longest long lease and the optional per-chip cap), editable
-// within LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, read only (re-checking it
-// comes with automatic power verification after 1.0); the session logs' disk use with their retention limits and the
+// within LEASE_SETTING_MAX, the bounds the server enforces too; the power of each slot, with "Check again", which
+// tests the slot's power once more (plan U29); the session logs' disk use with their retention limits and the
 // cap of a long lease's log; the host's health: the thresholds of its disk and temperature notifications, what it
 // reads now, and the daily version check; and the backup export and import (routes/backup.tsx).
 
@@ -25,7 +25,7 @@ import { showToast } from "../components/toaster.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
-import { formatBytes, formatDuration, formatTime } from "../lib/format.ts";
+import { formatBytes, formatDuration, formatPowerVerdict, formatTime } from "../lib/format.ts";
 import { BackupSection } from "./backup.tsx";
 
 type SettingField = {
@@ -195,6 +195,14 @@ function SettingsForm({
 }
 
 function SlotPower({ slots }: { slots: readonly Slot[] }) {
+  const queryClient = useQueryClient();
+  const check = useMutation({
+    mutationFn: (slotId: string) => api.verifySlotPower(slotId),
+    onSuccess: (slot) => {
+      void queryClient.invalidateQueries({ queryKey: FARM_KEY });
+      showToast({ kind: "success", title: `Testing the power of slot ${slot.id}.` });
+    },
+  });
   return (
     <div className="overflow-x-auto rounded-lg border">
       <table className="w-full text-sm">
@@ -206,6 +214,9 @@ function SlotPower({ slots }: { slots: readonly Slot[] }) {
             <th className="px-4 py-2 font-medium">Verdict</th>
             <th className="px-4 py-2 font-medium">State</th>
             <th className="px-4 py-2 font-medium">Board</th>
+            <th className="px-4 py-2 font-medium">
+              <span className="sr-only">Actions</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -216,9 +227,26 @@ function SlotPower({ slots }: { slots: readonly Slot[] }) {
                 <span className="font-mono text-xs">{slot.hub.path}</span>, port {slot.port}
               </td>
               <td className="px-4 py-2">{slot.power.backend}</td>
-              <td className="px-4 py-2">{slot.power.verdict}</td>
+              <td className="px-4 py-2" title={slot.power.verdict}>
+                {formatPowerVerdict(slot.power.verdict)}
+              </td>
               <td className="px-4 py-2">{slot.power.state}</td>
               <td className="px-4 py-2 font-mono text-xs">{slot.boardId ?? "–"}</td>
+              <td className="px-4 py-2 text-right">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={slot.boardId === null || check.isPending}
+                  title={
+                    slot.boardId === null
+                      ? "The test needs a free board with the idle firmware in the slot."
+                      : "Switch the port off for 2 s and see whether the board lost power."
+                  }
+                  onClick={() => check.mutate(slot.id)}
+                >
+                  Check again
+                </Button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -486,7 +514,7 @@ export function SettingsPage() {
       </Section>
       <Section
         title="Power per slot"
-        description="How each slot can cut power. v1 has no power control, so every slot is none or unverified; a power cycle is then a reset."
+        description="Whether switching a slot's port off cuts the board's power. The farm tests one slot of each hub under a free board with the idle firmware, and the hub's other slots take its verdict; on a slot where power is not available, a power cycle is a reset."
       >
         <QueryState query={slots} isEmpty={(data) => data.slots.length === 0} empty="No hub seen yet.">
           {(data) => <SlotPower slots={data.slots} />}

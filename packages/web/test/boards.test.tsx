@@ -440,6 +440,89 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+describe("the layout", () => {
+  it("opens the narrow-screen menu with the navigation and closes it on any change of page or Escape", async () => {
+    const page = await render("/");
+    await until(() => page.container.querySelector("[aria-controls=layout-menu]") !== null);
+    const toggle = page.container.querySelector<HTMLButtonElement>("[aria-controls=layout-menu]") as HTMLButtonElement;
+    const menu = () => page.container.querySelector("#layout-menu");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(menu()).toBeNull();
+
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Close menu");
+    const links = [...(menu()?.querySelectorAll("nav a") ?? [])].map((link) => link.textContent);
+    expect(links).toEqual(["Boards", "Queue", "Sessions", "Tokens", "Settings"]);
+    expect(menu()?.querySelector("fieldset[aria-label=Theme]")).not.toBeNull();
+    expect(menu()?.textContent).toContain("owner@example.com");
+    expect(menu()?.textContent).toContain("Sign out");
+
+    await act(async () => menu()?.querySelector<HTMLAnchorElement>('a[href="/queue"]')?.click());
+    await until(() => menu() === null);
+
+    // Any change of page closes it, here the logo, outside the menu, back to the Boards page.
+    await act(async () => toggle.click());
+    expect(menu()).not.toBeNull();
+    await act(async () => page.container.querySelector<HTMLAnchorElement>("header > div > a")?.click());
+    await until(() => menu() === null && page.container.querySelectorAll("[data-slot-id]").length === 7);
+
+    await act(async () => toggle.click());
+    menu()?.querySelector<HTMLAnchorElement>('a[href="/tokens"]')?.focus();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(menu()).toBeNull();
+    expect(toggle.getAttribute("aria-label")).toBe("Open menu");
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("leaves the menu to an Escape of the notifications or a dialog, and closes it when the window widens", async () => {
+    // The window's width, which the test widens past `md` (48rem).
+    const wide = { matches: false, listeners: new Set<() => void>() };
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      media: query,
+      get matches() {
+        return wide.matches;
+      },
+      addEventListener: (_type: string, listener: () => void) => wide.listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => wide.listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const page = await render("/");
+      await until(() => page.container.querySelectorAll("[data-slot-id]").length === 7);
+      const toggle = page.container.querySelector<HTMLButtonElement>(
+        "[aria-controls=layout-menu]",
+      ) as HTMLButtonElement;
+      const menu = () => page.container.querySelector("#layout-menu");
+      const escapeFrom = (element: Element) =>
+        act(async () => {
+          element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+      await click(toggle);
+
+      await click(page.container.querySelector<HTMLElement>('[aria-label="Notifications"]') as HTMLElement);
+      await until(() => document.querySelector("[data-radix-popper-content-wrapper]") !== null);
+      await escapeFrom(document.querySelector("[data-radix-popper-content-wrapper]") as Element);
+      expect(menu()).not.toBeNull();
+
+      await click(button(page.container.querySelector('[data-slot-id="1-1:1"]') as HTMLElement, "Force release"));
+      await until(() => document.querySelector("dialog[open]") !== null);
+      await escapeFrom(document.querySelector("dialog[open]") as Element);
+      expect(menu()).not.toBeNull();
+
+      wide.matches = true;
+      await act(async () => {
+        for (const listener of wide.listeners) listener();
+      });
+      expect(menu()).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+});
+
 describe("the Boards view", () => {
   it("renders the hub's seven slots and shows an empty slot as empty", async () => {
     const page = await render("/");

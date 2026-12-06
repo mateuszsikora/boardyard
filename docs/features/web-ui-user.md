@@ -40,6 +40,8 @@ Every signed-in page has a header with:
 - the notification icon, with the number of unread notifications on it (`99+` above 99), which opens the list of notifications ([Notifications](#notifications), below);
 - the owner's email and **Sign out**.
 
+The header fits the width of the screen. On a narrower window the email is left out first (below 1280 px), then the words of **Sign out**, which stays as its icon (below 1024 px). On a phone or another screen narrower than 768 px the header keeps **boardyard**, the connection badge, the notification icon and a menu button (☰); the menu opens under the header with the navigation, the email, the theme switch and **Sign out**, and closes when another page opens, on the button (✕) or on Escape. The current page is marked in the navigation by darker, heavier text, and in the menu also by a grey background.
+
 An address that is no page shows `Page not found` with **Back to the boards**.
 
 ### The theme

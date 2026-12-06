@@ -11,10 +11,10 @@ const OPTIONS: { value: ThemeChoice; label: string; title: string; icon: LucideI
   { value: "system", label: "Auto", title: "Auto: follow the system's theme", icon: Monitor },
 ];
 
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string }) {
   const choice = useThemeChoice();
   return (
-    <fieldset aria-label="Theme" className="flex items-center gap-0.5 rounded-md border p-0.5">
+    <fieldset aria-label="Theme" className={cn("flex items-center gap-0.5 rounded-md border p-0.5", className)}>
       {OPTIONS.map((option) => {
         const pressed = choice === option.value;
         const Icon = option.icon;

@@ -98,7 +98,7 @@ export function Notifications() {
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-96 p-2">
+      <PopoverContent align="end" className="w-[min(24rem,calc(100vw-2rem))] p-2">
         <div className="flex items-center justify-between px-2 py-1">
           <p className="text-sm font-medium">Notifications</p>
           <Button

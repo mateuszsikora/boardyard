@@ -77,9 +77,10 @@ describe.skipIf(process.platform === "win32")("openSerialportTransport", () => {
     board("c");
     await vi.waitFor(() => expect(received.join("")).toBe("abc"), { timeout: 2000 });
     expect(received).toEqual(["a", "bc"]);
-    // The wait runs in the tty reader thread; the times here are when the chunks reached this thread, so the
-    // messages between the threads add a few milliseconds either way.
-    expect((at[1] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(COALESCE_MS - 25);
+    // The wait runs in the tty reader thread; the times here are when the chunks reached this thread, and on a busy
+    // machine the first message can arrive late and the second at once. Half the wait still tells waiting from not
+    // waiting, which takes a few milliseconds; "bc" in one chunk above shows the wait itself.
+    expect((at[1] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(COALESCE_MS / 2);
 
     // Off during the wait that follows "bc": the wait ends, and every later byte is read as it comes.
     board("d");

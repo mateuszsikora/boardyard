@@ -36,10 +36,15 @@ Every signed-in page has a header with:
 
 - **boardyard**, which returns to the Boards page, and the navigation: **Boards**, **Queue**, **Sessions**, **Tokens**, **Settings**, the views of the spec's UI table; a board's own page opens from the board;
 - the connection badge (below);
+- the theme switch ([The theme](#the-theme), below);
 - the notification icon, with the number of unread notifications on it (`99+` above 99), which opens the list of notifications ([Notifications](#notifications), below);
 - the owner's email and **Sign out**.
 
 An address that is no page shows `Page not found` with **Back to the boards**.
+
+### The theme
+
+The theme switch in the header has three buttons: **Light** (a sun), **Dark** (a moon) and **Auto** (a screen), which follows the light or dark setting of the system and changes with it while the page is open; the pressed one is the current choice. Auto is the default. The browser remembers the choice, for every tab of the same address, so a page opened later starts in it without first showing the other theme; a choice made in one tab reaches the other open tabs at once. The account screens (first run, sign in) have no switch but show the last choice, and with Auto follow the system the same way.
 
 ## Boards
 

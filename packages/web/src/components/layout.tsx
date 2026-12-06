@@ -1,6 +1,6 @@
 // The layout of every signed-in page (plan U24; docs/features/web-ui-technical.md): the header with the farm's
-// name, the navigation, the live connection state, the notification icon and the owner's account with Sign out,
-// the stale-data banner under it, and the page. It runs the live layer while it is mounted.
+// name, the navigation, the live connection state, the theme switch, the notification icon and the owner's account
+// with Sign out, the stale-data banner under it, and the page. It runs the live layer while it is mounted.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -11,6 +11,7 @@ import { api, type Session } from "../api/client.ts";
 import type { LiveEvents } from "../api/live.ts";
 import { ConnectionBadge, StaleBanner, useLiveSnapshot } from "./connection-status.tsx";
 import { Notifications } from "./notifications.tsx";
+import { ThemeToggle } from "./theme-toggle.tsx";
 import { Button } from "./ui/button.tsx";
 
 /** The views of the spec's UI table, in its order. The Board view opens from a board. */
@@ -63,6 +64,7 @@ export function Layout({ session, live, children }: { session: Session; live: Li
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <ConnectionBadge snapshot={snapshot} />
+            <ThemeToggle />
             <Notifications />
             <span className="hidden text-sm text-muted-foreground sm:inline">{session.user.email}</span>
             <Button variant="ghost" size="sm" onClick={() => signOut.mutate()} disabled={signOut.isPending}>

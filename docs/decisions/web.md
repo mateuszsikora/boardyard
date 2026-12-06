@@ -26,6 +26,14 @@ The CSP is `default-src 'self'` with nothing else allowed for scripts or styles.
 
 **Rejected:** `'unsafe-inline'` for styles, because it weakens the CSP for every page for the sake of a library. **Rejected:** a nonce, because the server would have to rewrite `index.html` on every request and pass the nonce to the libraries that inject styles.
 
+## The theme is a class on html set by a script file before the page paints
+
+Status: decided
+
+The owner picks Light, Dark or Auto in the header; Auto follows `prefers-color-scheme`. The dark theme hangs on the class `dark` on `<html>` rather than on the media query alone, so an explicit choice can override the system, and a single set of dark variables serves both an explicit Dark and Auto on a dark system. The class has to be right before the first paint, or a page whose choice differs from the system's would flash the other theme while the module bundle loads; `public/theme.js` sets it from `localStorage` as a classic script in `<head>`, which blocks rendering for the few lines it runs. The choice lives in `localStorage`, in the browser, not on the server: it is a preference of one browser rather than of the farm, and it must be readable before any request.
+
+**Rejected:** an inline script in `index.html`, because the CSP refuses it (see [the CSP decision](#the-web-ui-stays-inside-the-servers-content-security-policy-with-no-exception)). **Rejected:** keeping the media query in the stylesheet beside the class (`:root:not(.light)` inside the media query, `.dark` outside), because the dark variables would be written twice. **Rejected:** setting the class from the module bundle, because it runs after the stylesheet has painted the page. **Rejected:** storing the choice in the owner's account on the server, because it would need a request before the first paint and would force one theme on every device.
+
 ## The live layer patches what it can and refetches the rest, and refetches everything on every connect
 
 Status: decided (#25)

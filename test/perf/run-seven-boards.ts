@@ -162,7 +162,7 @@ async function main(): Promise<number> {
       results.push(result);
       log(
         `${board.id}: ${report.ok ? "ok" : "FAILED"}, ${report.lines} lines (${result.recordedSeconds} s), ` +
-          `${report.missingLines} missing, ${report.corrupt.length} corrupt, ${report.restarts.length} restarts`,
+          `${report.missingLines} missing, ${report.counts.corrupt} corrupt, ${report.counts.restarts} restarts`,
       );
     }
   } finally {

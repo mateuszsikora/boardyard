@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Checks what CTS and hardware flow control do on an ESP32 DevKit's CH340 (test/perf/seven-boards.md, "hardware flow
-control"). The board runs the 921600-baud counter firmware. Writes /w/cts-*.bin and prints the modem lines; check the
-files with check-log-integrity.ts --file."""
-import time, serial
+control"). The board runs the 921600-baud counter firmware.
+Usage: ctstest.py <tty> <out dir>; writes <out dir>/cts-*.bin and prints the modem lines; check the files with
+check-log-integrity.ts --file."""
+import os, sys, time
+import serial
 
-TTY = "/dev/ttyUSB0"
+TTY, OUT = sys.argv[1], sys.argv[2]
 
 def port(rtscts):
     p = serial.Serial()
@@ -28,7 +30,7 @@ while time.monotonic() - t0 < 6:
     l = lines(p); seen[l] = seen.get(l, 0) + 1
     time.sleep(0.05)
 p.close()
-open("/w/cts-1-normal.bin", "wb").write(data)
+open(os.path.join(OUT, "cts-1-normal.bin"), "wb").write(data)
 print("1. normal open, reset after 2 s: (CTS, DSR, DCD, RI) samples:", seen, "bytes:", len(data))
 
 # 2. rtscts on: read 1 s, then stop reading for 2 s, 6 times.
@@ -43,7 +45,7 @@ for cycle in range(6):
     gaps.append(got)
     time.sleep(2)
 p.close()
-open("/w/cts-2-rtscts.bin", "wb").write(data)
+open(os.path.join(OUT, "cts-2-rtscts.bin"), "wb").write(data)
 print("2. rtscts, read 1 s / pause 2 s: (CTS, DSR, DCD, RI) samples:", seen, "bytes per 1 s read:", gaps)
 
 # 3. Normal open again: does the counter run?
@@ -52,5 +54,5 @@ data, t = bytearray(), time.monotonic()
 while time.monotonic() - t < 3:
     data += p.read(4096)
 p.close()
-open("/w/cts-3-after.bin", "wb").write(data)
+open(os.path.join(OUT, "cts-3-after.bin"), "wb").write(data)
 print("3. normal open again, 3 s: bytes:", len(data))

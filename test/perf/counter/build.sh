@@ -25,9 +25,10 @@ if [ "${1:-}" = "--in-container" ]; then
   shift
   CHIPS=("$@")
   export IDF_COMPONENT_MANAGER=0 COUNTER_BAUD="$BAUD"
-  rm -rf "$DIST"
   mkdir -p "$DIST"
   for chip in "${CHIPS[@]}"; do
+    # Only the images being built are replaced; the other chips' stay, and SHA256SUMS covers every image.
+    rm -f "$DIST/boardyard-counter-$chip$SUFFIX.bin"
     build="build/$chip$SUFFIX"
     idf.py -B "$build" -DIDF_TARGET="$chip" -DSDKCONFIG="$build/sdkconfig" build
     (cd "$build" && python -m esptool --chip "$chip" merge_bin -o "../../$DIST/boardyard-counter-$chip$SUFFIX.bin" @flash_args)

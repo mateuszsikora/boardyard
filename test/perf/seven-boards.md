@@ -23,7 +23,7 @@ The first field counts from 0, the second is `(count * 2654435761) mod 2^32` in 
 
 ## The check
 
-`check-log-integrity.ts` reads the board's log with `GET /api/v1/leases/<id>/log?format=raw` from a cursor (the `logCursor` of the flash), 1 MiB per request, and skips everything before the first valid line: the ROM and bootloader output, the banner, bytes around the rate switch. From there every line must be a valid counter line whose count is the previous one plus 1. It reports the lines and bytes checked, gaps (missing counts), corrupt lines (not the format, or a wrong check) and restarts (the count went back), the first 20 of each with their byte offsets, and exits 0 when there are none.
+`check-log-integrity.ts` reads the board's log with `GET /api/v1/leases/<id>/log?format=raw` from a cursor (the `logCursor` of the flash), 1 MiB per request, and skips everything before the first valid line: the ROM and bootloader output, the banner, bytes around the rate switch. From there every line must be a valid counter line whose count is the previous one plus 1. It reports the lines and bytes checked, gaps (missing counts), corrupt lines (not the format, or a wrong check) and restarts (the count went back), how many of each there were (`counts`) and the first 20 of each with their byte offsets, and exits 0 when there are none.
 
 ```bash
 BOARDYARD_TOKEN=<token> node test/perf/check-log-integrity.ts --server http://boardyard.local \

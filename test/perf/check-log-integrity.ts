@@ -69,6 +69,8 @@ export interface IntegrityReport {
   missingLines: number;
   corrupt: Corruption[];
   restarts: Gap[];
+  /** How many gaps, corrupt lines and restarts there were; the lists above hold only the first 20 of each. */
+  counts: { gaps: number; corrupt: number; restarts: number };
   /** Bytes after the last newline: the line the board was writing when the read ended; not counted as corrupt. */
   trailingBytes: number;
   ok: boolean;
@@ -169,10 +171,8 @@ export class CounterChecker {
       corrupt: this.#corrupt,
       restarts: this.#restarts,
       trailingBytes: this.#pending.length,
+      counts: { gaps: this.#gapCount, corrupt: this.#corruptCount, restarts: this.#restartCount },
       ok,
-      ...(this.#gapCount > MAX_LISTED || this.#corruptCount > MAX_LISTED || this.#restartCount > MAX_LISTED
-        ? { counts: { gaps: this.#gapCount, corrupt: this.#corruptCount, restarts: this.#restartCount } }
-        : {}),
     };
   }
 }

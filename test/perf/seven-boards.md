@@ -91,6 +91,10 @@ So the farm's drivers keep 32-byte reads and queue more of them: with the read-u
 
 The same farm, the tty reader thread patched into the 0.1.0 container, the usb-serial drivers of `docker/host/usbserial-read-urbs` installed through DKMS and loaded at boot (version 1, 16 read urbs), no `threadirqs`. Six boards, since `esp32-1ea3c5` was not attached after the reboot: two ESP32 on a CH340, the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads through the proxy every five minutes (547 reads of 1 MiB). Every log was whole: 6,984,201 to 7,649,150 lines per board, 44,025,247 in all, no line missing or corrupt and no restart.
 
+### 2026-12-06, 30 minutes with 32 read urbs
+
+The same farm and the same reader thread, with version 3 of the DKMS package (32 read urbs for the CH340) loaded at boot. Six boards again, since `esp32-7b39f9` was on the x86 laptop: two ESP32 on a CH340 (`esp32-1ea3c5`, `esp32-8e97f7`), the ESP32-S3 on a CH343 and the three on USB-Serial/JTAG. 30 minutes of recording, with a minute of `format=lines` reads of four of the boards through the proxy every five minutes (248 reads of 1 MiB until the recording ended). The runner on the Mac was killed five minutes in; a copy of it carried on with the same lease and log cursors, so the recording itself did not stop. Every log was whole: 7,211,776 to 8,830,592 lines per board (each log runs on until it was checked), 48,023,765 in all, no line missing or corrupt and no restart.
+
 The run of all seven boards for 30 minutes is still to do.
 
 ### 2026-12-05, one CH340 on an x86 laptop

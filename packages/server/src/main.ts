@@ -7,7 +7,7 @@ import { realpathSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { EXIT_CODES, SIM_FAMILY } from "@boardyard/shared";
+import { EXIT_CODES, InterfaceTypeSchema, SIM_FAMILY } from "@boardyard/shared";
 import { createAdaptorServer } from "@hono/node-server";
 import { eq } from "drizzle-orm";
 import { WebSocket, WebSocketServer } from "ws";
@@ -55,6 +55,8 @@ import { LeaseEngine } from "./leases/engine.ts";
 import { RestartRecovery } from "./leases/recovery.ts";
 import { consoleLogger, type Logger } from "./log.ts";
 import { PowerService } from "./power/service.ts";
+import { findUhubctl, type PortSwitch } from "./power/uhubctl.ts";
+import { PowerVerifier } from "./power/verification.ts";
 import { sleep } from "./serial/capture.ts";
 import { LeaseRecordings } from "./serial/lease-recordings.ts";
 import type { LogicalPort } from "./serial/logical-port.ts";
@@ -104,6 +106,11 @@ export type StartOptions = {
   fetch?: typeof fetch;
   /** Replaces the host's readings (plan U28); tests pass fixed ones. */
   hostReadings?: Pick<HostHealthOptions, "diskUsage" | "temperature">;
+  /**
+   * Switches hub port power (plan U29): `boardyard serve` passes uhubctl when it is installed. Without one, no slot's power is verified
+   * and no port is ever switched, so no test can switch a real hub's port.
+   */
+  portSwitch?: PortSwitch;
 };
 
 export type RunningServer = {
@@ -121,6 +128,8 @@ export type RunningServer = {
   /** The post-lease cleanup (plan U15). */
   readonly cleanup: CleanupPipeline;
   readonly healthcheck: FreeBoardHealthcheck;
+  /** The automatic power verification of slots (plan U29); null without a port switch. */
+  readonly powerVerifier: PowerVerifier | null;
   /** The owner's serial preview of boards (plan U25). */
   readonly preview: SerialPreview;
   /** Restart recovery (plan U10): the restart grace, the clock watch, and leases whose board is missing. */
@@ -220,6 +229,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
   let operations: BoardOperations | undefined;
   let pipeline: CleanupPipeline | undefined;
   let healthcheck: FreeBoardHealthcheck | undefined;
+  let verifier: PowerVerifier | undefined;
   let preview: SerialPreview | undefined;
   let events: EventBus | undefined;
   let hostHealth: HostHealth | undefined;
@@ -259,6 +269,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     // Every cleanup ends `aborted` from here on, which the engine never applies, so the order below does not matter
     // to the boards being cleaned: they keep `cleaning` with `needs_cleanup` and are cleaned after the next start.
     pipeline?.stop();
+    // A running test switches its port back on before it returns.
+    await verifier?.stop();
     await healthcheck?.stop();
     await devices?.stop();
     // The registry's aborted probes and eFuse reads return before the engine and the database close.
@@ -308,6 +320,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       refresh: async () => {
         await options.devices?.scan?.();
       },
+      switchesPorts: options.portSwitch !== undefined,
     });
     boards = registry;
     const serial = new LeaseRecordings({
@@ -399,6 +412,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         },
       },
       logger,
+      options.portSwitch,
     );
     power = powerService;
     /** A board's driver; a simulated board is an ESP board on the esp driver (plan U36). */
@@ -576,6 +590,32 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       logger,
     });
     healthcheck = checks;
+    // The automatic power verification (plan U29) runs only with a port switch.
+    const portSwitch = options.portSwitch;
+    const powerVerifier =
+      portSwitch === undefined
+        ? undefined
+        : new PowerVerifier({
+            repo,
+            engine,
+            ports: portSwitch,
+            boards: {
+              interfacesOf: (boardId) =>
+                isSim(boardId)
+                  ? []
+                  : InterfaceTypeSchema.options.flatMap((type) => {
+                      const device = registry.interfaceOf(boardId, type);
+                      return device === undefined ? [] : [{ slot: device.slot, type, usbPath: device.usbPath }];
+                    }),
+              console: (boardId) => cleanupBoards.console(boardId),
+              withConsole: (boardId, use) => checks.withConsole(boardId, use),
+              busy: (boardId) => registry.busy(boardId),
+            },
+            images,
+            clock,
+            logger,
+          });
+    verifier = powerVerifier;
     // The owner's serial preview (plan U25): the lease's logical port while a lease holds the board, else the
     // board's console through the healthcheck, which gives it up to whoever needs the port.
     const serialPreview = new SerialPreview({
@@ -623,6 +663,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       await devices.start((event) => {
         logger.info(describeEvent(event));
         registry.handle(event);
+        if (event.type === "removed") powerVerifier?.deviceRemoved(event.device);
+        else if (event.type === "hub-added") powerVerifier?.hubAdded(event.hub.path);
       });
     }
     registry.reconcile();
@@ -630,6 +672,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     power.recover(logger);
     operations.recover();
     if (options.healthcheck !== false) checks.start();
+    // A port a test left off when the server died comes back on before anything else uses the hub.
+    await powerVerifier?.recover();
+    powerVerifier?.start();
     events = new EventBus(engine.scheduler, repo.db, (error) => logger.error("events:", error));
     // Notifications of the host's disk and temperature, and of new releases (plan U28).
     hostHealth = new HostHealth({
@@ -677,6 +722,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     const services: Services = {
       dataDir: config.dataDir,
       power,
+      ...(powerVerifier === undefined ? {} : { powerVerifier }),
       operations,
       readLog: (read) => serial.read(read),
       tunnel,
@@ -732,6 +778,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       recordings: serial,
       cleanup,
       healthcheck: checks,
+      powerVerifier: powerVerifier ?? null,
       preview: serialPreview,
       recovery: restart,
       events,
@@ -797,9 +844,15 @@ export async function main(args: readonly string[]): Promise<number> {
   try {
     const config = loadConfig(process.env);
     const linux = process.platform === "linux";
+    // Hub ports are switched only when uhubctl is installed: without it no slot's power is tested.
+    const portSwitch = linux ? await findUhubctl() : undefined;
+    if (linux && portSwitch === undefined) {
+      consoleLogger.warn("uhubctl is not installed: the power of the slots is not verified, and no port is switched");
+    }
     server = await startServer(config, {
       drivers: [new EspDriver()],
       ...(linux ? { devices: new LinuxDeviceSource({ logger: consoleLogger }) } : {}),
+      ...(portSwitch === undefined ? {} : { portSwitch }),
     });
     if (!linux) {
       consoleLogger.warn(`device detection is off: it reads Linux sysfs and udev, and this is ${process.platform}`);

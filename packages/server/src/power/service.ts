@@ -7,7 +7,8 @@ import { DriverError, withDeadline } from "../drivers/contract.ts";
 import { POWER_CYCLE_FAILED } from "../events/notifications.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { consoleLogger, type Logger } from "../log.ts";
-import { backendFor, type PowerSlot } from "./backend.ts";
+import { backendFor, type PowerSlot, unreachablePower } from "./backend.ts";
+import type { PortSwitch } from "./uhubctl.ts";
 
 export type PowerHardware = {
   present(boardId: string): boolean;
@@ -36,10 +37,13 @@ export class PowerService {
   readonly #reserved = new Set<string>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #stopping = new AbortController();
+  /** The hub port switch of `uhubctl` slots; uhubctl itself unless a test passes another. */
+  readonly #ports: PortSwitch | undefined;
 
-  constructor(engine: LeaseEngine, hardware: PowerHardware, logger: Logger = consoleLogger) {
+  constructor(engine: LeaseEngine, hardware: PowerHardware, logger: Logger = consoleLogger, ports?: PortSwitch) {
     this.#engine = engine;
     this.#hardware = hardware;
+    this.#ports = ports;
     engine.onLeaseEnded(({ leaseId }) => {
       const ports = engine.scheduler.repo.db
         .select()
@@ -59,13 +63,27 @@ export class PowerService {
       for (const target of ports) {
         if (target.board.status === "cleaning" && !hardware.present(target.board.id))
           engine.setBoardStatus(target.board.id, "offline");
-        if (target.slot.powerState !== "off" || backendFor(target.slot).emulated) continue;
+        if (target.slot.powerState !== "off" || this.#backend(target.slot).emulated) continue;
         const restore = withDeadline(engine.scheduler.clock, "restore slot power", 30_000, ({ signal }) =>
           this.#switch(leaseId, target.board.id, target.slot, "on", signal),
         );
         this.#track(restore).catch((error) => logger.error(`Cannot restore power to slot ${target.slot.id}`, error));
       }
     });
+  }
+
+  #backend(port: PowerSlot) {
+    return backendFor(port, this.#ports);
+  }
+
+  /**
+   * What the slot's power can do on this server: `real` VBUS switching, `emulated` (a cycle is a reset, `none`), or
+   * `missing`, a `uhubctl` slot on a server without a port switch, whose every action is `capability_missing`.
+   */
+  capability(port: PowerSlot): "real" | "emulated" | "missing" {
+    const backend = this.#backend(port);
+    if (backend === unreachablePower) return "missing";
+    return backend.emulated ? "emulated" : "real";
   }
 
   async withBoard<T>(boardId: string, run: () => Promise<T>) {
@@ -138,7 +156,7 @@ export class PowerService {
 
   async #switch(leaseId: string, boardId: string, port: PowerSlot, action: PowerAction, signal: AbortSignal) {
     const { scheduler } = this.#engine;
-    const backend = backendFor(port);
+    const backend = this.#backend(port);
     let state = port.powerState;
     await backend.apply(
       action,
@@ -210,7 +228,7 @@ export class PowerService {
   ) {
     const engine = this.#engine;
     const { scheduler } = engine;
-    const backend = backendFor(port);
+    const backend = this.#backend(port);
     const operationId = randomUUID();
     const lifetime = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, this.#stopping.signal]);

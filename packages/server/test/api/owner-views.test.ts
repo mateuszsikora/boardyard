@@ -12,15 +12,18 @@ import {
   type LogRead,
   LogReadSchema,
   SlotListSchema,
+  SlotSchema,
   TicketListSchema,
   TicketSchema,
 } from "@boardyard/shared";
-import { describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { describe, expect, it, vi } from "vitest";
 import { emptyLogCursors } from "../../src/api/leases.ts";
 import { createApp } from "../../src/app.ts";
 import { hub, slot } from "../../src/db/schema.ts";
 import { EventBus } from "../../src/events/bus.ts";
 import { LONG_LEASE_LIMIT_KEY } from "../../src/leases/settings.ts";
+import type { PowerVerifier } from "../../src/power/verification.ts";
 import { LogRetention } from "../../src/serial/retention.ts";
 import { MemoryLogger } from "../helpers.ts";
 import { flush, setup, types } from "../leases/helpers.ts";
@@ -59,6 +62,48 @@ describe("GET /slots", () => {
       power: { backend: "none", verdict: "unverified", state: "unknown" },
     });
     expect(errorOf((await call("GET", "/slots")).body).code).toBe("forbidden");
+  });
+});
+
+describe("POST /slots/:id/power/verify", () => {
+  it("starts the owner's check again of a slot and answers the slot back at unverified", async () => {
+    const base = await apiSetup();
+    base.addBoard({ id: "c6-aaaaaa", port: 2 });
+    const recheck = vi.fn((slotId: string) => {
+      base.repo.db.update(slot).set({ powerVerdict: "unverified" }).where(eq(slot.id, slotId)).run();
+      return { backend: "none" as const, verdict: "unverified" as const, state: "unknown" as const };
+    });
+    base.repo.db.update(slot).set({ powerVerdict: "none" }).where(eq(slot.id, "1-2:2")).run();
+    const app = createApp({
+      resolve: bearerResolver,
+      services: {
+        dataDir: base.dataDir,
+        repo: base.repo,
+        engine: base.engine,
+        events: base.bus,
+        retention: new LogRetention(base.repo, base.dataDir, base.logger),
+        logCursor: emptyLogCursors,
+        powerVerifier: { recheck } as unknown as PowerVerifier,
+      },
+      logger: base.logger,
+    });
+    const post = (path: string, as = "owner") =>
+      app.request(`/api/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${as}` } });
+
+    const res = await post("/slots/1-2:2/power/verify");
+    expect(res.status).toBe(202);
+    expect(SlotSchema.parse(await res.json())).toMatchObject({ id: "1-2:2", power: { verdict: "unverified" } });
+    expect(recheck).toHaveBeenCalledExactlyOnceWith("1-2:2");
+    expect(errorOf(await (await post("/slots/9-9:9/power/verify")).json()).code).toBe("not_found");
+    expect(errorOf(await (await post("/slots/1-2:2/power/verify", "alice")).json()).code).toBe("forbidden");
+  });
+
+  it("answers capability_missing on a server that cannot switch hub ports", async () => {
+    const { call, addBoard } = await apiSetup();
+    addBoard({ id: "c6-aaaaaa", port: 2 });
+    const res = await call("POST", "/slots/1-2:2/power/verify", { as: "owner" });
+    expect(res.status).toBe(409);
+    expect(errorOf(res.body)).toMatchObject({ code: "capability_missing", details: { capability: "power" } });
   });
 });
 

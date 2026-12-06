@@ -1,10 +1,11 @@
 // `GET /api/v1/slots` (plan U25, R26): every hub slot the farm has recorded (plan U5), empty ones included, with its
-// power and the board in it now, so the web UI lays its board grid out by slot. Documented in
-// docs/features/api-technical.md.
+// power and the board in it now, so the web UI lays its board grid out by slot. `POST /api/v1/slots/:id/power/verify`
+// (plan U29): the owner's "check again" of a slot's power. Documented in docs/features/api-technical.md.
 
-import { type Slot, SlotListSchema } from "@boardyard/shared";
+import { BoardyardError, type Slot, SlotIdSchema, SlotListSchema, SlotSchema } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { asc, eq } from "drizzle-orm";
+import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import type { BoardPresence } from "../boards/registry.ts";
 import type { Queryable } from "../db/repository.ts";
@@ -14,6 +15,16 @@ import { defineRoute, json } from "./route.ts";
 const listSlots = defineRoute("listSlots", {
   responses: {
     200: json(SlotListSchema, "Every recorded slot by hub path, then port, with the board present in it now."),
+  },
+});
+
+const verifySlotPower = defineRoute("verifySlotPower", {
+  request: { params: z.object({ id: SlotIdSchema }) },
+  responses: {
+    202: json(
+      SlotSchema,
+      "The slot, back to verdict unverified; the test runs now, and slot.power carries its verdict when it ends.",
+    ),
   },
 });
 
@@ -68,5 +79,20 @@ export function registerSlotRoutes(app: OpenAPIHono<AppEnv>, services: () => Ser
   app.openapi(listSlots, (c) => {
     const { repo, presence = null } = services();
     return c.json({ slots: slotViews(repo.db, presence) }, 200);
+  });
+  app.openapi(verifySlotPower, (c) => {
+    const { repo, presence = null, powerVerifier } = services();
+    const slotId = c.req.valid("param").id;
+    if (!slotViews(repo.db, presence).some((view) => view.id === slotId))
+      throw new BoardyardError("not_found", { message: `No slot ${slotId}.` });
+    if (powerVerifier === undefined)
+      throw new BoardyardError("capability_missing", {
+        message: "This server cannot switch hub ports (uhubctl is not available).",
+        details: { capability: "power" },
+      });
+    powerVerifier.recheck(slotId);
+    const view = slotViews(repo.db, presence).find((each) => each.id === slotId);
+    if (view === undefined) throw new BoardyardError("not_found", { message: `No slot ${slotId}.` });
+    return c.json(view, 202);
   });
 }

@@ -10,13 +10,14 @@ import {
   LeaseIdSchema,
   OperationIdSchema,
   opaqueId,
+  SlotIdSchema,
   TagSchema,
   TicketIdSchema,
   TimestampSchema,
 } from "./common.ts";
 import { LeaseEndSchema, OperationKindSchema, OperationSchema } from "./lease.ts";
 import { LogCursorSchema } from "./log.ts";
-import { PowerActionSchema, PowerStateSchema } from "./power.ts";
+import { PowerActionSchema, PowerStateSchema, SlotPowerSchema } from "./power.ts";
 
 /** Event IDs increase over time; an ID is also the cursor for `GET /events?since=`. */
 export const EventIdSchema = opaqueId("Event ID, opaque.").meta({
@@ -151,6 +152,13 @@ export const EventSchema = z
       z.object({
         notificationId: EventIdSchema.nullable().describe("The notification marked read; null when all were."),
         unread: z.int().nonnegative().describe("How many notifications are unread now."),
+      }),
+    ),
+    event(
+      "slot.power",
+      z.object({
+        slotId: SlotIdSchema,
+        power: SlotPowerSchema.describe("The slot's power after the change: a verification verdict, or reset."),
       }),
     ),
     event(

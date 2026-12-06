@@ -253,13 +253,14 @@ A power cycle does not end the lease: the board returns to the same session if i
 The uhubctl status is not enough: the UH720 reports ppps and shows `off`, yet VBUS keeps flowing. A slot gets the `power` capability only after a test, not from the hub's declaration. This way swapping the hub requires no configuration.
 
 1. A new hub (hub VID/PID pair + USB path) or a new slot: backend `none`, power status `unverified`.
-2. When a free ESP board appears in the slot, the server puts it into download mode (RTS/DTR), turns the port off for 2 s, and turns it back on.
-3. An esptool connection attempt without reset (`--before no_reset`). Success: the chip is still sitting in the bootloader, so power was not cut; the slot stays `none`. Failure, while the board responds after a normal reset: VBUS was cut; the slot gets `uhubctl`.
-4. The result is remembered per hub and slot. A different hub at this place in the USB tree reruns the test.
+2. When a free ESP board that runs the idle firmware is in a slot of a hub without a verdict, the server reads the board's uptime from its heartbeat, turns the port off for 2 s, and turns it back on.
+3. The first heartbeat after that: an uptime that kept counting means power was not cut, and the slot gets `none`; an uptime that started over means VBUS was cut, and the slot gets `uhubctl` (`per-port`).
+4. One slot per hub is tested, preferably under a board with native USB, and the hub's other slots take its result. The result is remembered per hub and slot. A different hub at this place in the USB tree reruns the test, and the owner can run it again for a slot ("Check again" in the settings).
 5. During the test we also check whether turning off one port disconnects boards on other ports (ganged ports). Such a slot gets power only for the whole group.
-6. For non-ESP boards the test is not automatic: the UI shows a "check" button and asks whether the LED went off.
+6. On a hub that keeps VBUS on, a board whose USB bridge does not reconnect without a power cut stays away after its test until it is plugged in again (an ESP32 on a CH340 on the UH720, 2026-12-06). The server then tests no other board of that hub on its own.
+7. A board without the idle firmware is never tested: its slot takes the verdict of another slot of its hub, or stays `unverified`. A manual check ("did the LED go off?") for such boards is not built.
 
-The UI shows the power state per slot: `unverified`, `none`, `per-port`, `ganged`.
+The UI shows the power state per slot: `unverified`, `not available` (`none`), `per port` (`per-port`), `ganged`.
 
 ### Powering off unused boards
 
@@ -552,7 +553,7 @@ M1 ends when `by run --chip <chip> fw.bin --capture 10s` works from a laptop on 
 
 ## Open questions
 
-- [ ] Which hub with power control to buy? The UH720 does not cut VBUS (test 2026-11-26). Test `uhubctl -a off` on a port from 1-2 and from 1-2.1. A new hub is checked with the same test, watching the board's LED.
+- [ ] Which hub with power control to buy? The UH720 does not cut VBUS (test 2026-11-26, and the automatic power verification on 2026-12-06). A new hub is checked by the automatic power verification.
 - [x] Resolved (section Stack): Node.js + TypeScript. Original question: server stack entirely in TypeScript (serialport, own RFC2217 implementation) or TS for API/auth/UI + a Python helper for drivers and esptool?
 - [x] Resolved (section Stack): TypeScript, Bun binary. Original question: CLI/MCP client language: Python (pipx) or a single binary (Go/Bun)?
 - [ ] Data toward the board during `power_cycling`: buffer or drop?

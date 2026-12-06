@@ -268,7 +268,7 @@ Status: decided (#26)
 
 Status: postponed
 
-The spec's Boards view lists a power action for the owner, but every v1 slot has the `none` backend (plan Key Decisions, KTD14): a power cycle is an RTS reset, and `off` and `on` are `capability_missing`. An owner route would only reset a board, which the manual cleanup and identify already cover, so neither the route nor the button is built; the Settings view shows each slot's power read-only. They come with the uhubctl backend and the power verification after 1.0 (plan U29), on a hub that cuts VBUS.
+The spec's Boards view lists a power action for the owner, but every v1 slot has the `none` backend (plan Key Decisions, KTD14): a power cycle is an RTS reset, and `off` and `on` are `capability_missing`. An owner route would only reset a board, which the manual cleanup and identify already cover, so neither the route nor the button is built; the Settings view shows each slot's power read-only. The uhubctl backend and the power verification run since plan U29 ([the decision](boards.md#power-verification-runs-in-v1-reads-the-heartbeats-uptime-and-tests-one-slot-per-hub)), but the owner's power action waits for a hub on which a slot gets verdict `per-port`; the Settings view's only power action is "Check again", which runs the verification.
 
 **Rejected:** an owner route that resets a free board as its "power cycle", because the owner would read a reset as a power cycle that never happened.
 

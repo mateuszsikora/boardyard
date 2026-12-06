@@ -22,7 +22,7 @@ The line is the marker `BOARDYARD-IDLE`, the format version `v1`, and `key=value
 |---|---|---|
 | `chip` | `esp32`, `esp32s3`, `esp32c3`, `esp32c6` | The ESP-IDF target the image was built for. |
 | `mac` | six lowercase hex pairs joined by `:` | The factory MAC from eFuse (`esp_read_mac(mac, ESP_MAC_EFUSE_FACTORY)`), the one esptool reads. |
-| `uptime` | whole seconds, from `0` | Time since the firmware started. It falls back to `0` only when the board resets. |
+| `uptime` | whole seconds, from `0` | Time since the firmware started. It falls back to `0` only when the board resets. The power verification reads it before and after switching the board's port off, to tell whether the board lost power ([the power technical document](features/power-technical.md#power-verification)). |
 | `flash` | `ok`, `fail` | The flash self-test of this boot: erase one sector of the `selftest` partition, check that it reads `0xFF`, write a pattern, read it back. `fail` also when the partition is missing. |
 | `sector` | a sector index from `0`, or `none` | The sector of the `selftest` partition that the self-test used, or `none` when there is no such partition. |
 | `psram` | `<n>MB`, or `none` | The PSRAM the ESP-IDF PSRAM driver found and tested at startup, in whole MB. |

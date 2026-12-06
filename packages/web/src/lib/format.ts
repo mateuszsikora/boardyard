@@ -1,6 +1,6 @@
-// How the views write times, durations, sizes and owners (docs/features/web-ui-user.md).
+// How the views write times, durations, sizes, owners and power verdicts (docs/features/web-ui-user.md).
 
-import type { Owner } from "@boardyard/shared";
+import type { Owner, PowerVerdict } from "@boardyard/shared";
 import { useEffect, useState } from "react";
 
 /** The current time, read again every `intervalMs`, for countdowns and waiting times. */
@@ -84,4 +84,21 @@ export function formatOwner(owner: Owner): string {
  */
 export function hardDeadline(holder: { hardExpiresAt: string | null; until: string | null }): string | null {
   return holder.hardExpiresAt ?? holder.until;
+}
+
+/**
+ * What a slot's power verdict means for the owner: `unverified` until the farm tested the slot, `not available`
+ * when switching its port off does not cut the board's power (the UH720), `per port` and `ganged` when it does.
+ */
+export function formatPowerVerdict(verdict: PowerVerdict): string {
+  switch (verdict) {
+    case "unverified":
+      return "unverified";
+    case "none":
+      return "not available";
+    case "per-port":
+      return "per port";
+    case "ganged":
+      return "ganged";
+  }
 }

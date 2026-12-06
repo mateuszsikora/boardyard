@@ -4,7 +4,6 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import { board, leaseItem, slot } from "../db/schema.ts";
-import { backendFor } from "../power/backend.ts";
 import { capabilitiesOf, powerSlotId } from "./boards.ts";
 import { callerOf, defineRoute, json } from "./route.ts";
 
@@ -37,13 +36,15 @@ export function registerPowerRoute(app: OpenAPIHono<AppEnv>, services: () => Ser
     const port = slotId && repo.db.select().from(slot).where(eq(slot.id, slotId)).get();
     if (!port) throw new BoardyardError("board_unavailable");
     const { family, fingerprintKind: kind, fingerprintValue: value } = target.board;
+    if (!power) throw new BoardyardError("board_unavailable");
+    const capability = power.capability(port);
     if (
-      backendFor(port).emulated &&
-      (request.action !== "cycle" ||
-        capabilitiesOf(family, true, presence?.capabilities(family)).power_cycle !== "emulated")
+      capability === "missing" ||
+      (capability === "emulated" &&
+        (request.action !== "cycle" ||
+          capabilitiesOf(family, true, presence?.capabilities(family)).power_cycle !== "emulated"))
     )
       throw new BoardyardError("capability_missing");
-    if (!power) throw new BoardyardError("board_unavailable");
     const cursor = logCursor(leaseId, boardId);
     const result = await power.apply(leaseId, boardId, port, request.action, { kind, value });
     return c.json({ ...result, logCursor: cursor }, 200);

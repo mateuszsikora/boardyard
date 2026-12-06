@@ -29,7 +29,7 @@ import { isMatchable } from "../leases/allocator.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { loadBoards, queuedTickets, reservedBoards, ticketSelectors } from "../leases/store.ts";
 import { unavailableReason } from "../leases/unavailable.ts";
-import { hasPerPortPower } from "../power/backend.ts";
+import { hasRealPower } from "../power/backend.ts";
 import { defineRoute, json } from "./route.ts";
 
 /** How many of a board's leases `GET /boards/:id` lists, newest first. */
@@ -191,7 +191,7 @@ function basicsOf(
         row.board.family,
         row.settings?.efuseProtection ?? true,
         presence?.capabilities(row.board.family),
-        hasPerPortPower(row.slot),
+        hasRealPower(row.slot, presence?.switchesPorts?.() === true),
       ),
       tags: row.settings?.tags ?? [],
     },

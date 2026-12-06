@@ -11,7 +11,7 @@ import { cannotBlink, ForceReleaseButton, IdentifyToggle, PoolButton } from "../
 import { BoardStatusBadge, CARD_TONE, statusTone } from "../components/board-status.tsx";
 import { InlineError, QueryState } from "../components/query-state.tsx";
 import { Badge } from "../components/ui/badge.tsx";
-import { formatOwner, formatRemaining, hardDeadline, useNow } from "../lib/format.ts";
+import { formatOwner, formatPowerVerdict, formatRemaining, hardDeadline, useNow } from "../lib/format.ts";
 import { cn } from "../lib/utils.ts";
 
 /** Whether a board has an interface plugged in now. */
@@ -80,13 +80,13 @@ function BoardName({ board, header = false }: { board: Board; header?: boolean }
   );
 }
 
-/** The power row of a card: the slot's verdict, with its backend on hover. */
+/** The power row of a card: the slot's verdict in words (`not available` for `none`), with its backend on hover. */
 function PowerRow({ power }: { power: Slot["power"] }) {
   return (
     <>
       <dt className="text-muted-foreground">Power</dt>
       <dd data-field="power" title={`Power backend ${power.backend}`}>
-        {power.verdict}
+        {formatPowerVerdict(power.verdict)}
       </dd>
     </>
   );

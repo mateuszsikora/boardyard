@@ -56,8 +56,10 @@ import {
   NotificationSchema,
   type NotificationsRead,
   NotificationsReadSchema,
+  type Slot,
   type SlotList,
   SlotListSchema,
+  SlotSchema,
   type Ticket,
   type TicketList,
   TicketListSchema,
@@ -211,6 +213,11 @@ export const api = {
 
   slots(options: CallOptions = {}): Promise<SlotList> {
     return request("GET", `${API_BASE_PATH}/slots`, SlotListSchema, options);
+  },
+
+  /** Tests the slot's power again; the answer is the slot back at `unverified`, `slot.power` brings the verdict. */
+  verifySlotPower(slotId: string): Promise<Slot> {
+    return request("POST", `${API_BASE_PATH}/slots/${encodeURIComponent(slotId)}/power/verify`, SlotSchema);
   },
 
   /** Every owner's leases, the newest `limit`, oldest first (`GET /leases?owner=all`). */

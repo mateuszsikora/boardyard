@@ -34,6 +34,7 @@ The documentation scripts (`docs:*`, `test:docs`, `commits:check`) also run with
 | `docker-compose.yml` | The reference compose file for a farm, explained in [the install guide](install.md#the-compose-file). |
 | `scripts/release-version.ts` | Sets the repository's version for a release and recognizes a push that does nothing else; see [Releases](#releases). Tested by `scripts/test/release-version.test.ts`. |
 | `test/smoke` | The container smoke test, `container.test.ts` ([the testing guide](testing.md#container)). The server's `tsconfig.json` type-checks it with `test/e2e`. |
+| `test/perf` | The seven-board recording test of plan U35: the counter firmware (`test/perf/counter/`, an ESP-IDF project built by its `build.sh`), the log check and the runner, described in `test/perf/seven-boards.md` ([the testing guide](testing.md#seven-board-recording-test)). The server's `tsconfig.json` type-checks it with `test/e2e` and `test/smoke`. |
 | `firmware/idle` | The idle firmware, an ESP-IDF project outside the pnpm workspace, built by `firmware/idle/build.sh`; described in [the cleanup technical document](../features/cleanup-technical.md). Biome skips its C, CMake and Python files, which it does not know. |
 | `tsconfig.base.json` | Compiler settings every project extends. |
 | `tsconfig.json` | The root project: type-checks `scripts/` and `vitest.config.ts`. |
@@ -101,7 +102,7 @@ Before you finish a change or push it, run only the checks that cover what the b
 | `packages/server/` | `pnpm --filter @boardyard/server --filter @boardyard/cli typecheck` and `pnpm exec vitest run --project @boardyard/server --project @boardyard/cli`: the CLI's tests run against the real server |
 | `packages/cli/` | `pnpm --filter @boardyard/server --filter @boardyard/cli typecheck` (`test/e2e/`, which the server's `tsconfig.json` type-checks, imports `packages/cli/src/`) and `pnpm exec vitest run --project @boardyard/cli` |
 | `packages/web/` | `pnpm --filter @boardyard/web typecheck`, `pnpm exec vitest run --project @boardyard/web` and `pnpm --filter @boardyard/web build` |
-| `test/e2e/`, `test/smoke/` | `pnpm --filter @boardyard/server typecheck` (the server's `tsconfig.json` includes them); `pnpm test:e2e` and `pnpm test:smoke` when esp32sim or a built image is at hand |
+| `test/e2e/`, `test/smoke/`, `test/perf/` | `pnpm --filter @boardyard/server typecheck` (the server's `tsconfig.json` includes them); `node --test test/perf/*.test.ts` for `test/perf/`; `pnpm test:e2e` and `pnpm test:smoke` when esp32sim or a built image is at hand |
 | `packages/shared/src/operations.ts`, `packages/shared/src/errors.ts`, the commands of `packages/cli/src/main.ts` or the tools of `packages/cli/src/mcp/`, `docs/guides/agent-instructions.md`, `skills/boardyard/` | `node --test test/e2e/parity.test.ts`, which needs no simulator |
 | `scripts/` | `pnpm exec tsc -p tsconfig.json` and `pnpm test:docs` |
 | `.github/workflows/` | `actionlint .github/workflows/<file>` if actionlint is installed |

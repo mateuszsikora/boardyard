@@ -1,6 +1,6 @@
 # Host setup
 
-For the owner who wants more from the Raspberry Pi under the farm than [the install guide](install.md) asks for: the author's own setup of the host, none of it required. The farm runs without any of it; each part makes the host survive a hang, a power loss or years of log writes better. The farm's own Raspberry Pi has only its SD card: it uses the timesync directory and the watchdog, which Raspberry Pi OS enables by itself, and neither an SSD nor a read-only root. The commands are for Raspberry Pi OS Lite 64-bit (Debian 13) and need `sudo`.
+For the owner who wants more from the Raspberry Pi under the farm than [the install guide](install.md) asks for: the author's own setup of the host, none of it required. The farm runs without any of it; each part makes the host survive a hang, a power loss or years of log writes better. The farm's own Raspberry Pi has only its SD card: it uses the timesync directory, the watchdog, which Raspberry Pi OS enables by itself, and the usb-serial drivers with more read urbs, and neither an SSD nor a read-only root. The commands are for Raspberry Pi OS Lite 64-bit (Debian 13) and need `sudo`.
 
 ## The timesync directory
 
@@ -89,6 +89,26 @@ sudo reboot
 Do not use `raspi-config nonint do_overlayfs 1` for that: it removes only `overlayroot=tmpfs` followed by a space, so it leaves `overlayroot=tmpfs:recurse=0` in place, says the overlay is disabled, and after the reboot the overlay is still on. systemd-timesyncd's record of the time, `/var/lib/systemd/timesync/clock`, is lost with the overlay too, so after a power loss the clock starts further behind until NTP synchronizes it, which the server allows for (plan KTD3).
 
 Nobody has tried the read-only root on the farm's Pi, which has only its SD card; the commands follow `raspi-config` and the documentation in overlayroot's `/etc/overlayroot.conf`.
+
+## CH340 boards at high baud rates
+
+An ESP32 board on a CH340 at 921600 baud loses a few bytes now and then while the Pi is busy with network traffic through a Docker bridge network, such as log reads through a reverse proxy in its own container ([the seven-board test](../../test/perf/seven-boards.md#results)). Linux's CH340 driver, `ch341`, keeps two reads of 32 bytes queued, about 0.7 ms at that rate, and the Raspberry Pi 4 hands finished USB transfers back on one core, which that traffic can keep busy for longer. The patches in `docker/host/usbserial-read-urbs/` (`read-urbs.patch`) let the usb-serial core queue up to 32 reads per port, and `ch341` queues 32, 1 KiB, about 11 ms at 921600 baud; with them the CH340 boards of the test lost nothing.
+
+They change a structure that every usb-serial driver uses, so `docker/host/usbserial-read-urbs/` is a DKMS package that builds all of them, 53 modules on Raspberry Pi OS's kernel 6.18, and installs them in `/lib/modules/<kernel>/updates/dkms/`, where they take the place of the kernel's own. Its `prepare.sh` fetches the drivers the kernel was built from and applies the patches: on Raspberry Pi OS the commit of `https://github.com/raspberrypi/linux` that the kernel package's changelog names (`Linux commit: …` in `/usr/share/doc/linux-image-<kernel>/changelog.Debian.gz`; `USBSERIAL_READ_URBS_RPI` names another repository), elsewhere the stable tag `v<x.y.z>` of `uname -r` from a mirror of the stable tree, `https://github.com/gregkh/linux` (`USBSERIAL_READ_URBS_MIRROR` names another). For the farm's kernel, 6.18.50 of Raspberry Pi OS (commit `cff533aec2fa`), the drivers are the same as those of the stable tag `v6.18.50`, file for file, and the rebuilt modules differ from the kernel's own only by the patches. The kernel's headers are needed, `linux-headers-$(uname -r)`, which the farm's Raspberry Pi already had. From a checkout of the repository:
+
+```bash
+sudo apt install dkms
+sudo cp -r docker/host/usbserial-read-urbs /usr/src/usbserial-read-urbs-3
+sudo dkms add usbserial-read-urbs/3
+sudo dkms install usbserial-read-urbs/3
+sudo reboot
+```
+
+Check it: `dkms status` prints `usbserial-read-urbs/3, 6.18.50+rpt-rpi-v8, aarch64: installed (Original modules exist)`, `/sbin/modinfo -n ch341` prints `/lib/modules/6.18.50+rpt-rpi-v8/updates/dkms/ch341.ko.xz`, and the kernel log has `usbserial: loading out-of-tree module taints kernel.`, which is expected.
+
+When apt installs a new kernel, DKMS builds the package for it, so the build fetches that kernel's sources and needs the network. When the patches no longer apply or the build fails, the new kernel keeps its own drivers, and the CH340 losses come back; `dkms status` then shows no `installed` line for that kernel. `sudo dkms remove usbserial-read-urbs/3 --all` and a reboot bring the kernel's own drivers back. The package's version is `PACKAGE_VERSION` in `dkms.conf` and the end of its `/usr/src` directory's name; after an update of the package, remove the old version before adding the new one, for example `sudo dkms remove usbserial-read-urbs/2 --all`. Version 1 queued 16 reads; version 3 has the patches as sent for the kernel and refuses to build for a kernel whose usbserial is built in (`CONFIG_USB_SERIAL=y`), since the rebuilt drivers would then run under the kernel's own usbserial: `prepare.sh` then stops with `usbserial-read-urbs: /lib/modules/<kernel>/build/.config does not build usbserial as a module (CONFIG_USB_SERIAL=m)`, and without the kernel's headers with `usbserial-read-urbs: /lib/modules/<kernel>/build/.config is missing; install the kernel's headers (linux-headers-<kernel>)`.
+
+`dkms.conf` lists the modules it installs (`modules=`), the 53 of Raspberry Pi OS's kernel 6.18. A kernel that builds other usb-serial modules needs another list: a listed module the kernel does not build would fail the build, and a module it builds that is not listed would stay the kernel's own, built against the other structure, and fail to load. So `prepare.sh` compares the list with the `CONFIG_USB_SERIAL_*=m` options of the kernel's `.config` and stops with `usbserial-read-urbs: the modules in dkms.conf are not the ones /lib/modules/<kernel>/build/.config builds; set modules= to:` and the list to set. The package itself has been installed only on Raspberry Pi OS's kernel 6.18; on the x86 laptop of the test, the same patches were built by hand for Ubuntu's kernel 7.0. On a host with Secure Boot, the kernel loads only signed modules: DKMS signs them with its own key, which has to be enrolled (MOK) first, or the patched usbserial, and with it every usb-serial driver, does not load.
 
 ## Avahi and Docker's bridge
 

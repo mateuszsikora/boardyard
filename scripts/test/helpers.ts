@@ -1,9 +1,20 @@
 /** Temporary git repositories for the tests of the documentation tooling. */
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractLinks, isExternal } from "../lib/markdown.ts";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const CHECK = join(REPO, "scripts", "check-docs.ts");
@@ -56,6 +67,12 @@ export function makeRepo(files: Record<string, string> = {}, opts: { branch?: st
   git("init", "-q", "-b", opts.branch ?? "main");
   git("config", "commit.gpgsign", "false");
   cpSync(join(REPO, "docs"), join(root, "docs"), { recursive: true });
+  // Documents link to a few files outside docs/ (a test's procedure and results, for example): copy those too, so the
+  // link check finds them.
+  for (const target of linkedOutsideDocs()) {
+    mkdirSync(dirname(join(root, target)), { recursive: true });
+    cpSync(join(REPO, target), join(root, target));
+  }
   for (const f of ["AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", ".github/pull_request_template.md"]) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     cpSync(join(REPO, f), join(root, f));
@@ -83,4 +100,23 @@ export function makeRepo(files: Record<string, string> = {}, opts: { branch?: st
     },
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
+}
+
+/** Files outside docs/ that a document in docs/ links to, relative to the repository. */
+function linkedOutsideDocs(): Set<string> {
+  const docs = join(REPO, "docs");
+  const targets = new Set<string>();
+  for (const name of readdirSync(docs, { recursive: true, encoding: "utf8" })) {
+    if (!name.endsWith(".md")) continue;
+    const file = join(docs, name);
+    for (const link of extractLinks(readFileSync(file, "utf8"))) {
+      if (isExternal(link.target)) continue;
+      const path = link.target.split("#")[0];
+      if (!path) continue;
+      const target = relative(REPO, resolve(dirname(file), path));
+      if (target.startsWith("docs/") || target.startsWith("..")) continue;
+      if (existsSync(join(REPO, target)) && statSync(join(REPO, target)).isFile()) targets.add(target);
+    }
+  }
+  return targets;
 }

@@ -128,5 +128,5 @@ Without an image the build stops with `firmware/idle/dist/boardyard-idle-<chip>.
 - [The server](../features/server-user.md): its settings and the messages it stops with.
 - [Boards and slots](../features/boards-user.md): what the farm does when boards are plugged in.
 - [The development guide](development.md#releases): how the image and the releases are built.
-- [Host setup](host-setup.md): the hardware watchdog, `/data` on a USB SSD and a read-only root, all optional.
+- [Host setup](host-setup.md): the hardware watchdog, `/data` on a USB SSD, a read-only root, and usb-serial drivers that keep CH340 boards at 921600 baud from losing bytes (`docker/host/usbserial-read-urbs/`), all optional.
 - [The hardware checklist](hardware-checklist.md): the checks of a farm on real hardware, and their results.

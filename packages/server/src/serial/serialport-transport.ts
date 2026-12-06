@@ -63,8 +63,9 @@ class TtyReader {
     return this.#ask((token) => ({ type: "hold", id, token, drain }));
   }
 
-  resume(id: number): void {
-    this.#send({ type: "resume", id });
+  /** Ends the hold that `hold(id, drain)` started. */
+  resume(id: number, drain: boolean): void {
+    this.#send({ type: "resume", id, drain });
   }
 
   /** Reads what the tty holds and forgets the port; resolves once nothing reads its descriptor any more. */
@@ -242,7 +243,7 @@ class SerialportTransport implements SerialTransport {
         await this.close();
         throw error;
       } finally {
-        reader.resume(this.#reader);
+        reader.resume(this.#reader, false);
       }
     });
   }
@@ -261,7 +262,7 @@ class SerialportTransport implements SerialTransport {
         if (this.#closing !== undefined) throw new Error("The tty is closed.");
         await this.#withDescriptor(() => this.#port.update({ baudRate: baud }));
       } finally {
-        reader.resume(this.#reader);
+        reader.resume(this.#reader, true);
       }
     });
     this.#changing = change.catch(() => {});

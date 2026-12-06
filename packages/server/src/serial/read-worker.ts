@@ -16,10 +16,14 @@ import { parentPort } from "node:worker_threads";
 export type ReaderRequest =
   | { type: "start"; id: number; fd: number; coalesceMs: number }
   | { type: "coalesce"; id: number; enabled: boolean }
-  /** Stop reading; with `drain`, first read what the tty holds and post it. Answered with `held`. */
+  /**
+   * Stop reading; with `drain`, first read what the tty holds and post it. Without `drain` (a purge) the descriptor
+   * may turn blocking while held, so nothing reads it until that hold is resumed. Answered with `held`.
+   */
   | { type: "hold"; id: number; token: number; drain: boolean }
-  | { type: "resume"; id: number }
-  /** Read what the tty holds unless it is held, post it, and forget the port: the main thread closes the descriptor next. */
+  /** Ends one hold; `drain` as in that hold. */
+  | { type: "resume"; id: number; drain: boolean }
+  /** Read what the tty holds unless a purge holds it, post it, and forget the port: the descriptor closes next. */
   | { type: "stop"; id: number; token: number };
 
 export type ReaderEvent =
@@ -33,9 +37,11 @@ export type ReaderEvent =
 const READ_BUFFER_BYTES = 64 * 1024;
 /** How often a tty is read soon after bytes, and always while coalescing is off: the most a byte then waits. */
 export const IDLE_POLL_MS = 2;
-/** How often a tty that sent nothing for QUIET_AFTER_MS is read. Every read of an empty tty costs a thrown EAGAIN, and
- * at 2 ms seven quiet ttys took about 14% of a core of the Raspberry Pi 4; at 10 ms, 6%. 10 ms of data at 921600 baud
- * is far less than the 4 KiB the kernel holds per tty. */
+/**
+ * How often a tty that sent nothing for QUIET_AFTER_MS is read. Every read of an empty tty costs a thrown EAGAIN: on
+ * the Raspberry Pi 4, seven quiet ttys read every 2 ms took 18% of a core, 14% without stack traces, and 6.4% read
+ * every 10 ms. 10 ms of data at 921600 baud is far less than the 4 KiB the kernel holds per tty.
+ */
 export const QUIET_POLL_MS = 10;
 export const QUIET_AFTER_MS = 100;
 /** Reads at most this many times in one go, so a board that never stops sending cannot hold the others up. */
@@ -47,14 +53,12 @@ type Port = {
   coalescing: boolean;
   /** Holds not yet resumed: a purge and a rate change may overlap, and each resumes only its own. */
   holds: number;
+  /** Of those, the holds of purges, during which the descriptor may be blocking. */
+  purges: number;
   /** When the port is read next, and when a read last returned bytes, on performance.now(). */
   next: number;
   lastBytes: number;
 };
-
-// Reads of an empty tty throw (EAGAIN) hundreds of times a second; a stack trace for each would cost a third of the
-// thread's time, and the errors posted carry only their message and code.
-Error.stackTraceLimit = 0;
 
 const ports = new Map<number, Port>();
 const buffer = Buffer.alloc(READ_BUFFER_BYTES);
@@ -66,6 +70,18 @@ function post(event: ReaderEvent, transfer?: ArrayBuffer[]): void {
 
 /** Reads what the tty holds and posts it. False when the tty is lost (the port is then forgotten). */
 function readPort(id: number, port: Port): { ok: boolean; bytes: number } {
+  // Reads of an empty tty throw (EAGAIN) hundreds of times a second, and a stack trace for each would cost a quarter
+  // of the thread's time; the errors posted carry only their message and code.
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  try {
+    return readOnce(id, port);
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+}
+
+function readOnce(id: number, port: Port): { ok: boolean; bytes: number } {
   let total = 0;
   for (let i = 0; i < BURST_READS; i++) {
     let bytesRead: number;
@@ -130,6 +146,7 @@ parentPort?.on("message", (request: ReaderRequest) => {
         coalesceMs: request.coalesceMs,
         coalescing: true,
         holds: 0,
+        purges: 0,
         next: performance.now(),
         lastBytes: performance.now(),
       });
@@ -145,22 +162,26 @@ parentPort?.on("message", (request: ReaderRequest) => {
       if (port) {
         if (request.drain && port.holds === 0) readPort(request.id, port);
         const still = ports.get(request.id);
-        if (still) still.holds++;
+        if (still) {
+          still.holds++;
+          if (!request.drain) still.purges++;
+        }
       }
       post({ type: "held", id: request.id, token: request.token });
       break;
     case "resume":
       if (port) {
         port.holds = Math.max(0, port.holds - 1);
+        if (!request.drain) port.purges = Math.max(0, port.purges - 1);
         port.next = performance.now();
       }
       break;
     case "stop":
-      // The kernel drops what the tty holds when the descriptor closes, so it is read first, but not while held: a
-      // purge's helper may have made the descriptor blocking, and a read would then wait for the board's next byte
-      // with every other tty unread. A rate change reads the tty before it holds it.
+      // The kernel drops what the tty holds when the descriptor closes, so it is read first, also during a rate
+      // change, but not during a purge: its helper may have made the descriptor blocking, and a read would then wait
+      // for the board's next byte with every other tty unread.
       if (port) {
-        if (port.holds === 0) readPort(request.id, port);
+        if (port.purges === 0) readPort(request.id, port);
         ports.delete(request.id);
       }
       post({ type: "stopped", id: request.id, token: request.token });

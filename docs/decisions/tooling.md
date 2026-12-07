@@ -144,6 +144,14 @@ Plan U20 asks for prereleases only before 1.0 (`0.x.y-…` image tags, no `X`, `
 
 **Rejected:** semver prerelease versions such as `0.1.0-alpha.1`, because the suffix says nothing a `0.x` version does not, and every version comparison, the client range among them, would have to order prerelease parts. **Rejected:** pushing the floating tags with the exact one, because `latest` would then move before the release is published.
 
+## M3 closes on its checks, not on a 1.0 release
+
+Status: decided (#35)
+
+Plan U35 ended M3 with the 1.0 release ("Release 1.0 is tagged after the checklist and the performance test pass"), and the spec's release plan says "Release 1.0 after M3". The owner chooses each version ([above](#a-release-starts-from-the-version-the-owner-enters)), the next release is 0.2.0, and 1.0 has no date. So U35, and with it M3, closes when the seven-board recording test and the hardware checks of M1 to M3 pass on the Raspberry Pi; which release becomes 1.0 is the owner's choice, made outside any unit. Until then releases stay `0.x` prereleases ([above](#releases-before-10-are-prereleases-tagged-with-their-exact-version)).
+
+**Rejected:** keeping U35 open until 1.0, because a unit whose work is done would wait for a choice that is not part of it. **Rejected:** releasing the next version as 1.0.0 to close the unit, because the version would then follow from the plan rather than from the owner.
+
 ## The reference compose file takes BOARDYARD_INSECURE_OPEN from .env and refuses to start without it
 
 Status: superseded (#21, #23)

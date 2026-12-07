@@ -5,7 +5,7 @@ A zero-configuration farm of ESP dev boards on a Raspberry Pi. Plug boards into 
 It is built for AI coding agents and test scripts first: the `by` CLI and its MCP server cover leasing, flashing and serial access, every command that returns data answers in JSON with `--json`, and nothing ever prompts. A web UI lets the owner run the farm.
 
 > [!NOTE]
-> Versions before 1.0 are prereleases. 1.0 is the first release meant for running a farm: the checks on real boards that close each milestone, M1 to M3, are in [the hardware checklist](docs/guides/hardware-checklist.md#results).
+> Versions before 1.0 are prereleases. The checks on real boards that close each milestone, M1 to M3, are in [the hardware checklist](docs/guides/hardware-checklist.md#results).
 
 ## What it does
 

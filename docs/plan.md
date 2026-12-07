@@ -25,7 +25,7 @@ execution: code
 
 ### Summary
 
-This plan builds boardyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `by` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
+This plan builds boardyard v1 through release 1.0 (superseded in part: it ends with M3, and which release becomes 1.0 is the owner's choice; see [the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release)): hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `by` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
 
 ### Problem Frame
 

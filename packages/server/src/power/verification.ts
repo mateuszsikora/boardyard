@@ -4,10 +4,10 @@
 // counting means VBUS kept flowing (the hub only dropped the data lines), so the slot gets verdict `none`; an uptime
 // that started over means the board lost power, so the slot gets `per-port` and the `uhubctl` backend, or `ganged`
 // when boards in other ports of the hub went away meanwhile. One slot per hub is tested, and the hub's other slots
-// take its verdict: on a hub that keeps VBUS on, a board whose USB bridge does not reconnect without a power cut stays
-// away after its test until it is plugged in again. A test runs only while nothing under the hub is busy, and holds
-// every board under it meanwhile, since a hub that switches its ports together cuts them all. Documented in
-// docs/features/power-technical.md.
+// take its verdict: on a hub that keeps VBUS on, a board that does not reconnect after its port comes back on (an
+// ESP32 on a CH340 on a faulty USB cable did) stays away until it is plugged in again. A test runs only while nothing
+// under the hub is busy, and holds every board under it meanwhile, since a hub that switches its ports together cuts
+// them all. Documented in docs/features/power-technical.md.
 
 import { BoardyardError, type InterfaceType, type PowerVerdict, type SlotPower } from "@boardyard/shared";
 import { eq } from "drizzle-orm";

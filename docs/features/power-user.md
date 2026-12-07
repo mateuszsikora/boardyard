@@ -30,6 +30,6 @@ The farm finds out by itself whether switching a slot's port off cuts the board'
 | `per-port` | `per port` | The port cuts power: boards in it get `capabilities.power`. |
 | `ganged` | `ganged` | Switching the port off cut other ports too, so the farm does not switch it. |
 
-On a hub that cannot cut power, a board whose USB bridge needs a power cut to reconnect can stay `offline` after its test: unplug it and plug it in again. The server's log then says `power verification: no more automatic tests on hub <hub>; if <board> stays offline, plug it in again`, and it tests no other board of that hub on its own. On this project's farm that was a faulty USB cable: an ESP32 on a CH340 that stayed away came back at once after the same test on a good one.
+On a hub that cannot cut power, a board that does not reconnect after its test, for example on a worn USB cable or connector, stays `offline`: check its cable, then unplug the board and plug it in again. The server's log then says `power verification: no more automatic tests on hub <hub>; if <board> stays offline, plug it in again`, and it tests no other board of that hub on its own.
 
 To test a slot again, for example after moving another hub to its place, click **Check again** in Settings, or send `POST /api/v1/slots/<slot>/power/verify` as the owner. The slot needs a free ESP board with the idle firmware in it. The answer is `202` with the slot back at `unverified`; the result follows as a `slot.power` event. A server without uhubctl answers `capability_missing`.

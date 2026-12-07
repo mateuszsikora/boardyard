@@ -109,10 +109,11 @@ function unplugged<B extends Board>(board: B): B {
 }
 
 /**
- * Writes one event into the cache. Board events patch the cached board list (a board the list does not hold, a
- * status to or from `leased`, whose holder the event does not carry, and a list being fetched ask for a refetch
- * too); events that change what the list shows in ways an event does not carry (a lease that ended, a
- * ticket, power, a slot's power verdict, interfaces, flash health) ask for a refetch; the rest change nothing the UI caches.
+ * Writes one event into the cache. Board events patch the cached board list and the board's cached detail (a board
+ * the list does not hold, a status to or from `leased`, whose holder the event does not carry, and a list being
+ * fetched ask for a refetch too; a lease does so on a cached detail without the list as well); events that change
+ * what the list shows in ways an event does not carry (a lease that ended, a ticket, power, a slot's power verdict,
+ * interfaces, flash health) ask for a refetch; the rest change nothing the UI caches.
  */
 export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied {
   switch (event.type) {

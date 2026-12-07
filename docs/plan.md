@@ -25,7 +25,7 @@ execution: code
 
 ### Summary
 
-This plan builds boardyard v1 through release 1.0: hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `by` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
+This plan builds boardyard v1 through release 1.0 (superseded in part: it ends with M3, and which release becomes 1.0 is the owner's choice; see [the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release)): hotplug detection and identification of ESP and generic serial boards, leases with a persistent FIFO queue, a native-like RFC2217 tunnel, server-side flash and capture, post-lease cleanup with idle firmware, power actions that keep the lease (an RTS-emulated cycle in v1, real per-port power after 1.0), a single-user web UI with API tokens, and a `by` CLI and MCP server for agents. WiFi AP, Bluetooth, JTAG, virtual boards, and webhooks are roadmap only.
 
 ### Problem Frame
 
@@ -129,7 +129,7 @@ Existing farms (labgrid, Jumpstarter, PlatformIO Remote) cover leasing and remot
 
 - M1: `by run --chip <chip> fw.bin --capture 10s` works from a laptop against the RPi for esp32, esp32s3, esp32c3, and esp32c6, and the CI end-to-end suite passes against esp32sim.
 - M2: a stranger can follow the install guide (linked from the README) to install the container, create the account, generate a token, and lease a board without editing any file.
-- M3 / 1.0: an agent driven only through the MCP server can acquire, flash, read serial, open a tunnel for esptool, and release, and the 7-board 921600 baud recording test passes on the RPi.
+- M3: an agent driven only through the MCP server can acquire, flash, read serial, open a tunnel for esptool, and release, and the 7-board 921600 baud recording test passes on the RPi. (superseded in part: this criterion was "M3 / 1.0"; M3 no longer waits for the 1.0 release, see [the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release))
 
 ### Scope Boundaries
 
@@ -1561,9 +1561,9 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 ### U35. 1.0 hardening and performance
 
-**Goal:** The 7-board 921600 baud recording test, the M3 hardware checks plus a regression pass of the M1 and M2 checklists, and the 1.0 release.
+**Goal:** The 7-board 921600 baud recording test, and the M3 hardware checks plus a regression pass of the M1 and M2 checklists. (superseded in part: the goal included the 1.0 release, which is now the owner's choice outside this unit; see [the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release))
 
-**Requirements:** R32, Success Criteria (M3 / 1.0)
+**Requirements:** R32, Success Criteria (M3)
 
 **Dependencies:** U34
 
@@ -1579,7 +1579,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Integration: 30 minutes at 921600 on seven boards produce logs with no missing counter values.
 - Integration: the full M1 to M3 hardware checklist passes on the RPi.
 
-**Verification:** Release 1.0 is tagged after the checklist and the performance test pass.
+**Verification:** The checklist and the performance test pass on the RPi. (superseded in part: it was "Release 1.0 is tagged after the checklist and the performance test pass"; see [the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release))
 
 ### Post-1.0: not scheduled
 
@@ -1647,7 +1647,7 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 - **Per unit:** its test scenarios exist and pass, its Verification outcome is observed, and it cites the R and KTD IDs it implements in its PR description.
 - **M1 done:** U1 to U21 and U36 merged, the M1 success criterion met on all four chips, M1 checklist recorded.
 - **M2 done:** U22 to U31 merged (U29 excluded, post-1.0), a fresh install by the install guide works without editing files, M2 checklist recorded.
-- **M3 / 1.0 done:** U32 to U35 merged, the MCP-only agent scenario passes in CI, the performance test passes, 1.0 tagged.
+- **M3 done:** U32 to U35 merged, the MCP-only agent scenario passes in CI, the performance test passes, M3 checklist recorded. 1.0 is tagged when the owner chooses ([the decision](decisions/tooling.md#m3-closes-on-its-checks-not-on-a-10-release)).
 
 ---
 

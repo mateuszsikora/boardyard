@@ -98,3 +98,10 @@ The Boards, Board and Sessions views count down `hardExpiresAt` (or `until` for 
 
 **Rejected:** an event for every activity write, because it would add an event every 30 s per active lease for a number the owner rarely needs to the second. **Rejected:** refetching the leases on a timer, which the live layer's decision rules out.
 
+## On a phone a table's rows become cards, from the same markup
+
+Status: decided
+
+Below `md` (768 px) the tables of the Queue, Sessions and Tokens views, the power per slot in Settings and a board's recent leases show each row as a card: each cell is a line with its column's name, from the cell's `data-label`, and its value, and the actions take a line of their own. A rule of `src/index.css` on the class `stacked-table`, inside `@media (width < 48rem)`, does it, so the table stays one piece of markup, from `md` up nothing changes, and a test can check that every cell names its column. The header is only visually hidden, but WebKit drops a table's semantics once its elements are blocks, so on an iPhone a screen reader does not read the cards as a table; it reads each value after its column's name, from the `::before`. These tables have 7 or 8 columns, and their action (Remove, Revoke, Check again, Download log) is in the last one, as are the log buttons of Sessions (Boards and logs): scrolled sideways, a phone showed two or three columns, broke the names at every hyphen, and kept the button off the screen. The interfaces of a board, 5 short technical columns, keep their table and scroll sideways inside their section.
+
+**Rejected:** a scrolling container for every table, which leaves the actions out of view. **Rejected:** a second, card markup next to the table, shown below `md` and hidden from it, which doubles every row in the DOM, so that each of its selectors (`data-ticket`, `data-token`, `data-slot-id`) finds two elements and the two copies can drift apart.

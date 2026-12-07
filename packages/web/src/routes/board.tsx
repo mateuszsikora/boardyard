@@ -166,8 +166,8 @@ function DetailsSection({ board }: { board: Board }) {
         ]}
       />
       {board.interfaces.length === 0 ? null : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+        <div className="relative overflow-x-auto">
+          <table className="w-full text-xs max-lg:whitespace-nowrap">
             <thead className="text-left text-muted-foreground">
               <tr>
                 <th className="py-1 pr-3 font-medium">Interface</th>
@@ -266,8 +266,8 @@ function HistorySection({ board }: { board: BoardDetail }) {
       {board.recentLeases.length === 0 ? (
         <p className="text-sm text-muted-foreground">No lease yet.</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div className="relative overflow-x-auto">
+          <table className="stacked-table w-full text-sm">
             <thead className="text-left text-muted-foreground">
               <tr>
                 <th className="py-1 pr-3 font-medium">Lease</th>
@@ -284,12 +284,24 @@ function HistorySection({ board }: { board: BoardDetail }) {
             <tbody>
               {board.recentLeases.map((entry) => (
                 <tr key={entry.leaseId} className="border-t">
-                  <td className="py-1 pr-3 font-mono text-xs">{entry.leaseId}</td>
-                  <td className="py-1 pr-3">{formatOwner(entry.owner)}</td>
-                  <td className="py-1 pr-3">{entry.mode}</td>
-                  <td className="py-1 pr-3">{formatTime(entry.createdAt)}</td>
-                  <td className="py-1 pr-3">{entry.endedAt === null ? "active" : formatTime(entry.endedAt)}</td>
-                  <td className="py-1 pr-3">{entry.endReason ?? "–"}</td>
+                  <td data-label="Lease" className="py-1 pr-3 font-mono text-xs">
+                    {entry.leaseId}
+                  </td>
+                  <td data-label="Owner" className="py-1 pr-3">
+                    {formatOwner(entry.owner)}
+                  </td>
+                  <td data-label="Mode" className="py-1 pr-3">
+                    {entry.mode}
+                  </td>
+                  <td data-label="Started" className="py-1 pr-3">
+                    {formatTime(entry.createdAt)}
+                  </td>
+                  <td data-label="Ended" className="py-1 pr-3">
+                    {entry.endedAt === null ? "active" : formatTime(entry.endedAt)}
+                  </td>
+                  <td data-label="End reason" className="py-1 pr-3">
+                    {entry.endReason ?? "–"}
+                  </td>
                   <td className="py-1">
                     <DownloadLogButton leaseId={entry.leaseId} boardId={board.id} />
                   </td>
@@ -332,7 +344,7 @@ export function BoardPage({
                   <span className="text-sm text-muted-foreground">{board.unavailableReason.message}</span>
                 )}
               </header>
-              <div className="grid gap-6 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <LeaseSection board={board} now={now} />
                 <ActionsSection board={board} />
                 <Section title="Where it is" className="lg:col-span-2">

@@ -5,11 +5,14 @@
 import type {
   Board,
   BoardDetail,
+  BoardLeaseHistoryEntry,
   BoardSettings,
   FarmEvent,
   HostStatus,
+  Lease,
   Notification,
   Slot,
+  Ticket,
   Token,
 } from "@boardyard/shared";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -151,6 +154,77 @@ const TOKEN: Token = {
   activeLeases: ["l-1", "l-2"],
 };
 
+const TICKET: Ticket = {
+  id: "tk-1",
+  state: "waiting",
+  owner: { kind: "token", name: "ci-runner" },
+  items: [{ chip: "esp32c6", tags: ["psram"] }],
+  mode: "normal",
+  idleTimeout: 600,
+  until: null,
+  label: "nightly",
+  createdAt: NOW,
+  position: 1,
+  heartbeatExpiresAt: "2099-01-01T00:00:00.000Z",
+  leaseId: null,
+  ended: null,
+};
+
+const ENDED_LEASE: Lease = {
+  id: "l-0",
+  state: "ended",
+  mode: "normal",
+  owner: { kind: "token", name: "laptop-claude" },
+  label: null,
+  note: null,
+  createdAt: NOW,
+  claimedAt: NOW,
+  idleTimeout: 600,
+  idleExpiresAt: null,
+  hardExpiresAt: null,
+  until: null,
+  items: [
+    {
+      board: {
+        id: LEASED.id,
+        family: LEASED.family,
+        chip: LEASED.chip,
+        slot: LEASED.slot,
+        interfaces: LEASED.interfaces,
+        recoverable: LEASED.recoverable,
+        capabilities: LEASED.capabilities,
+        tags: LEASED.tags,
+      },
+      selector: { chip: "esp32c6" },
+      interface: "usb-serial-jtag",
+      tunnelConnected: false,
+      logCursor: "c_0",
+    },
+  ],
+  operation: null,
+  ended: { reason: "revoked_by_user", detail: "token_expired", boardId: null, at: NOW },
+};
+
+/** A long lease still running: its Ended cell holds the state and the End button. */
+const LONG_LEASE: Lease = {
+  ...ENDED_LEASE,
+  id: "l-long",
+  state: "active",
+  mode: "long",
+  owner: { kind: "token", name: "soak-runner" },
+  until: "2099-01-01T00:00:00.000Z",
+  ended: null,
+};
+
+const HISTORY: BoardLeaseHistoryEntry = {
+  leaseId: "l-0",
+  owner: { kind: "token", name: "laptop-claude" },
+  mode: "normal",
+  createdAt: NOW,
+  endedAt: NOW,
+  endReason: "revoked_by_user",
+};
+
 type Request = { method: string; path: string; body: unknown };
 
 function defaultSettings(boardId: string): BoardSettings {
@@ -235,12 +309,14 @@ function fakeFarm() {
       return json(200, found);
     }
     if (path === "/api/v1/slots") return json(200, { slots: state.slots });
+    if (path === "/api/v1/tickets") return json(200, { tickets: [TICKET] });
+    if (path === "/api/v1/leases") return json(200, { leases: [ENDED_LEASE, LONG_LEASE] });
     const detail = /^\/api\/v1\/boards\/([^/]+)$/.exec(path);
     if (detail) {
       const found = state.boards.find((each) => each.id === detail[1]);
       return found === undefined
         ? json(404, { error: { code: "not_found", message: `No board ${detail[1]}.`, retryable: false, hint: "" } })
-        : json(200, { ...found, recentLeases: [] } satisfies BoardDetail);
+        : json(200, { ...found, recentLeases: [HISTORY] } satisfies BoardDetail);
     }
     const release = /^\/api\/v1\/leases\/([^/]+)\/force-release$/.exec(path);
     if (release && method === "POST") {
@@ -966,6 +1042,47 @@ describe("the Tokens view", () => {
     await click(button(dialog, "Revoke"));
     await until(() => page.farm.state.requests.some((each) => each.method === "DELETE"));
     expect(page.farm.state.requests.find((each) => each.method === "DELETE")?.path).toBe("/api/v1/tokens/t-1");
+  });
+});
+
+describe("the tables that turn into cards on a phone", () => {
+  // Below md, index.css shows each row of a stacked-table as a card, each cell under its column's name from its
+  // data-label (jsdom has no layout, so this checks what the cards are made of, not the breakpoint).
+  it.each([
+    ["/queue", "Token", "ci-runner"],
+    ["/sessions", "End reason", "revoked_by_user (token_expired)"],
+    ["/tokens", "Name", "laptop-claude"],
+    ["/settings", "Hub, port", "1-1, port 1"],
+    ["/boards/c6-a1b2c3", "End reason", "revoked_by_user"],
+  ])("%s names every cell after its column, and leaves only the actions unnamed", async (path, label, value) => {
+    const page = await render(path);
+    await until(() => page.container.querySelector("table.stacked-table tbody td") !== null);
+    const cells: HTMLTableCellElement[] = [];
+    for (const table of page.container.querySelectorAll("table.stacked-table")) {
+      const headers = [...table.querySelectorAll("thead th")];
+      for (const row of table.querySelectorAll("tbody tr")) {
+        const rowCells = [...row.querySelectorAll<HTMLTableCellElement>(":scope > td")];
+        expect(rowCells).toHaveLength(headers.length);
+        rowCells.forEach((cell, index) => {
+          const header = headers[index] as HTMLTableCellElement;
+          if (header.querySelector(".sr-only") !== null) {
+            expect(cell.dataset.label).toBeUndefined();
+            return;
+          }
+          expect(cell.dataset.label).toBe(header.textContent);
+          // One child, so the value stays beside its name in the card's two columns.
+          expect(cell.childNodes.length).toBeLessThanOrEqual(1);
+          cells.push(cell);
+        });
+      }
+    }
+    expect(cells.filter((cell) => cell.dataset.label === label).map((cell) => cell.textContent)).toContain(value);
+    if (path === "/sessions") {
+      // The most involved cell: an active long lease's state with its End button, still one child.
+      const ended = page.container.querySelector('[data-mode="long"] td[data-label="Ended"]');
+      expect(ended?.childNodes.length).toBe(1);
+      expect(ended?.querySelector("button")?.textContent).toBe("End");
+    }
   });
 });
 

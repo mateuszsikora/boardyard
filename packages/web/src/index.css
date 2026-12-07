@@ -109,3 +109,52 @@
     @apply bg-background text-foreground antialiased;
   }
 }
+
+/* A table with the class stacked-table shows each row as a card below the md breakpoint (48rem, 768 px): its header
+   is visually hidden (WebKit drops the table semantics of elements made blocks, so a screen reader on iOS reads each
+   value after its column's name from ::before), and each cell is a line of its column's name, from the cell's data-label,
+   and its value; a cell without data-label (the actions) takes the line on its own. A labelled cell holds one
+   element or one text: each further child would become a grid item of its own and wrap under the name. From md on, nothing here applies
+   and the table is a table. Outside any layer, so it wins over the cells' padding and alignment utilities. The
+   table's scroll container is `relative`, so the hidden header stays inside it. */
+@media (width < 48rem) {
+  .stacked-table,
+  .stacked-table > tbody,
+  .stacked-table > tbody > tr {
+    display: block;
+  }
+  .stacked-table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .stacked-table > tbody > tr {
+    padding-block: 0.5rem;
+  }
+  .stacked-table > tbody > tr:first-child {
+    border-top-width: 0;
+  }
+  .stacked-table > tbody > tr > td {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    column-gap: 0.75rem;
+    align-items: baseline;
+    justify-items: start;
+    padding-block: 0.25rem;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+  .stacked-table > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    color: var(--color-muted-foreground);
+    font-family: var(--default-font-family);
+    font-size: var(--text-sm);
+  }
+  .stacked-table > tbody > tr > td:not([data-label]) {
+    display: block;
+    padding-top: 0.5rem;
+  }
+}

@@ -291,7 +291,7 @@ function SettingsForm({ board, settings }: { board: Board; settings: BoardSettin
           id={id("cleanup")}
           value={cleanup}
           onChange={(event) => setCleanup(event.target.value as CleanupSetting)}
-          className="h-9 rounded-md border bg-background px-2 text-sm"
+          className="h-9 min-w-0 rounded-md border bg-background px-2 text-sm"
         >
           <option value="full">Full: erase and idle firmware</option>
           <option value="reset">Reset only: faster, the board keeps the agent's firmware</option>
@@ -304,7 +304,7 @@ function SettingsForm({ board, settings }: { board: Board; settings: BoardSettin
             id={id("led")}
             value={led.kind}
             onChange={(event) => setLed({ kind: event.target.value as LedKind, pin: led.pin })}
-            className="h-9 rounded-md border bg-background px-2 text-sm"
+            className="h-9 min-w-0 rounded-md border bg-background px-2 text-sm"
           >
             <option value="auto">auto: the DevKit default</option>
             <option value="none">none: never blink</option>

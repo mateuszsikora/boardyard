@@ -56,9 +56,13 @@ function SessionRow({ lease, now }: { lease: Lease; now: number }) {
       data-lease={lease.id}
       data-mode={lease.mode}
     >
-      <td className="px-4 py-2 font-mono text-xs">{lease.id}</td>
-      <td className="px-4 py-2">{formatOwner(lease.owner)}</td>
-      <td className="px-4 py-2">
+      <td data-label="Lease" className="px-4 py-2 font-mono text-xs">
+        {lease.id}
+      </td>
+      <td data-label="Owner" className="px-4 py-2">
+        {formatOwner(lease.owner)}
+      </td>
+      <td data-label="Mode" className="px-4 py-2">
         {long ? (
           <span className="rounded bg-amber-200 px-1.5 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-800 dark:text-amber-50">
             long
@@ -67,9 +71,13 @@ function SessionRow({ lease, now }: { lease: Lease; now: number }) {
           lease.mode
         )}
       </td>
-      <td className="px-4 py-2">{lease.label ?? "–"}</td>
-      <td className="px-4 py-2">{formatTime(lease.createdAt)}</td>
-      <td className="px-4 py-2">
+      <td data-label="Label" className="px-4 py-2">
+        {lease.label ?? "–"}
+      </td>
+      <td data-label="Started" className="px-4 py-2">
+        {formatTime(lease.createdAt)}
+      </td>
+      <td data-label="Ended" className="px-4 py-2">
         {lease.ended === null ? (
           <div className="grid justify-items-start gap-1">
             <span className="tabular-nums">
@@ -86,19 +94,19 @@ function SessionRow({ lease, now }: { lease: Lease; now: number }) {
           formatTime(lease.ended.at)
         )}
       </td>
-      <td className="px-4 py-2" data-field="end-reason">
+      <td data-label="End reason" className="px-4 py-2" data-field="end-reason">
         {lease.ended === null ? (
           "–"
         ) : (
-          <>
+          <span>
             <code>{lease.ended.reason}</code>
             {lease.ended.detail === null ? null : (
               <span className="text-muted-foreground"> ({lease.ended.detail})</span>
             )}
-          </>
+          </span>
         )}
       </td>
-      <td className="px-4 py-2">
+      <td data-label="Boards and logs" className="px-4 py-2">
         <ul className="grid gap-1">
           {lease.items.map((item) => (
             <li key={item.board.id} className="flex items-center gap-2">
@@ -129,8 +137,8 @@ export function SessionsPage() {
       </div>
       <QueryState query={leases} isEmpty={(list) => list.leases.length === 0} empty="No lease yet.">
         {(list) => (
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-sm">
+          <div className="relative overflow-x-auto rounded-lg border">
+            <table className="stacked-table w-full text-sm">
               <thead className="bg-muted/50 text-left text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2 font-medium">Lease</th>

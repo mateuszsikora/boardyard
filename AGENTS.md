@@ -21,6 +21,7 @@ Read `docs/decisions/README.md` and the Key Decisions and Key Technical Decision
 - Test files, and bumps of an Action, a dependency or a package version, need no documentation.
 - Verify with `node scripts/check-docs.ts` (or `pnpm docs:check`) before you finish. CI runs the same check on every pull request and every push to `main`.
 - In review, a behaviour change without its documentation is a Major finding, and a document that says something untrue of the code is too.
+- A change to what an agent using the farm can do or must know (a `by` command or flag, a `by mcp` tool, a lease or error rule) also updates the agent instructions: the section "Using a boardyard farm" of `docs/guides/agent-instructions.md` and `GUIDE` in `packages/cli/src/guide.ts`, which `by guide` prints to agents in other projects. `node --test test/e2e/parity.test.ts` fails when the two differ. The skill `skills/boardyard/SKILL.md` only sends agents to `by guide` and changes only with its description.
 
 | You changed | You must also update | Rule |
 |---|---|---|

@@ -103,7 +103,7 @@ Before you finish a change or push it, run only the checks that cover what the b
 | `packages/cli/` | `pnpm --filter @boardyard/server --filter @boardyard/cli typecheck` (`test/e2e/`, which the server's `tsconfig.json` type-checks, imports `packages/cli/src/`) and `pnpm exec vitest run --project @boardyard/cli` |
 | `packages/web/` | `pnpm --filter @boardyard/web typecheck`, `pnpm exec vitest run --project @boardyard/web` and `pnpm --filter @boardyard/web build` |
 | `test/e2e/`, `test/smoke/`, `test/perf/` | `pnpm --filter @boardyard/server typecheck` (the server's `tsconfig.json` includes them); `node --test test/perf/*.test.ts` for `test/perf/`; `pnpm test:e2e` and `pnpm test:smoke` when esp32sim or a built image is at hand |
-| `packages/shared/src/operations.ts`, `packages/shared/src/errors.ts`, the commands of `packages/cli/src/main.ts` or the tools of `packages/cli/src/mcp/`, `docs/guides/agent-instructions.md`, `skills/boardyard/` | `node --test test/e2e/parity.test.ts`, which needs no simulator |
+| `packages/shared/src/operations.ts`, `packages/shared/src/errors.ts`, the commands of `packages/cli/src/main.ts` or the tools of `packages/cli/src/mcp/`, `packages/cli/src/guide.ts`, `docs/guides/agent-instructions.md`, `skills/boardyard/` | `node --test test/e2e/parity.test.ts`, which needs no simulator |
 | `scripts/` | `pnpm exec tsc -p tsconfig.json` and `pnpm test:docs` |
 | `.github/workflows/` | `actionlint .github/workflows/<file>` if actionlint is installed |
 | `firmware/`, `docker/`, `docker-compose.yml` | nothing beyond the first row: they need Docker, and CI's `firmware` and `image` jobs build them and run the container smoke test. With a local image, `BOARDYARD_IMAGE=<image> pnpm test:smoke` |

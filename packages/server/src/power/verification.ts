@@ -92,7 +92,8 @@ type Reading = { heartbeat: IdleHeartbeat; at: number };
 
 /**
  * Which board a hub is tested under first: a chip's own USB-Serial/JTAG reconnects after the port comes back on
- * whether or not it lost power, while a UART bridge that kept power may not reconnect until it is plugged in again.
+ * whether or not it lost power, while a UART bridge depends on its own USB chip and cable to come back (one did not on
+ * a faulty cable).
  */
 const INTERFACE_RANK: Record<InterfaceType, number> = { "usb-serial-jtag": 0, "usb-cdc": 1, uart: 2 };
 

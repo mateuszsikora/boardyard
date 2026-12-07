@@ -208,9 +208,9 @@ by skill install --dir .claude/skills     # this project only
 by skill install --dir <skills directory> # another agent's skills directory
 ```
 
-`--dir` names the skills directory; a relative path starts in the current directory. The skill's description tells the agent to load it when a task needs an ESP board, a flash, a boot log, esptool or idf.py against real hardware, or a boardyard lease, and its body tells the agent to run `by guide`. `by guide` prints the instructions built into the installed `by` ([agent instructions](../guides/agent-instructions.md)): how to choose, lease, flash and release a board, keep a lease alive, read its output, and which errors not to retry. So updating `by` updates what the agent reads, and the skill itself does not change.
+`--dir` names the skills directory; a relative path starts in the current directory. The skill's description tells the agent to load it when a task needs an ESP board, a flash, a boot log, esptool or idf.py against real hardware, or a boardyard lease, and its body tells the agent to run `by guide`. `by guide` prints the instructions built into the installed `by` ([agent instructions](../guides/agent-instructions.md)): how to choose, lease, flash and release a board, keep a lease alive, read its output, and which errors not to retry. So updating `by` updates what the agent reads. The skill itself changes only when a new `by` changes its description; run `by skill install` again after updating `by` to get it.
 
-Running `by skill install` again reports `The boardyard skill in <path> is up to date.` When the directory already holds another `boardyard/SKILL.md`, such as a copy of the full instructions from an older boardyard, it exits 2 with `<path> already holds another boardyard skill; by skill install replaces it only with --force.`; `--force` replaces it. With `--json` it prints `{"path", "status"}`, where `status` is `installed`, `unchanged` or `replaced`, and `by guide --json` prints `{"version", "guide"}`.
+Running `by skill install` again reports `The boardyard skill in <path> is up to date.`, or, when an older `by` wrote the skill, `Updated the boardyard skill in <path> to the one of this by.` When the directory holds a `boardyard/SKILL.md` that `by skill install` did not write, such as a copy of the full instructions from an older boardyard, it exits 2 with `<path> holds a SKILL.md that by skill install did not write; it replaces it only with --force.`; `--force` replaces it. When `boardyard` or its `SKILL.md` is a symbolic link, for example into a checkout of this repository, it exits 2 with `<link> is a symbolic link to <target>; by skill install does not write through it.`, also with `--force`. With `--json` it prints `{"path", "status"}`, where `status` is `installed`, `unchanged`, `updated` or `replaced`, and `by guide --json` prints `{"version", "guide"}`.
 
 ## Output and exit codes
 
@@ -233,7 +233,7 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 |---|---|
 | 0 | the command did what it was asked |
 | 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error |
-| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force` or cannot write) |
+| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, or a skill it cannot write) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
 | 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, and `attach`, `monitor` or `exec` when the lease ends under them) |

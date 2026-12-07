@@ -1,8 +1,8 @@
 // The parity tests of the agent surfaces (plan U34, R22 to R25, KTD13, KTD17, KTD19): every agent-scoped operation of
 // the registry is exposed by a `by` command and a `by mcp` tool, or excluded from one with a reason; every error code
 // has a `by` exit code and comes out of `by mcp` as a tool error with the API's error body; `by guide` repeats the
-// agent instructions word for word, and the boardyard skill is the one `by skill install` writes. Nothing here needs esp32sim, so CI runs it in its `checks` job too:
-// `node --test test/e2e/parity.test.ts`.
+// agent instructions word for word, and the boardyard skill is the one `by skill install` writes. Nothing here needs
+// esp32sim, so CI runs it in its `checks` job too: `node --test test/e2e/parity.test.ts`.
 // Documented in docs/guides/agent-instructions.md and docs/features/sim-boards-technical.md#end-to-end-test.
 
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "../../packages/cli/src/client.ts";
 import type { Context } from "../../packages/cli/src/context.ts";
-import { GUIDE, SKILL } from "../../packages/cli/src/guide.ts";
+import { GUIDE, SKILL, SKILL_DESCRIPTION, SKILL_MARKER } from "../../packages/cli/src/guide.ts";
 import { CLIENT_VERSION, COMMANDS, main } from "../../packages/cli/src/main.ts";
 import { createMcpServer, TOOLS } from "../../packages/cli/src/mcp/server.ts";
 import { Output } from "../../packages/cli/src/output.ts";
@@ -380,9 +380,13 @@ describe("agent instructions", () => {
   test("skills/boardyard/SKILL.md is the skill by skill install writes", async () => {
     const skill = await readFile(SKILL_FILE, "utf8");
     assert.equal(skill, SKILL, "skills/boardyard/SKILL.md must equal SKILL in packages/cli/src/guide.ts");
+    const frontmatter = /^---\nname: boardyard\ndescription: ([^\n]+)\n---\n\n/.exec(skill);
+    assert.ok(frontmatter, "skills/boardyard/SKILL.md starts with front matter that has a name and a description");
+    // A JSON string is a YAML double-quoted scalar, so the description stays valid whatever it says.
+    assert.equal(JSON.parse(frontmatter[1] ?? ""), SKILL_DESCRIPTION);
     assert.ok(
-      /^---\nname: boardyard\ndescription: [^\n]+\n---\n\n/.test(skill),
-      "skills/boardyard/SKILL.md starts with front matter that has a name and a description",
+      skill.endsWith(`${SKILL_MARKER}\n`),
+      "the skill ends with SKILL_MARKER, by which by skill install knows it",
     );
     assert.match(skill, /`by guide`/);
   });

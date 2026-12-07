@@ -27,12 +27,21 @@ export const SKILL_DESCRIPTION =
   "Lease, flash and read the serial output of real ESP dev boards on a shared boardyard farm with the by CLI or the by mcp tools. Use when a task needs an ESP32 board, a flash, a boot log, esptool or idf.py against real hardware, or a boardyard lease.";
 
 /**
+ * The last line of every skill `by skill install` writes. A SKILL.md that has it was written by some version of `by`,
+ * so a later `by skill install` replaces it without `--force`.
+ */
+export const SKILL_MARKER =
+  "<!-- Written by by skill install, which replaces this file with the skill of the by it comes with. -->";
+
+/**
  * The boardyard skill: front matter and a short body that sends the agent to `by guide`, so the instructions it
- * reads are always those of the `by` it has, and updating `by` never needs a new skill.
+ * reads are always those of the `by` it has, and only a new description needs a new skill. The description is
+ * written as a JSON string, which YAML reads as a double-quoted scalar, so a colon or `#` in it cannot break the
+ * front matter.
  */
 export const SKILL = `---
 name: boardyard
-description: ${SKILL_DESCRIPTION}
+description: ${JSON.stringify(SKILL_DESCRIPTION)}
 ---
 
 ## Using a boardyard farm
@@ -40,4 +49,6 @@ description: ${SKILL_DESCRIPTION}
 Run \`by guide\` and follow what it prints before you use the farm. It prints the instructions for the installed \`by\`: how to choose, lease, flash and release a board, keep a lease alive, read its serial output, and which errors not to retry, with the \`by\` commands and the \`by mcp\` tools. Read them again in each session: they change when \`by\` is updated. \`by guide\` needs neither the server nor a token.
 
 If the shell cannot find \`by\`, it is not installed on this machine or not on the \`PATH\`: tell the user instead of guessing commands.
+
+${SKILL_MARKER}
 `;

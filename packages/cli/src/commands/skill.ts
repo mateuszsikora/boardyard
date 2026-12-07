@@ -2,12 +2,12 @@
 // `by guide`, into an agent's skills directory (Claude Code's ~/.claude/skills unless --dir names another). Needs no
 // server. Documented in docs/features/cli-user.md and docs/guides/agent-instructions.md.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { BoardyardError } from "@boardyard/shared";
 import { parseCommand, usage } from "../args.ts";
 import type { Command } from "../context.ts";
-import { SKILL } from "../guide.ts";
+import { SKILL, SKILL_MARKER } from "../guide.ts";
 
 const HELP = `Usage: by skill install [--dir DIR] [--force] [--json]
 
@@ -16,14 +16,15 @@ the agent to run by guide. The agent then reads the instructions of the by it ha
 updates them and the skill never needs it. It needs neither the server nor a token.
   --dir DIR   The agent's skills directory (default ~/.claude/skills, Claude Code's); e.g.
               .claude/skills for one project, or another agent's skills directory.
-  --force     Replace a SKILL.md there that differs from this one.
---json prints {"path", "status"}: status is installed, unchanged or replaced.
+  --force     Replace a SKILL.md there that another by skill install did not write.
+A skill an older by wrote is updated without --force. --json prints {"path", "status"}: status is
+installed, unchanged, updated or replaced.
 `;
 
 /** The skills directory of Claude Code, relative to the home directory. */
 export const DEFAULT_SKILLS_DIR = join(".claude", "skills");
 
-export type SkillStatus = "installed" | "unchanged" | "replaced";
+export type SkillStatus = "installed" | "unchanged" | "updated" | "replaced";
 
 /** The text of the file at `path`, or null when there is none. */
 async function existing(path: string): Promise<string | null> {
@@ -42,6 +43,35 @@ function cannotWrite(path: string, error: unknown): BoardyardError {
     hint: "Pass --dir with a skills directory you can write to.",
   });
 }
+
+/**
+ * Refuses to write through a symbolic link at the skill's directory or file: it may lead into a checkout or a
+ * dotfiles repository, whose copy `by` should not change.
+ */
+async function refuseLinks(path: string): Promise<void> {
+  for (const each of [dirname(path), path]) {
+    let link = false;
+    try {
+      link = (await lstat(each)).isSymbolicLink();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw cannotWrite(path, error);
+    }
+    if (link) {
+      throw new BoardyardError("invalid_request", {
+        message: `${each} is a symbolic link to ${await readlink(each)}; by skill install does not write through it.`,
+        hint: "Remove the link, or pass --dir with a skills directory that holds the skill itself.",
+      });
+    }
+  }
+}
+
+const NOTES: Record<SkillStatus, (path: string) => string> = {
+  installed: (path) => `Installed the boardyard skill in ${path}; it tells the agent to run by guide.`,
+  unchanged: (path) => `The boardyard skill in ${path} is up to date.`,
+  updated: (path) => `Updated the boardyard skill in ${path} to the one of this by.`,
+  replaced: (path) => `Replaced ${path} with the boardyard skill; it tells the agent to run by guide.`,
+};
 
 export const skillCommand: Command = {
   name: "skill",
@@ -62,14 +92,22 @@ export const skillCommand: Command = {
       local: async (ctx) => {
         const path = join(resolve(ctx.cwd, dir ?? join(ctx.home, DEFAULT_SKILLS_DIR)), "boardyard", "SKILL.md");
         const before = await existing(path);
-        let status: SkillStatus = before === null ? "installed" : "replaced";
-        if (before === SKILL) status = "unchanged";
-        else if (before !== null && force !== true) {
+        const status: SkillStatus =
+          before === null
+            ? "installed"
+            : before === SKILL
+              ? "unchanged"
+              : before.includes(SKILL_MARKER)
+                ? "updated"
+                : "replaced";
+        if (status === "replaced" && force !== true) {
           throw new BoardyardError("invalid_request", {
-            message: `${path} already holds another boardyard skill; by skill install replaces it only with --force.`,
+            message: `${path} holds a SKILL.md that by skill install did not write; it replaces it only with --force.`,
             hint: "Pass --force to replace it, e.g. a copy of the full instructions from an older boardyard.",
           });
-        } else {
+        }
+        if (status !== "unchanged") {
+          await refuseLinks(path);
           try {
             await mkdir(dirname(path), { recursive: true });
             await writeFile(path, SKILL);
@@ -77,11 +115,7 @@ export const skillCommand: Command = {
             throw cannotWrite(path, error);
           }
         }
-        ctx.out.note(
-          status === "unchanged"
-            ? `The boardyard skill in ${path} is up to date.`
-            : `${status === "installed" ? "Installed" : "Replaced"} the boardyard skill in ${path}; it tells the agent to run by guide.`,
-        );
+        ctx.out.note(NOTES[status](path));
         ctx.out.result({ path, status }, () => `${path}\n`);
         return 0;
       },

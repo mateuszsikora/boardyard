@@ -1,12 +1,12 @@
 // `by guide` and `by skill install`: the agent instructions and the skill that sends the agent to them, both without
 // a server.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import packageJson from "../../package.json" with { type: "json" };
-import { GUIDE, SKILL } from "../../src/guide.ts";
+import { GUIDE, SKILL, SKILL_MARKER } from "../../src/guide.ts";
 import { by, tempDir } from "../helpers.ts";
 
 /** No server listens here: a command that sent a request would fail with server_unreachable. */
@@ -71,7 +71,7 @@ describe("by skill install", () => {
     expect(refused.code).toBe(2);
     expect(JSON.parse(refused.stdout).error.code).toBe("invalid_request");
     expect(refused.stderr).toContain(
-      `${path} already holds another boardyard skill; by skill install replaces it only with --force.`,
+      `${path} holds a SKILL.md that by skill install did not write; it replaces it only with --force.`,
     );
     expect(readFileSync(path, "utf8")).toContain("an old copy");
 
@@ -79,6 +79,36 @@ describe("by skill install", () => {
     expect(forced.code).toBe(0);
     expect(JSON.parse(forced.stdout)).toEqual({ path, status: "replaced" });
     expect(readFileSync(path, "utf8")).toBe(SKILL);
+  });
+
+  test("updates a skill that an older by wrote, without --force", async () => {
+    const dir = tempDir("by-skills-");
+    const path = join(dir, "boardyard", "SKILL.md");
+    await mkdir(join(dir, "boardyard"));
+    writeFileSync(
+      path,
+      `---\nname: boardyard\ndescription: "an older description"\n---\n\nRun by guide.\n\n${SKILL_MARKER}\n`,
+    );
+    const result = await by(NOWHERE, ["skill", "install", "--dir", dir, "--json"]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ path, status: "updated" });
+    expect(result.stderr).toContain(`Updated the boardyard skill in ${path} to the one of this by.`);
+    expect(readFileSync(path, "utf8")).toBe(SKILL);
+  });
+
+  test("does not write through a symbolic link, even with --force", async () => {
+    const checkout = tempDir("by-checkout-");
+    const original = "---\nname: boardyard\ndescription: a checkout's copy\n---\n";
+    writeFileSync(join(checkout, "SKILL.md"), original);
+    const dir = tempDir("by-skills-");
+    symlinkSync(checkout, join(dir, "boardyard"));
+    const result = await by(NOWHERE, ["skill", "install", "--dir", dir, "--force"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(
+      `${join(dir, "boardyard")} is a symbolic link to ${checkout}; by skill install does not write through it.`,
+    );
+    expect(readFileSync(join(checkout, "SKILL.md"), "utf8")).toBe(original);
+    expect(lstatSync(join(dir, "boardyard")).isSymbolicLink()).toBe(true);
   });
 
   test("a directory that cannot be written exits 2 with a hint", async () => {

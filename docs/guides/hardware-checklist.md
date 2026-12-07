@@ -124,7 +124,7 @@ systemd-timesyncd removes its directory when it stops and creates a new one when
 
 ## M2 checks
 
-M2 adds accounts, tokens, the web UI and the backup (plan U22 to U31, without U29). The checks of manual holds (plan U26) and of a long lease left running overnight (plan U27) are not in this list yet: the overnight ones wait in [issue #107](https://github.com/mateuszsikora/boardyard/issues/107) for a night the farm is free. The run of M2 is recorded once they are here and have passed.
+M2 adds accounts, tokens, the web UI, manual holds, long leases and the backup (plan U22 to U31, without U29). Checks 12, 13 and 14 take the farm for about an hour and a half; check 15 takes it overnight, so it may run on another night ([issue #107](https://github.com/mateuszsikora/boardyard/issues/107) has its earlier, partial runs).
 
 ### 12. The web UI's owner actions
 
@@ -155,11 +155,35 @@ With the farm of check 12 (an account, a token that `by` uses, boards with tags 
 
 Passes when the preview lists the account, the changed setting, each board and the token before anything is written; the restored farm signs in with the old password; **Settings** shows the changed setting; each board shows its tags and odometer once it is found; `by boards` works with the old token without a new configuration; and `by run` exits 0 after the boards' cleanup. Then, back on the farm's own volume, **Import** of the same file shows `Nothing to change`: the file came from this farm before the move.
 
+### 14. Manual holds
+
+With the farm of check 12, its token on the laptop and two free ESP boards of the same chip ([holds](../features/leases-user.md), "Hold a board for yourself"):
+
+1. On a free board's page, **Hold for me** with the note `on my desk`.
+2. `docker compose restart`.
+3. Unplug the held board for a minute and plug it back in.
+4. On the laptop: `by acquire --board <board> --wait 30m --idle-timeout 30m`, which waits; in another shell, `by acquire --chip <chip>` gets the other board; release it with `by release <lease>`. With the token, `POST /api/v1/boards/<board>/hold` and `DELETE /api/v1/leases/<hold>`.
+5. **Release hold**.
+6. Within the 30 minutes of that lease's idle timeout, **Force release and hold** on the board's page, then **Release hold**.
+
+Passes when the held board is `leased` with **Holder** `owner`, the mode `manual hold`, the note and `no deadline`; the hold is still there after the restart; unplugged, the board keeps its hold with no notification and comes back to it when plugged in; the token's hold is `403` `forbidden` and its release `lease_not_owned`; the waiting `by acquire` gets the board after step 5, once it is cleaned; and in step 6 the agent's lease ends `revoked_by_user` with `end.detail` `hold`, the board goes to the hold without a cleanup, and is cleaned and `free` when the hold is released.
+
+### 15. A long lease overnight
+
+With the farm of check 12 and its token ([long leases](../features/leases-user.md), "Long leases"), in the evening:
+
+1. Lease a free ESP32 running the idle firmware, which prints a heartbeat a second: `POST /api/v1/leases` with `{"selector": {"chip": "esp32"}, "mode": "long", "until": "<the next morning>", "label": "m2-soak"}`. Then disconnect: no tunnel, no calls.
+2. An hour later, `docker compose restart`.
+3. In the morning, before `until`, from a new shell: find the lease with `GET /api/v1/leases?owner=me&active=true`, read its log from its start ([serial logs](../features/serial-logs-user.md)), then `by monitor <lease>`.
+4. Leave the lease to its `until`.
+
+Passes when the restart logs `clock: trusted (synchronized); deadlines of <n> restored leases enforced`, with `<n>` the active leases that have a deadline (1 when `m2-soak` is the only one), the lease stays `active` with the same `until` and the heartbeat's `uptime` goes on across it; in the morning the lease is found by its label, its log has about 3600 lines an hour with no gap over 5 s except at the `restart` marker, and `by monitor` prints live lines; and at `until` the lease ends `expired_until`, and the board is cleaned and `free` again.
+
 ## M3 checks
 
 M3 adds leases of several boards, the MCP server and the agent instructions (plan U32 to U34), and the recording test of plan U35 (R32).
 
-### 14. A lease of several boards
+### 16. A lease of several boards
 
 ```sh
 by acquire --item chip=esp32 --item chip=esp32c3 --item chip=esp32s3,tag=psram --idle-timeout 10m   # prints <lease>
@@ -170,13 +194,13 @@ by release <lease>
 
 Passes when `by acquire` prints one lease with a board for each item, each `by flash` prints `Flashed <board>: 0x0 (<n> bytes); verified.` and heartbeats from `uptime=0` of that board's chip, the power cycle names the board it reset, and after the release the container log has `cleanup of <board> (full): done` for each of the three and `by boards` shows them `free`.
 
-### 15. An agent uses only `by mcp`
+### 17. An agent uses only `by mcp`
 
 The scenario of `test/e2e/mcp.test.ts` on real boards, on one on a UART bridge and one on native USB: an MCP client (an agent with `by mcp` registered, or the MCP SDK's client over stdio, as `connectStdioAgent` of `packages/cli/test/mcp/stdio-agent.ts` drives it) calls `list_boards`, `acquire` with `{ "boardId": "<board>" }`, `flash` of the idle firmware with a capture, `read_serial` until `BOARDYARD-IDLE v1 `, `reset` and `read_serial` from its cursor until a heartbeat with the board's chip, `open_tunnel` and esptool `chip-id` on its URL, `close_tunnel`, `release`, and `get_lease`.
 
 Passes when every call succeeds, `flash` answers `verified: true`, both `read_serial` calls answer `matched: true`, esptool prints the board's chip and MAC, `close_tunnel` closes one tunnel, and `get_lease` after the release fails with `lease_ended`, reason `released`.
 
-### 16. Seven boards at 921600 baud for 30 minutes
+### 18. Seven boards at 921600 baud for 30 minutes
 
 [The seven-board recording test](../../test/perf/seven-boards.md): one lease of seven boards, the counter firmware at 921600 baud on each, 30 minutes of recording with log reads through the API, then every log checked.
 
@@ -252,7 +276,7 @@ Check 13 ran before the rest of M2, on the #31 branch's server run as `node pack
 | The new farm | The old email and password signed in; `GET /api/v1/settings` had `maxDuration` 5400 and the log limits `maxAgeDays` 14; the boards had their tags and note, the ESP32-C3's odometer went on from the old one (1 lease, 2 cleanups), the ESP32-C6 was `disabled` and the ESP8266 `unidentified`; `GET /api/v1/boards` with the old token answered 200, and `by run --board esp32-0a1b2c boardyard-idle-esp32.bin --capture 6s` with the old configuration exited 0 after `Flashed esp32-0a1b2c: 0x0 (346736 bytes); verified.` |
 | Back on the old farm | With `c3-6a7b8c` leased by `by acquire`, the preview of the old farm's own file listed only the account, left out (`This farm keeps its own account (owner@example.com); an import never replaces it.`), with 19 items matching. The new farm's export imported into it raised the odometers to the new farm's counts, and a second import of it changed nothing; the lease stayed `active` throughout, ended normally on `by release`, and the board was cleaned. |
 
-Verdict: passed. One finding outside the backup: on the old farm the ESP32-C6 went from `disabled` to `free` when the server restarted, before the import, while its `excluded` stayed set: a board that comes back after a restart is made `free` whatever its exclusion (`returningStatus` in `boards/identity.ts`). The allocator still never gives it out, since it checks `excluded`; the status shown is the only thing wrong.
+Verdict: passed. One finding outside the backup: on the old farm the ESP32-C6 went from `disabled` to `free` when the server restarted, before the import, while its `excluded` stayed set; the allocator never gave it out, since it checks `excluded`, so only the status shown was wrong. The run's tree predated #109, which fixed it: the lease engine turns a returning board that is excluded `disabled` (`transitionBoard` in `leases/engine.ts`).
 
 ### M1 to M3, 2026-12-06
 
@@ -283,8 +307,21 @@ The regression run for 1.0. The server was the image built with `docker build -f
 | 11. Restarting systemd-timesyncd | Passed as in the M1 run: after `systemctl restart systemd-timesyncd` the host's directory had a new inode and the container's was empty; after `docker compose restart` the container had `synchronized` and logged `clock: trusted (synchronized); deadlines of 0 restored leases enforced`. |
 | 12. The web UI's owner actions | Passed after a fix. The account and the token `u35-laptop` were created in the UI and its command saved the configuration for `by`. With the board's page opened by its URL, the badge turned `leased` at once but the Lease card kept `No lease.` until a reload: the live layer refetched the holder only when the board list was cached. With [the fix](../features/web-ui-technical.md) in the image: the holder `u35-laptop` 0 to 0.5 s after `by acquire`; **Force release** turned the badge `cleaning` and then `free` 9 s later, and **Sessions** showed `revoked_by_user (force_release)`; a reset-only cleanup by hand on `esp32-3e4f50` went `free`, `cleaning`, `free` (6.5 s); **Identify** on the free ESP32-C6 showed `Blinking, 1:00 left` (the LED was not watched); **Exclude from pool** made `by boards` show the ESP32-S3 clone `disabled` and **Return to pool** `free`; **Longest lease** saved as 5400 and `GET /api/v1/settings` answered `maxDuration` 5400. |
 | 13. A backup moves the farm | Passed, with a tag `u35-backup` and a note set on `esp32-0a1b2c` beforehand. **Export** wrote `boardyard-backup-2026-12-06T22-53-39.json`; on a new install (`-p u35restore`, a new volume) the setup screen's **Restore from a backup** previewed the account, `maxDuration` 7200 → 5400, the seven boards (tags, note, odometers) and the token `u35-laptop`, with 18 items matching; after **Restore** the old email and password signed in, **Settings** showed 5400 and the board its tag and note, `by boards` worked with the old configuration, and `by run` on `esp32-0a1b2c` exited 0. The new install was then removed with `down -v`. |
-| 14. A lease of several boards | Passed: one lease of `esp32-0a1b2c`, the ESP32-C3 and the ESP32-S3 with `psram`; each flash verified and was followed by that chip's heartbeats, the power cycle reset the ESP32-C3, and all three were cleaned and `free` after the release. |
-| 15. An agent uses only `by mcp` | Passed on `esp32-3e4f50` (CH340) and the ESP32-C6 (native USB), with the MCP SDK's client over stdio: every call succeeded, `chip-id` through the tunnel printed the board's chip and MAC, and `get_lease` after the release failed with `lease_ended`, `released`. |
-| 16. Seven boards for 30 minutes | Passed on the second run, failed on the first by two bytes: [the results](../../test/perf/seven-boards.md#2026-12-06-seven-boards-for-30-minutes). Run on the owner's install (release 0.1.0 with the tty reader thread of the same branch copied in), not on this image. |
+| 16. A lease of several boards | Passed: one lease of `esp32-0a1b2c`, the ESP32-C3 and the ESP32-S3 with `psram`; each flash verified and was followed by that chip's heartbeats, the power cycle reset the ESP32-C3, and all three were cleaned and `free` after the release. |
+| 17. An agent uses only `by mcp` | Passed on `esp32-3e4f50` (CH340) and the ESP32-C6 (native USB), with the MCP SDK's client over stdio: every call succeeded, `chip-id` through the tunnel printed the board's chip and MAC, and `get_lease` after the release failed with `lease_ended`, `released`. |
+| 18. Seven boards for 30 minutes | Passed on the second run, failed on the first by two bytes: [the results](../../test/perf/seven-boards.md#2026-12-06-seven-boards-for-30-minutes). Run on the owner's install (release 0.1.0 with the tty reader thread of the same branch copied in), not on this image. |
 
-Verdict: the checks of M1 and M2 pass again, except check 10, which needs someone at the farm; M3's pass. The UI fix found by check 12 landed in `main` with pull request #122. The M2 checks of manual holds and of overnight leases are still to be written ([issue #107](https://github.com/mateuszsikora/boardyard/issues/107)). #119 and #120 still need a run on the hardware: #119 switches a port of each hub off on a new install, and a board on a CH340 may then stay offline until it is plugged in again, so that run needs someone at the farm.
+Verdict: the checks of M1 and M2 pass again, except check 10, which needs someone at the farm; M3's pass. The UI fix found by check 12 landed in `main` with pull request #122. The M2 checks of manual holds and of overnight leases, 14 and 15, were not written yet; they passed the next night ([M2, 2026-12-07](#m2-2026-12-07)). #119 and #120 were not in this image either; the image of the M2 run had both, and #119's port switch left a board on a CH340 offline until it was plugged in again.
+
+### M2, 2026-12-07
+
+The checks of manual holds and of a long lease overnight, which M2 lacked when [the regression run for 1.0](#m1-to-m3-2026-12-06) passed checks 12 and 13 the day before. The server was the image built with `docker build -f docker/Dockerfile` from `main` at 881d10e (`boardyard 0.1.0`, with #119's power verification), started with the reference `docker-compose.yml` on a new volume, with two changes for a farm whose port 80 and container name `boardyard` are taken: `BOARDYARD_PORT` 8095 and the container name `boardyard-m2`. Docker 29.10.1 with Compose 5.8.1 on the Raspberry Pi 4 of the M1 run (kernel 6.18.50+rpt-rpi-v8), with the seven boards of that run. The account and the token `m2-laptop` were created in the web UI; the laptop, a MacBook with macOS 27.0.1 and Node 24.22.1, ran `by` from the same commit and drove the web UI with headless Chrome.
+
+| Check | Result |
+|---|---|
+| 14. Manual holds | Passed on `esp32-0a1b2c`. **Hold for me** with `on my desk`: `leased`, **Holder** `owner`, mode `manual hold`, the note and `no deadline`, `unavailableReason` `held`. After `docker compose restart` the same lease held the board with its note. Unplugged for nearly four minutes (`board removed: esp32-0a1b2c from slot 1-1.2.1:1`), it came back to the same hold when plugged in, with no notification. `by acquire --board esp32-0a1b2c --wait 30m` waited at `position 1`, while `by acquire --chip esp32 --wait 0` got `esp32-2b3c4d` at once; with the token, the hold was `403` `forbidden` and the release `403` `lease_not_owned` (`The lease belongs to another token.`). **Release hold** cleaned the board (`cleanup of esp32-0a1b2c (full): done`) and the waiting `by acquire` got it 15 s after the release. **Force release and hold** on that lease ended it `revoked_by_user` with `end.detail` `hold`, and the board went to the hold with no cleanup; **Release hold** then cleaned it and it was `free`. |
+| 15. A long lease overnight | Passed on `esp32-2b3c4d`, a long lease labelled `m2-soak` from 23:28 UTC with `until` 07:00 UTC. The restart an hour in logged `clock: trusted (synchronized); deadlines of 1 restored leases enforced`, the lease stayed `active` with the same `until`, and the heartbeat's `uptime` went from 3599 to 3606 across it. In the morning a new process found the lease by its label and read its whole log by cursor: 24591 lines, 3600 in each whole hour and 3595 in the hour of the restart (counted by the time each line was read, which a batch can move by a second), one gap over 5 s (7 s at the `restart` marker `server restarted; what the board sent while it was down was not recorded`), and `uptime` rising from 93 to 24689 without a reset; `by monitor` printed live lines. The lease ended at 07:00:00.007 `expired_until`, with the notification `Long lease lease_… ended: its end time passed`, and the board was cleaned and `free` 22 s later. |
+
+Verdict: M2 is closed. Checks 12 and 13 passed in the regression run for 1.0, and checks 14 and 15 here. Both runs used the reference `docker-compose.yml` with only the port and the container name changed, which this farm's other containers force; nothing else was edited for the install.
+
+Two observations, neither a failure of a check. Power verification waited all night: while a board on a hub is leased or held it tests no slot of that hub, and `power verification of slot <slot> waits: board <board> under hub <hub> is leased` was logged for each untested slot once a minute. When the soak lease ended, it tested slot `1-1.2:2` under `esp32-2b3c4d` and got no verdict (`the board sent no heartbeat after the port came back on`): switching the UH720's port off and on, though it does not cut VBUS, left the board's CH340 answering every control message with `-32` (`ch341-uart ttyUSB1: failed to read modem status: -32`), so the farm's own server, started next, could not open `/dev/ttyUSB1` and took the board for a generic-serial one, as [power control](../features/power-user.md#which-slots-can-cut-power) says can happen. Plugging it in again on the same cable did not bring it back (the hub saw a low-speed device and `device descriptor read/64, error -32`); on another cable it came back as `esp32-2b3c4d` and went `free`, and the generic-serial board that server had added for it stays `offline` in its list.

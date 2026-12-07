@@ -31,7 +31,7 @@ export const SKILL_DESCRIPTION =
  * so a later `by skill install` replaces it without `--force`.
  */
 export const SKILL_MARKER =
-  "<!-- Written by by skill install, which replaces this file with the skill of the by it comes with. -->";
+  "<!-- boardyard skill, written by `by skill install`, which replaces this file with the skill of the by it comes with. -->";
 
 /**
  * The boardyard skill: front matter and a short body that sends the agent to `by guide`, so the instructions it

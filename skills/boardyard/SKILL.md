@@ -9,4 +9,4 @@ Run `by guide` and follow what it prints before you use the farm. It prints the 
 
 If the shell cannot find `by`, it is not installed on this machine or not on the `PATH`: tell the user instead of guessing commands.
 
-<!-- Written by by skill install, which replaces this file with the skill of the by it comes with. -->
+<!-- boardyard skill, written by `by skill install`, which replaces this file with the skill of the by it comes with. -->

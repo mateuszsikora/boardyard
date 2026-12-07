@@ -100,6 +100,8 @@ export const skillCommand: Command = {
               : before.includes(SKILL_MARKER)
                 ? "updated"
                 : "replaced";
+        // A link is refused first: --force would not get past it, so the refusal below must not suggest it.
+        if (status !== "unchanged") await refuseLinks(path);
         if (status === "replaced" && force !== true) {
           throw new BoardyardError("invalid_request", {
             message: `${path} holds a SKILL.md that by skill install did not write; it replaces it only with --force.`,
@@ -107,7 +109,6 @@ export const skillCommand: Command = {
           });
         }
         if (status !== "unchanged") {
-          await refuseLinks(path);
           try {
             await mkdir(dirname(path), { recursive: true });
             await writeFile(path, SKILL);

@@ -102,11 +102,15 @@ describe("by skill install", () => {
     writeFileSync(join(checkout, "SKILL.md"), original);
     const dir = tempDir("by-skills-");
     symlinkSync(checkout, join(dir, "boardyard"));
+    const refusal = `${join(dir, "boardyard")} is a symbolic link to ${checkout}; by skill install does not write through it.`;
+    // Without --force too, the link is the refusal: suggesting --force would lead nowhere.
+    const plain = await by(NOWHERE, ["skill", "install", "--dir", dir]);
+    expect(plain.code).toBe(2);
+    expect(plain.stderr).toContain(refusal);
+    expect(plain.stderr).not.toContain("--force");
     const result = await by(NOWHERE, ["skill", "install", "--dir", dir, "--force"]);
     expect(result.code).toBe(2);
-    expect(result.stderr).toContain(
-      `${join(dir, "boardyard")} is a symbolic link to ${checkout}; by skill install does not write through it.`,
-    );
+    expect(result.stderr).toContain(refusal);
     expect(readFileSync(join(checkout, "SKILL.md"), "utf8")).toBe(original);
     expect(lstatSync(join(dir, "boardyard")).isSymbolicLink()).toBe(true);
   });

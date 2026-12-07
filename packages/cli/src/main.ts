@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The `by` command (plan U17, R23): finds the command, parses its arguments, resolves the server and token, checks
 // GET /api/version, runs the command, and turns its outcome into an exit code (EXIT_CODES of @boardyard/shared,
-// 130 and 143 after SIGINT and SIGTERM). No prompts, ever. Documented in docs/features/cli-user.md and
+// 130 and 143 after SIGINT and SIGTERM). `guide` and `skill` need no server and run right after parsing. No
+// prompts, ever. Documented in docs/features/cli-user.md and
 // docs/features/cli-technical.md.
 
 import { realpathSync } from "node:fs";
@@ -16,12 +17,14 @@ import { attachCommand } from "./commands/attach.ts";
 import { boardsCommand } from "./commands/boards.ts";
 import { execCommand } from "./commands/exec.ts";
 import { flashCommand } from "./commands/flash.ts";
+import { guideCommand } from "./commands/guide.ts";
 import { mcpCommand } from "./commands/mcp.ts";
 import { monitorCommand } from "./commands/monitor.ts";
 import { powerCommand } from "./commands/power.ts";
 import { releaseCommand } from "./commands/release.ts";
 import { resetCommand } from "./commands/reset.ts";
 import { runCommand } from "./commands/run.ts";
+import { skillCommand } from "./commands/skill.ts";
 import { resolveSettings } from "./config.ts";
 import { CLEANUP_TIMEOUT_MS, type Command, type Context, Interrupted, type Prepared } from "./context.ts";
 import { type Io, Output } from "./output.ts";
@@ -44,6 +47,8 @@ export const COMMANDS: readonly Command[] = [
   runCommand,
   execCommand,
   mcpCommand,
+  guideCommand,
+  skillCommand,
 ];
 
 export type MainIo = Io & {
@@ -78,7 +83,7 @@ with its command's code.
 Commands:
 ${lines.join("\n")}
 
-Run by <command> --help for its options.
+Run by <command> --help for its options. Agents: run by guide to learn how to use the farm.
 
 ${GLOBAL_HELP}`;
 }
@@ -118,6 +123,7 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
   }
   try {
     const prepared: Prepared = command.parse(rest);
+    if ("local" in prepared) return await prepared.local({ out, signal: io.signal, cwd: io.cwd, home: io.home });
     const settings = await resolveSettings({
       flags: { server: prepared.globals.server, token: prepared.globals.token },
       env: io.env,

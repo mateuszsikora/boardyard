@@ -2,7 +2,7 @@
 
 `by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
 
-The commands are `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec` and `mcp`, the MCP server for agents ([its user document](mcp-user.md)). `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@boardyard/cli` package once it is linked). Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The npm package is not published yet.
+The commands are `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec`, `mcp`, the MCP server for agents ([its user document](mcp-user.md)), and `guide` and `skill`, which give a coding agent the instructions for using the farm ([below](#teach-your-agent-to-use-the-farm)). `by` runs on Node.js 24 from the repository (`node packages/cli/src/main.ts …`, or the `by` bin of the `@boardyard/cli` package once it is linked). Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The npm package is not published yet.
 
 ## Point `by` at the farm
 
@@ -46,8 +46,10 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by run [selector] IMAGE [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
 | `by exec [selector] [--port PORT] -- COMMAND [ARGS…]` | Acquire, open a local serial port, run COMMAND with it in `BY_PORT`, release. | COMMAND's output |
 | `by mcp` | Runs the MCP server on stdin and stdout until the MCP client closes stdin ([the MCP server](mcp-user.md)); it takes no `--json`. | the MCP messages |
+| `by guide` | Prints the instructions for a coding agent that uses the farm, written for this version of `by`. | the instructions, in Markdown |
+| `by skill install [--dir DIR] [--force]` | Writes the boardyard skill, which tells the agent to run `by guide`, into an agent's skills directory (`~/.claude/skills` by default). | the path of the `SKILL.md` |
 
-`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
+`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server, and `by guide` and `by skill install` do not either, so they need no server address and no token. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
 
 ### Selector and lease options (`acquire`, `run`, `exec`)
 
@@ -196,9 +198,23 @@ Ctrl+C in a terminal reaches the command anyway, so it gets SIGINT twice; a `kil
 | `error` | why `by` stopped the command or could not run it, or null |
 | `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped `by`, else null |
 
+## Teach your agent to use the farm
+
+A coding agent in another project does not know about the farm. `by skill install` writes the boardyard skill to `~/.claude/skills/boardyard/SKILL.md`, where Claude Code finds it in every project:
+
+```sh
+by skill install                          # ~/.claude/skills/boardyard/SKILL.md
+by skill install --dir .claude/skills     # this project only
+by skill install --dir <skills directory> # another agent's skills directory
+```
+
+`--dir` names the skills directory; a relative path starts in the current directory. The skill's description tells the agent to load it when a task needs an ESP board, a flash, a boot log, esptool or idf.py against real hardware, or a boardyard lease, and its body tells the agent to run `by guide`. `by guide` prints the instructions built into the installed `by` ([agent instructions](../guides/agent-instructions.md)): how to choose, lease, flash and release a board, keep a lease alive, read its output, and which errors not to retry. So updating `by` updates what the agent reads, and the skill itself does not change.
+
+Running `by skill install` again reports `The boardyard skill in <path> is up to date.` When the directory already holds another `boardyard/SKILL.md`, such as a copy of the full instructions from an older boardyard, it exits 2 with `<path> already holds another boardyard skill; by skill install replaces it only with --force.`; `--force` replaces it. With `--json` it prints `{"path", "status"}`, where `status` is `installed`, `unchanged` or `replaced`, and `by guide --json` prints `{"version", "guide"}`.
+
 ## Output and exit codes
 
-stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease), `by run`'s or `by exec`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. Two commands print lines instead: `by attach --json` its one line before it holds, and `by monitor --json` a line per piece of output; an error after them goes to stderr only. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run` and `by exec`, which print their result with `interrupted` set, and what `attach` and `monitor` printed before; the exit code (130 or 143) says what happened. `by exec` exits with its command's code when the command ends by itself, so there any code is possible.
+stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease; `guide` and `skill install`: their results above), `by run`'s or `by exec`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. Two commands print lines instead: `by attach --json` its one line before it holds, and `by monitor --json` a line per piece of output; an error after them goes to stderr only. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run` and `by exec`, which print their result with `interrupted` set, and what `attach` and `monitor` printed before; the exit code (130 or 143) says what happened. `by exec` exits with its command's code when the command ends by itself, so there any code is possible.
 
 `by run --json` prints, also when a round failed or the command was interrupted:
 
@@ -217,7 +233,7 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 |---|---|
 | 0 | the command did what it was asked |
 | 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error |
-| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses, a `--port` in use, a command `by exec` cannot start) |
+| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force` or cannot write) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
 | 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, and `attach`, `monitor` or `exec` when the lease ends under them) |
@@ -231,6 +247,7 @@ The error codes behind these exits are listed in [the API technical document](ap
 
 - [The CLI technical document](cli-technical.md)
 - [The MCP server, `by mcp`](mcp-user.md)
+- [Agent instructions](../guides/agent-instructions.md): what `by guide` prints
 - [The serial tunnel](tunnel-user.md)
 - [Leases, tickets and the queue](leases-user.md)
 - [The HTTP API](api-user.md)

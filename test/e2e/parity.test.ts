@@ -1,7 +1,7 @@
 // The parity tests of the agent surfaces (plan U34, R22 to R25, KTD13, KTD17, KTD19): every agent-scoped operation of
 // the registry is exposed by a `by` command and a `by mcp` tool, or excluded from one with a reason; every error code
-// has a `by` exit code and comes out of `by mcp` as a tool error with the API's error body; and the boardyard skill
-// repeats the agent instructions word for word. Nothing here needs esp32sim, so CI runs it in its `checks` job too:
+// has a `by` exit code and comes out of `by mcp` as a tool error with the API's error body; `by guide` repeats the
+// agent instructions word for word, and the boardyard skill is the one `by skill install` writes. Nothing here needs esp32sim, so CI runs it in its `checks` job too:
 // `node --test test/e2e/parity.test.ts`.
 // Documented in docs/guides/agent-instructions.md and docs/features/sim-boards-technical.md#end-to-end-test.
 
@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { Client } from "../../packages/cli/src/client.ts";
 import type { Context } from "../../packages/cli/src/context.ts";
+import { GUIDE, SKILL } from "../../packages/cli/src/guide.ts";
 import { CLIENT_VERSION, COMMANDS, main } from "../../packages/cli/src/main.ts";
 import { createMcpServer, TOOLS } from "../../packages/cli/src/mcp/server.ts";
 import { Output } from "../../packages/cli/src/output.ts";
@@ -114,7 +115,11 @@ const SURFACES: Readonly<Record<string, Surfaces>> = {
 
 /** Commands and tools that send no agent operation of their own, with why. */
 const LOCAL_ONLY: { readonly cli: Readonly<Record<string, string>>; readonly mcp: Readonly<Record<string, string>> } = {
-  cli: { mcp: "Serves the by mcp tools, which have rows of their own." },
+  cli: {
+    mcp: "Serves the by mcp tools, which have rows of their own.",
+    guide: "Prints the agent instructions built into by; needs no server.",
+    skill: "Writes the boardyard skill into a local skills directory; needs no server.",
+  },
   mcp: { close_tunnel: "Closes a local port that open_tunnel opened; nothing is sent to the server." },
 };
 
@@ -354,20 +359,31 @@ describe("error codes", () => {
 
 describe("agent instructions", () => {
   /**
-   * The instructions run from this heading to the end of the guide: what is pasted into CLAUDE.md, and the skill's
-   * body. A section added after them in the guide would have to be in the skill too.
+   * The instructions run from this heading to the end of the guide: what is pasted into CLAUDE.md, and what
+   * `by guide` prints. A section added after them in the guide would have to be in GUIDE too.
    */
   const HEADING = "## Using a boardyard farm\n";
-  const GUIDE = new URL("../../docs/guides/agent-instructions.md", import.meta.url);
-  const SKILL = new URL("../../skills/boardyard/SKILL.md", import.meta.url);
+  const GUIDE_DOC = new URL("../../docs/guides/agent-instructions.md", import.meta.url);
+  const SKILL_FILE = new URL("../../skills/boardyard/SKILL.md", import.meta.url);
 
-  test("the boardyard skill repeats the instructions of the guide word for word", async () => {
-    const guide = await readFile(GUIDE, "utf8");
-    const skill = await readFile(SKILL, "utf8");
+  test("GUIDE, which by guide prints, repeats the instructions of the guide word for word", async () => {
+    const guide = await readFile(GUIDE_DOC, "utf8");
     const start = guide.indexOf(HEADING);
     assert.ok(start > 0, `docs/guides/agent-instructions.md has no ${HEADING.trim()}`);
-    const frontmatter = /^---\nname: boardyard\ndescription: [^\n]+\n---\n\n/.exec(skill);
-    assert.ok(frontmatter, "skills/boardyard/SKILL.md starts with front matter that has a name and a description");
-    assert.equal(skill.slice(frontmatter[0].length), guide.slice(start));
+    assert.equal(
+      GUIDE,
+      guide.slice(start),
+      "GUIDE in packages/cli/src/guide.ts must repeat the section of docs/guides/agent-instructions.md from its heading Using a boardyard farm to the end; change both together.",
+    );
+  });
+
+  test("skills/boardyard/SKILL.md is the skill by skill install writes", async () => {
+    const skill = await readFile(SKILL_FILE, "utf8");
+    assert.equal(skill, SKILL, "skills/boardyard/SKILL.md must equal SKILL in packages/cli/src/guide.ts");
+    assert.ok(
+      /^---\nname: boardyard\ndescription: [^\n]+\n---\n\n/.test(skill),
+      "skills/boardyard/SKILL.md starts with front matter that has a name and a description",
+    );
+    assert.match(skill, /`by guide`/);
   });
 });

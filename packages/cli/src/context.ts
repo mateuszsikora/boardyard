@@ -1,4 +1,5 @@
-// What every `by` command gets (plan U17): the client, the output, and the signal that Ctrl+C or SIGTERM aborts.
+// What every `by` command gets (plan U17): the client, the output, and the signal that Ctrl+C or SIGTERM aborts;
+// a command that needs no server gets only the output, the signal and the directories.
 // Documented in docs/features/cli-technical.md.
 
 import type { Client } from "./client.ts";
@@ -51,8 +52,24 @@ export type Globals = {
   help?: boolean | undefined;
 };
 
-/** A command whose arguments were parsed, ready to run once the client exists and the version is checked. */
-export type Prepared = { globals: Globals; run: (ctx: Context) => Promise<number> };
+/** What a command that needs no server gets (`guide`, `skill`). */
+export type LocalContext = {
+  out: Output;
+  /** Aborted with an Interrupted on SIGINT or SIGTERM. */
+  signal: AbortSignal;
+  /** The working directory, for relative paths. */
+  cwd: string;
+  /** The user's home directory. */
+  home: string;
+};
+
+/**
+ * A command whose arguments were parsed: `run` once the client exists and the version is checked, or `local` for a
+ * command that needs no server, which then runs without the server address, the token and the version check.
+ */
+export type Prepared =
+  | { globals: Globals; run: (ctx: Context) => Promise<number> }
+  | { globals: Globals; local: (ctx: LocalContext) => Promise<number> };
 
 export type Command = {
   name: string;

@@ -61,7 +61,7 @@ For an agent, register the MCP server, for example with Claude Code:
 claude mcp add boardyard -e BOARDYARD_SERVER=boardyard.local -e BOARDYARD_TOKEN=<token> -- by mcp
 ```
 
-and give it [the agent instructions](docs/guides/agent-instructions.md), either pasted into its `CLAUDE.md` or `AGENTS.md`, or installed as the skill `skills/boardyard`.
+and give it [the agent instructions](docs/guides/agent-instructions.md): `by skill install` installs a skill that tells the agent to run `by guide`, which prints the instructions of the installed `by`; or paste them into its `CLAUDE.md` or `AGENTS.md`.
 
 ## Hardware
 
@@ -73,7 +73,7 @@ The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP
 - [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi; start here to set up a farm.
 - [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root), and patched usb-serial drivers for boards on a CH340 at high baud rates.
 - [The `by` CLI](docs/features/cli-user.md) and [the MCP server](docs/features/mcp-user.md): what agents and scripts use.
-- [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, to paste into its `CLAUDE.md` or install as the skill `skills/boardyard`.
+- [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, which `by guide` prints and `by skill install` makes a skill of, or to paste into its `CLAUDE.md`.
 - [Features](docs/features/README.md): a user document and a technical document for each feature.
 - [Plan](docs/plan.md): how v1 is built, unit by unit.
 - [Hardware checklist](docs/guides/hardware-checklist.md): the checks on real boards that close each milestone, and their results.

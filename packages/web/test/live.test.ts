@@ -1,4 +1,4 @@
-import type { Board, BoardList, FarmEvent } from "@boardyard/shared";
+import type { Board, BoardDetail, BoardList, FarmEvent } from "@boardyard/shared";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,7 +9,7 @@ import {
   LiveEvents,
   type LiveSocket,
 } from "../src/api/live.ts";
-import { boardsQuery, queryKeys } from "../src/api/queries.ts";
+import { boardQuery, boardsQuery, queryKeys } from "../src/api/queries.ts";
 
 /** A socket the test opens, sends to and drops by hand. */
 class FakeSocket implements LiveSocket {
@@ -97,13 +97,21 @@ function statusEvent(boardId: string, status: Board["status"], previous: Board["
   };
 }
 
-/** A query client whose board list comes from `fetchBoards`, watched as a page would, and a live layer on fakes. */
-function setup() {
+/**
+ * A query client whose board list comes from `fetchBoards`, watched as a page would, and a live layer on fakes. With
+ * `detailOf`, the page is that board's Board view opened by its URL: it watches only the board's detail, which comes
+ * from `fetchBoard`, and no list.
+ */
+function setup({ detailOf }: { detailOf?: string } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let boards: Board[] = [board("c6-a1b2c3"), board("c6-d4e5f6")];
   const fetchBoards = vi.fn(async (): Promise<BoardList> => ({ boards: structuredClone(boards) }));
+  const fetchBoard = vi.fn(async (): Promise<BoardDetail> => ({ ...board(detailOf ?? ""), recentLeases: [] }));
   queryClient.setQueryDefaults(queryKeys.boards, { queryFn: fetchBoards });
-  const observer = new QueryObserver(queryClient, { ...boardsQuery, queryFn: fetchBoards });
+  const observer =
+    detailOf === undefined
+      ? new QueryObserver(queryClient, { ...boardsQuery, queryFn: fetchBoards })
+      : new QueryObserver(queryClient, { ...boardQuery(detailOf), queryFn: fetchBoard });
   const unsubscribe = observer.subscribe(() => {});
   const sockets: FakeSocket[] = [];
   const onAuthEnded = vi.fn();
@@ -122,6 +130,7 @@ function setup() {
     live,
     sockets,
     fetchBoards,
+    fetchBoard,
     cached,
     onAuthEnded,
     setBoards: (next: Board[]) => {
@@ -331,6 +340,25 @@ describe("the live layer", () => {
     unsubscribe();
   });
 
+  it("fetches a Board view opened without the list again once for a lease, which board.status does not carry", async () => {
+    current = setup({ detailOf: "c6-d4e5f6" });
+    const { live, sockets, fetchBoard, fetchBoards, queryClient } = current;
+    live.start();
+    sockets[0]?.open();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = fetchBoard.mock.calls.length;
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "leased", "free"));
+    expect(queryClient.getQueryData<BoardDetail>(queryKeys.board("c6-d4e5f6"))?.status).toBe("leased");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoard).toHaveBeenCalledTimes(before + 1);
+
+    sockets[0]?.send(statusEvent("c6-d4e5f6", "free", "cleaning"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchBoard).toHaveBeenCalledTimes(before + 1);
+    expect(fetchBoards).not.toHaveBeenCalled();
+  });
+
   it("closes its socket and stops reconnecting on stop", async () => {
     current = setup();
     const { live, sockets } = current;
@@ -345,6 +373,18 @@ describe("the live layer", () => {
 });
 
 describe("applyEvent", () => {
+  it("refetches a Board view opened without the list when its board is leased or released", () => {
+    // Opened by its URL or reloaded, the Board view caches only the board's detail: the holder that a lease brings
+    // is not in board.status, so it needs the refetch as much as the list does.
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<BoardDetail>(queryKeys.board("c6-d4e5f6"), { ...board("c6-d4e5f6"), recentLeases: [] });
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "leased", "free"))).toBe("refetch");
+    expect(queryClient.getQueryData<BoardDetail>(queryKeys.board("c6-d4e5f6"))?.status).toBe("leased");
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "cleaning", "leased"))).toBe("refetch");
+    expect(applyEvent(queryClient, statusEvent("c6-d4e5f6", "free", "cleaning"))).toBe("ignored");
+    expect(applyEvent(queryClient, statusEvent("c6-a1b2c3", "leased", "free"))).toBe("ignored");
+  });
+
   it("adds, replaces and removes boards, and moves a holder's deadlines", () => {
     const queryClient = new QueryClient();
     const holder = {

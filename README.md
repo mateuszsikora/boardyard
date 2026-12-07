@@ -5,7 +5,7 @@ A zero-configuration farm of ESP dev boards on a Raspberry Pi. Plug boards into 
 It is built for AI coding agents and test scripts first: the `by` CLI and its MCP server cover leasing, flashing and serial access, every command that returns data answers in JSON with `--json`, and nothing ever prompts. A web UI lets the owner run the farm.
 
 > [!NOTE]
-> boardyard is in development and has no release yet; the release pipeline publishes prereleases until 1.0.
+> Versions before 1.0 are prereleases. 1.0 is the first release meant for running a farm: the checks on real boards that close each milestone, M1 to M3, are in [the hardware checklist](docs/guides/hardware-checklist.md#results).
 
 ## What it does
 
@@ -71,7 +71,7 @@ The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP
 
 - [Specification](docs/spec.md): what boardyard is for and what v1 does, and how it compares with labgrid, Jumpstarter and PlatformIO Remote.
 - [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi; start here to set up a farm.
-- [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root).
+- [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root), and patched usb-serial drivers for boards on a CH340 at high baud rates.
 - [The `by` CLI](docs/features/cli-user.md) and [the MCP server](docs/features/mcp-user.md): what agents and scripts use.
 - [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, to paste into its `CLAUDE.md` or install as the skill `skills/boardyard`.
 - [Features](docs/features/README.md): a user document and a technical document for each feature.

@@ -228,7 +228,10 @@ describe("tickets", () => {
     expect(t.engine.getTicket(OWNER, waiting.id).state).toBe("waiting");
     t.clock.advance(1);
     const ended = t.engine.getTicket(OWNER, waiting.id);
-    expect(ended).toMatchObject({ state: "unsatisfiable", ended: { error: { code: "no_matching_board" } } });
+    expect(ended).toMatchObject({
+      state: "unsatisfiable",
+      ended: { error: { code: "no_matching_board", message: "The ticket ended: no board could serve it for 60 s." } },
+    });
     const event = t.events.find((e) => e.type === "ticket.ended");
     expect(event).toMatchObject({
       data: {

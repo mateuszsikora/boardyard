@@ -101,15 +101,17 @@ jobs:
           fi
           # npm view answers E404 for a package or version npm does not have; any other failure (network, registry,
           # rate limit) fails the job rather than passing it with nothing published.
+          # Only stdout counts as the answer, so a warning npm prints on stderr is never taken for a version.
           on_npm() {
-            if out=$(npm view "$1" version 2>&1); then
+            err="$RUNNER_TEMP/npm-view.err"
+            if out=$(npm view "$1" version 2>"$err"); then
               [ -n "$out" ] && return 0
               return 1
             fi
-            if printf '%s' "$out" | grep -q E404; then
+            if grep -q E404 "$err"; then
               return 1
             fi
-            printf '%s\n' "$out"
+            cat "$err"
             echo "::error::npm view $1 failed"
             exit 1
           }

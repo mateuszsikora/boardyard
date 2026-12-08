@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { EspDriver } from "../../packages/server/src/drivers/esp/driver.ts";
 import type { Logger } from "../../packages/server/src/log.ts";
 import { type RunningServer, startServer } from "../../packages/server/src/main.ts";
@@ -60,6 +61,17 @@ export const ROM_BANNER = /rst:0x[0-9a-f]+/;
  * connection attempts, each with all of its SYNC packets.
  */
 const ESPTOOL_CFG = "[esptool]\ntimeout = 60\nmem_end_rom_timeout = 2\nconnect_attempts = 20\n";
+
+/**
+ * The directory of the suite's sitecustomize.py, which makes pySerial's RFC2217 client poll for the server's answers
+ * every millisecond instead of every 50 ms (docs/features/sim-boards-technical.md#end-to-end-test).
+ */
+const FAST_RFC2217_DIR = fileURLToPath(new URL("python", import.meta.url));
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 
 /** How long a cleanup of a simulated board may take: a full erase, the idle flash and the heartbeat. */
 export const CLEANUP_TIMEOUT_MS = 15 * 60_000;
@@ -144,18 +156,22 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
   let server: RunningServer | undefined;
   // The server's esptool inherits the environment, so the flash and the cleanup use the simulator's timeouts too.
   const cfgFile = process.env.ESPTOOL_CFGFILE;
+  const pythonPath = process.env.PYTHONPATH;
   t.after(async () => {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     try {
       await server?.close();
     } finally {
-      if (cfgFile === undefined) delete process.env.ESPTOOL_CFGFILE;
-      else process.env.ESPTOOL_CFGFILE = cfgFile;
+      restoreEnv("ESPTOOL_CFGFILE", cfgFile);
+      restoreEnv("PYTHONPATH", pythonPath);
       if (process.env.E2E_KEEP !== "1") await rm(dir, { recursive: true, force: true });
     }
   });
   process.env.ESPTOOL_CFGFILE = join(dir, "esptool.cfg");
   await writeFile(process.env.ESPTOOL_CFGFILE, ESPTOOL_CFG);
+  // Every Python started from here on (the server's esptool, `by exec`'s, pySerial) loads FAST_RFC2217_DIR's
+  // sitecustomize.py.
+  process.env.PYTHONPATH = pythonPath ? `${FAST_RFC2217_DIR}${delimiter}${pythonPath}` : FAST_RFC2217_DIR;
   const logs: string[] = [];
   const log = (line: string) => {
     logs.push(line);
@@ -304,14 +320,18 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
     },
     async waitForBoard(status, timeoutMs = CLEANUP_TIMEOUT_MS) {
       let last: BoardDetail | undefined;
+      const describe = () =>
+        `board ${boardId} is ${last?.status} (${JSON.stringify(last?.unavailableReason)}), not ${status}; server log:\n${logs.slice(-30).join("\n")}`;
       return eventually(
         async () => {
           last = await farm.board();
-          return last.status === status ? last : undefined;
+          if (last.status === status) return last;
+          // Nothing takes a simulated board out of `error` (it is not healthchecked), so there is no point in waiting.
+          if (last.status === "error") throw new Error(describe());
+          return undefined;
         },
         timeoutMs,
-        () =>
-          `board ${boardId} is ${last?.status} (${JSON.stringify(last?.unavailableReason)}), not ${status}; server log:\n${logs.slice(-30).join("\n")}`,
+        describe,
       );
     },
     async restart() {

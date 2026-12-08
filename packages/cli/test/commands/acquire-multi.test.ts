@@ -7,7 +7,7 @@ import { PyClient } from "../tunnel/py-client.ts";
 /** Two ESP32-C6 boards and one ESP32. */
 const TWO_C6 = [
   ...DEFAULT_BOARDS.filter((board) => board.chip === "esp32c6"),
-  { usbPath: "1-2.1.1", tty: "ttyUSB3", chip: "esp32c6", mac: "7c:df:a1:00:00:04" },
+  { usbPath: "1-2.1.1", tty: "ttyUSB3", chip: "esp32c6", mac: "7c:df:a1:00:00:04", revision: "v0.2" },
   ...DEFAULT_BOARDS.filter((board) => board.chip === "esp32").slice(0, 1),
 ];
 
@@ -32,7 +32,9 @@ describe("by acquire --item", () => {
     expect(lease.items.map((item) => item.board.chip)).toEqual(["esp32c6", "esp32c6"]);
     const boardIds = lease.items.map((item) => item.board.id);
     expect(new Set(boardIds).size).toBe(2);
-    expect(result.stderr).toContain(`Leased ${boardIds[0]} (esp32c6), ${boardIds[1]} (esp32c6) as ${lease.id}`);
+    expect(result.stderr).toContain(
+      `Leased ${boardIds[0]} (esp32c6 v0.2), ${boardIds[1]} (esp32c6 v0.2) as ${lease.id}`,
+    );
 
     // Each board gets its own tunnel, chosen with --board.
     const tunnels = boardIds.map((boardId) => {

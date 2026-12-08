@@ -166,6 +166,39 @@ export const HealthSchema = z
   .meta({ id: "Health" });
 export type Health = z.infer<typeof HealthSchema>;
 
+/**
+ * What the board's last probe read about its chip and flash: esptool's `flash-id` banner, kept so an agent can say
+ * which silicon it tested on. The fields are esptool's own text; null (or empty) for what esptool did not print.
+ * The server stores it as JSON and answers it as stored, so a row keeps the fields of the version that probed it
+ * until the next probe: a field added later must be nullable or optional.
+ */
+export const HardwareSchema = z
+  .object({
+    description: z.string().nullable().describe("esptool's chip line, e.g. `ESP32-C6FH4 (QFN32) (revision v0.2)`."),
+    model: z.string().nullable().describe("The chip model, more precise than `chip`, e.g. `ESP32-C6FH4`."),
+    package: z.string().nullable().describe("The chip package, e.g. `QFN32`; null when esptool printed none."),
+    revision: z.string().nullable().describe("The silicon revision, e.g. `v0.2`."),
+    features: z.array(z.string()).describe("esptool's features, e.g. `Wi-Fi 6`, `BT 5 (LE)`, `Embedded Flash 4MB`."),
+    crystal: z.string().nullable().describe("Crystal frequency, e.g. `40MHz`."),
+    usbMode: z.string().nullable().describe("`USB-Serial/JTAG` or `USB-OTG` when the ROM talks over native USB."),
+    mac: z.string().nullable().describe("The base MAC, e.g. `40:4c:ca:5a:7b:2c`."),
+    eui64: z.string().nullable().describe("The 8-byte EUI-64 of a chip with an IEEE 802.15.4 radio (ESP32-C6, -H2)."),
+    flash: z.object({
+      manufacturer: z.string().nullable().describe("JEDEC manufacturer ID in hex as esptool prints it, e.g. `46`."),
+      device: z.string().nullable().describe("JEDEC device ID in hex, e.g. `4016`."),
+      size: z.int().positive().nullable().describe("Detected flash size in bytes."),
+      type: z.string().nullable().describe("Flash type set in eFuse, e.g. `quad (4 data lines)`."),
+      voltage: z.string().nullable().describe("Flash voltage and what sets it, e.g. `3.3V (eFuse)`."),
+    }),
+    esptool: z.string().nullable().describe("The esptool version of the probe, e.g. `5.7.0`."),
+    probedAt: TimestampSchema.describe("When the server stored what the probe read, moments after the probe."),
+  })
+  .meta({
+    id: "Hardware",
+    description: "The chip and flash as the board's last probe read them; null for a board no esp probe has read yet.",
+  });
+export type Hardware = z.infer<typeof HardwareSchema>;
+
 export const BoardSchema = z
   .object({
     id: BoardIdSchema,
@@ -184,6 +217,8 @@ export const BoardSchema = z
     tags: z.array(TagSchema),
     note: z.string().nullable(),
     flashSize: z.int().positive().nullable().describe("Flash size in bytes, when the probe reports it."),
+    /** Null for a board no esp probe has read yet. */
+    hardware: HardwareSchema.nullable(),
     holder: HolderSchema.nullable(),
     queueLength: z.int().nonnegative().describe("Waiting tickets whose selector matches this board."),
     health: HealthSchema,

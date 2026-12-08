@@ -37,6 +37,7 @@ import {
   boardIdFor,
   descriptorFingerprint,
   GENERIC_SERIAL,
+  hardwareOf,
   isStrong,
   REENUMERATION_GRACE_MS,
   removalWaits,
@@ -744,6 +745,7 @@ export class BoardRegistry implements BoardPresence {
         chip: null,
         fingerprint: hint ?? descriptorFingerprint(device),
         flashSize: null,
+        hardware: null,
       };
       const boardId = this.#create(result, device);
       if (boardId === undefined) return;
@@ -835,7 +837,13 @@ export class BoardRegistry implements BoardPresence {
     this.#devices.delete(device.key);
     let { result, driver } = outcome;
     if (result === null) {
-      result = { family: GENERIC_SERIAL, chip: null, fingerprint: descriptorFingerprint(device), flashSize: null };
+      result = {
+        family: GENERIC_SERIAL,
+        chip: null,
+        fingerprint: descriptorFingerprint(device),
+        flashSize: null,
+        hardware: null,
+      };
       driver = this.#drivers.fallback;
     }
 
@@ -855,14 +863,19 @@ export class BoardRegistry implements BoardPresence {
     if (known !== undefined) {
       if (
         (result.chip !== null && result.chip !== known.chip) ||
-        (result.flashSize !== null && result.flashSize !== known.flashSize)
+        (result.flashSize !== null && result.flashSize !== known.flashSize) ||
+        result.hardware !== null
       ) {
         const { chip, flashSize } = result;
         this.#guard(() =>
           this.#engine.scheduler.run("updateBoard", (ctx) =>
             ctx.tx
               .update(board)
-              .set({ chip: chip ?? known.chip, flashSize: flashSize ?? known.flashSize })
+              .set({
+                chip: chip ?? known.chip,
+                flashSize: flashSize ?? known.flashSize,
+                ...(result.hardware === null ? {} : { hardware: hardwareOf(result, ctx.now) }),
+              })
               .where(eq(board.id, known.id))
               .run(),
           ),
@@ -1257,6 +1270,7 @@ export class BoardRegistry implements BoardPresence {
             status: "probing",
             recoverable: device.interfaceType === "uart",
             flashSize: result.flashSize,
+            hardware: hardwareOf(result, ctx.now),
             lastSlotId: device.slot,
             firstSeenAt: ctx.now,
             lastSeenAt: ctx.now,

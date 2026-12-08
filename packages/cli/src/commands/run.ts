@@ -10,6 +10,7 @@ import {
   BoardyardError,
   CaptureSchema,
   ErrorDetailSchema,
+  FlashResultSchema,
   type Lease,
   LeaseSchema,
   LogCursorSchema,
@@ -80,7 +81,7 @@ export const RunResultSchema = z.object({
   lease: LeaseSchema.describe("The lease as granted."),
   boardId: z.string(),
   flash: z.object({
-    written: z.array(z.object({ offset: z.int().nonnegative(), size: z.int().nonnegative() })),
+    written: FlashResultSchema.shape.written,
     verified: z.boolean(),
   }),
   repeat: z.int().positive(),

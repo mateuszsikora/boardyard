@@ -3,8 +3,9 @@
 // Pure, so the rules are tested without a registry. Documented in docs/features/boards-technical.md.
 
 import { createHash } from "node:crypto";
-import type { BoardStatus, Fingerprint, InterfaceType } from "@boardyard/shared";
+import type { BoardStatus, Fingerprint, Hardware, InterfaceType } from "@boardyard/shared";
 import type { SerialDevice } from "../devices/topology.ts";
+import type { ProbeResult } from "../drivers/contract.ts";
 
 /** How long a removed interface may take to come back in its slot before it counts as removed (plan KTD4). */
 export const REENUMERATION_GRACE_MS = 10_000;
@@ -114,4 +115,9 @@ export function returningStatus(options: { status: BoardStatus; family: string; 
   if (options.status === "tainted") return "tainted";
   if (options.leased) return options.status === "power_cycling" ? "power_cycling" : "leased";
   return options.family === GENERIC_SERIAL ? "unidentified" : "free";
+}
+
+/** The `hardware` column of a probed board: what the probe read, stamped with when it was stored; null without. */
+export function hardwareOf(result: ProbeResult, now: Date): Hardware | null {
+  return result.hardware === null ? null : { ...result.hardware, probedAt: now.toISOString() };
 }

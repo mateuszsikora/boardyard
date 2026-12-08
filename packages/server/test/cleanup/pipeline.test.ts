@@ -7,7 +7,7 @@ import { deepTestPattern, efuseChanges, sameBoard } from "../../src/cleanup/pipe
 import { board, boardHealth, boardSettings, event, leaseItem } from "../../src/db/schema.ts";
 import { FlashObserver } from "../../src/tunnel/ws-tunnel.ts";
 import { AGENT, expectValidEvents, flush, OTHER } from "../leases/helpers.ts";
-import { cleanupFarm, IDLE_PARTITIONS, idleImage, MB, partitionTable } from "./helpers.ts";
+import { cleanupFarm, IDLE_PARTITIONS, idleImage, MB, partitionTable, pathOf } from "./helpers.ts";
 
 const status = (farm: Awaited<ReturnType<typeof cleanupFarm>>, id: string) => {
   const row = farm.boardRow(id);
@@ -51,6 +51,44 @@ describe("the cleanup pipeline", () => {
     expect(health.lastSelfTestFlash).toBe("ok");
     // The flash holds the idle firmware now.
     expect(Buffer.from(farm.flash(id).subarray(0, 0x11000)).equals(Buffer.from(idleImage()))).toBe(true);
+  });
+
+  it("stores what the fingerprint probe read about the chip as the board's hardware", async () => {
+    const farm = await cleanupFarm();
+    const hardware = {
+      description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+      model: "ESP32-C6FH4",
+      package: "QFN32",
+      revision: "v0.2",
+      features: ["Wi-Fi 6"],
+      crystal: "40MHz",
+      usbMode: "USB-Serial/JTAG",
+      mac: null,
+      eui64: null,
+      flash: { manufacturer: "46", device: "4016", size: 8 * MB, type: null, voltage: null },
+      esptool: "5.7.0",
+    };
+    const { id } = farm.addEsp({ id: "c6-0000aa", chipAnswer: { hardware, flashSize: 8 * MB } });
+    farm.flash(id).set(idleImage());
+    const before = farm.repo.db.select().from(board).where(eq(board.id, id)).get();
+    expect(before?.hardware).toBeNull();
+    await farm.release(farm.lease(id));
+
+    const after = farm.repo.db.select().from(board).where(eq(board.id, id)).get();
+    expect(after?.flashSize).toBe(8 * MB);
+    expect(after?.hardware).toEqual({ ...hardware, probedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/) });
+
+    // A reset-only cleanup probes too, and so refreshes it.
+    farm.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, id)).run();
+    farm.driver.answer(pathOf(id), {
+      chip: "esp32c6",
+      mac: before?.fingerprintValue ?? "",
+      flashSize: 8 * MB,
+      hardware: { ...hardware, revision: "v0.3" },
+    });
+    await farm.release(farm.lease(id));
+    expect(farm.ops().filter((op) => op === "probe")).toHaveLength(2);
+    expect(farm.repo.db.select().from(board).where(eq(board.id, id)).get()?.hardware?.revision).toBe("v0.3");
   });
 
   it("erases exactly the bootloader, the table and the listed partitions of a 16 MB flash, and leaves the rest", async () => {

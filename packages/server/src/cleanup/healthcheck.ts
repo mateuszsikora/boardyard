@@ -19,7 +19,7 @@ import { recordFailure } from "./flash-health.ts";
 import { HEARTBEAT_TIMEOUT_MS, waitForHeartbeat } from "./idle-console.ts";
 import type { IdleImages } from "./idle-firmware.ts";
 import { type IdleHeartbeat, parseIdleHeartbeat } from "./idle-heartbeat.ts";
-import type { CleanupBoards, CleanupPipeline } from "./pipeline.ts";
+import { type CleanupBoards, type CleanupPipeline, recordProbe } from "./pipeline.ts";
 
 /** How often the free boards with idle firmware are listened to. */
 export const HEARTBEAT_CHECK_INTERVAL_MS = 60_000;
@@ -391,14 +391,24 @@ export class FreeBoardHealthcheck {
   async #probeOwned(boardId: string, signal: AbortSignal): Promise<void> {
     const { boards, logger, engine } = this.#options;
     const stillFree = () => !signal.aborted && this.#row(boardId)?.status === "free" && this.#options.present(boardId);
-    const probe = () =>
-      boards.operate(
+    const probe = async () => {
+      const probed = await boards.operate(
         boardId,
         "healthcheck",
         PROBE_CHECK_TIMEOUT_MS,
         (driver, target, call) => driver.probe(target, call),
         signal,
       );
+      // The probe's chip and flash refresh the board's `hardware` too. A failed write is the server's, not the
+      // board's, so it is logged and the board stays free.
+      try {
+        recordProbe(engine, boardId, probed);
+      } catch (error) {
+        logger.warn(
+          `healthcheck: storing the probe of ${boardId} failed: ${error instanceof Error ? error.message : error}`,
+        );
+      }
+    };
     try {
       await probe();
       return;

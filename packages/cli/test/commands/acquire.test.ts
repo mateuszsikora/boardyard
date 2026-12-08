@@ -11,7 +11,7 @@ describe("by acquire", () => {
     const lease = LeaseSchema.parse(JSON.parse(result.stdout));
     expect(lease.items[0]?.board.chip).toBe("esp32c6");
     expect(lease.owner).toEqual({ kind: "token", name: "alice" });
-    expect(result.stderr).toContain(`Leased ${lease.items[0]?.board.id} (esp32c6) as ${lease.id}`);
+    expect(result.stderr).toContain(`Leased ${lease.items[0]?.board.id} (esp32c6 v0.2) as ${lease.id}`);
     // The request carried an idempotency key, and the version was checked first.
     expect(result.requests[0]?.path).toBe("/api/version");
   });

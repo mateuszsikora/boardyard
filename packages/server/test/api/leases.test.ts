@@ -1,7 +1,9 @@
 import {
   BoardDetailSchema,
+  BoardListSchema,
   ErrorBodySchema,
   getOperation,
+  type Hardware,
   IDEMPOTENCY_KEY_HEADER,
   isDoneAnswer,
   type Lease,
@@ -11,10 +13,11 @@ import {
   type Ticket,
   TicketSchema,
 } from "@boardyard/shared";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { EMPTY_LOG_CURSOR } from "../../src/api/leases.ts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "../../src/db/repository.ts";
-import { idempotencyKey } from "../../src/db/schema.ts";
+import { board, idempotencyKey } from "../../src/db/schema.ts";
 import { insertBoard, startTestServer } from "../helpers.ts";
 import { expectValidEvents, flush, types } from "../leases/helpers.ts";
 import { ALICE, agent, apiSetup, BOB } from "./helpers.ts";
@@ -37,8 +40,25 @@ const errorOf = (body: unknown) => ErrorBodySchema.parse(body).error;
 
 describe("POST /leases", () => {
   it("answers 201 with a lease when a board is free, 202 with a ticket when none is, both in the shared schemas", async () => {
-    const { call, addBoard } = await apiSetup();
+    const { call, addBoard, repo } = await apiSetup();
     addBoard({ id: "c6-aaaaaa", tags: ["psram"] });
+    const hardware: Hardware = {
+      description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+      model: "ESP32-C6FH4",
+      package: "QFN32",
+      revision: "v0.2",
+      features: ["Wi-Fi 6", "BT 5 (LE)"],
+      crystal: "40MHz",
+      usbMode: null,
+      mac: "40:4c:ca:5a:7b:2c",
+      eui64: null,
+      flash: { manufacturer: "46", device: "4016", size: 4194304, type: null, voltage: null },
+      esptool: "5.7.0",
+      probedAt: "2026-11-27T09:00:00.000Z",
+    };
+    repo.db.update(board).set({ hardware }).where(eq(board.id, "c6-aaaaaa")).run();
+    const listed = await call("GET", "/boards");
+    expect(BoardListSchema.parse(listed.body).boards[0]?.hardware).toEqual(hardware);
 
     const granted = await call("POST", "/leases", { body: { ...C6, label: "blink test" } });
     expect(granted.status).toBe(201);
@@ -61,6 +81,7 @@ describe("POST /leases", () => {
             tags: ["psram"],
             interfaces: [{ type: "uart", present: true }],
             capabilities: { flash: true, power_cycle: "emulated" },
+            hardware,
           },
           selector: { chip: "esp32c6" },
           interface: "uart",

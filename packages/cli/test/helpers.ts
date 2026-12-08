@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Principal, PrincipalResolver } from "@boardyard/server/src/auth/principal.ts";
 import { FakeClock } from "@boardyard/server/src/clock.ts";
 import { FakeDeviceSource } from "@boardyard/server/src/devices/fake-source.ts";
+import type { ProbedHardware } from "@boardyard/server/src/drivers/contract.ts";
 import { FakeDriver } from "@boardyard/server/src/drivers/fake.ts";
 import { FakeTransports } from "@boardyard/server/src/serial/fake-transport.ts";
 import { EspResetDetector } from "@boardyard/server/src/tunnel/esp-reset-detector.ts";
@@ -41,13 +42,14 @@ const bearer: PrincipalResolver = (request): Principal => {
   return { kind: "token", owner: { kind: "token", name }, scopes: new Set(["agent"]) };
 };
 
-export type FarmBoard = { usbPath: string; tty: string; chip: string; mac: string };
+/** A board of the farm; `revision` makes its probe read the chip's hardware with that silicon revision. */
+export type FarmBoard = { usbPath: string; tty: string; chip: string; mac: string; revision?: string };
 
-/** Two ESP32s and an ESP32-C6 on CP2102 bridges in the UH720's slots 1-2:2 to 1-2:4. */
+/** Two ESP32s and an ESP32-C6 (silicon revision v0.2) on CP2102 bridges in the UH720's slots 1-2:2 to 1-2:4. */
 export const DEFAULT_BOARDS: FarmBoard[] = [
   { usbPath: "1-2.2", tty: "ttyUSB0", chip: "esp32", mac: "7c:df:a1:00:00:01" },
   { usbPath: "1-2.3", tty: "ttyUSB1", chip: "esp32", mac: "7c:df:a1:00:00:02" },
-  { usbPath: "1-2.4", tty: "ttyUSB2", chip: "esp32c6", mac: "7c:df:a1:00:00:03" },
+  { usbPath: "1-2.4", tty: "ttyUSB2", chip: "esp32c6", mac: "7c:df:a1:00:00:03", revision: "v0.2" },
 ];
 
 /**
@@ -56,6 +58,24 @@ export const DEFAULT_BOARDS: FarmBoard[] = [
  * `restart()` stops the server and starts a new one on the same port and data directory, with the same boards
  * plugged in, as a container restart would; `server`, `devices`, `driver` and `transports` are then the new ones.
  */
+/** What esptool would print about a chip of `chip` with `revision`, as the fake driver's probe answers it. */
+function hardwareOf(chip: string, mac: string, revision: string): ProbedHardware {
+  const model = chip.toUpperCase().replace(/^ESP32(?=.)/, "ESP32-");
+  return {
+    description: `${model} (QFN32) (revision ${revision})`,
+    model,
+    package: "QFN32",
+    revision,
+    features: ["Wi-Fi 6", "BT 5 (LE)"],
+    crystal: "40MHz",
+    usbMode: null,
+    mac,
+    eui64: null,
+    flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024, type: null, voltage: null },
+    esptool: "5.7.0",
+  };
+}
+
 export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
   const clock = new FakeClock();
   const nvsBlank = new Map<string, boolean>(boards.map((board) => [board.usbPath, true]));
@@ -68,7 +88,12 @@ export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
     const flashesSeen = new Map<string, number>();
     for (const board of boards) {
       devices.plug({ usbPath: board.usbPath, vid: "10c4", pid: "ea60", tty: board.tty });
-      driver.answer(board.usbPath, { chip: board.chip, mac: board.mac, flashSize: 4 * 1024 * 1024 });
+      driver.answer(board.usbPath, {
+        chip: board.chip,
+        mac: board.mac,
+        flashSize: 4 * 1024 * 1024,
+        hardware: board.revision === undefined ? null : hardwareOf(board.chip, board.mac, board.revision),
+      });
       const detector = new EspResetDetector();
       transports.listen((call) => {
         if (call.path !== `/dev/${board.tty}` || call.op !== "lines") return;

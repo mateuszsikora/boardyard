@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeMac } from "../../boards/identity.ts";
-import { DriverError, type DriverFailure } from "../contract.ts";
+import { DriverError, type DriverFailure, type ProbedHardware } from "../contract.ts";
 
 /** The oldest esptool major version the driver runs: 5 names commands and options with hyphens (plan KTD6). */
 export const ESPTOOL_MIN_MAJOR = 5;
@@ -194,6 +194,55 @@ export function parseChipInfo(raw: string): ChipInfo {
     mac,
     flashSize: size === null ? null : flashSizeBytes(size),
     usbMode: line(output, /^USB mode:\s+(.+)$/m),
+  };
+}
+
+/**
+ * Everything esptool's `flash-id` prints about the chip and its flash (docs/features/boards-technical.md, "The esp
+ * driver"): the chip line split into model, package and revision (`ESP32-C6FH4 (QFN32) (revision v0.2)`; an ESP32
+ * or ESP8266 has no package, an ESP8266 no revision), the features, the crystal, the USB mode, the base MAC and a
+ * chip's EUI-64 (printed as `MAC` beside `BASE MAC`), the flash's JEDEC IDs, size, type and voltage, and esptool's
+ * version from its first line. esptool 4's `Chip is …` and `Crystal is …` are read too.
+ */
+export function parseHardware(raw: string): ProbedHardware {
+  const output = cleanOutput(raw);
+  const info = parseChipInfo(raw);
+  const description = info.description;
+  let packageName: string | null = null;
+  let revision: string | null = null;
+  for (const [, group = ""] of (description ?? "").matchAll(/\(([^()]*)\)/g)) {
+    const rev = /^revision\s+(\S+)$/.exec(group.trim());
+    if (rev !== null) revision = rev[1] ?? null;
+    else packageName ??= group.trim();
+  }
+  const features = line(output, /^Features:\s*(.+)$/m);
+  const baseMac = line(output, /^BASE MAC:\s*(\S+)/m);
+  const eui64 = baseMac === null ? null : line(output, /^MAC:\s*(\S+)/m);
+  const voltage = /^Flash voltage set by (?:an? )?(.+?):\s*(\S+)\s*$/m.exec(output);
+  return {
+    description,
+    model: description === null ? null : (/^(\S+)/.exec(description)?.[1] ?? null),
+    package: packageName,
+    revision,
+    features:
+      features === null
+        ? []
+        : features
+            .split(",")
+            .map((each) => each.trim())
+            .filter((each) => each !== ""),
+    crystal: line(output, /^Crystal (?:frequency:|is)\s*(\S+)/m),
+    usbMode: info.usbMode,
+    mac: info.mac,
+    eui64: eui64 === null || !/^([0-9a-f]{2}:){7}[0-9a-f]{2}$/i.test(eui64) ? null : eui64.toLowerCase(),
+    flash: {
+      manufacturer: line(output, /^Manufacturer:\s*(\S+)/m),
+      device: line(output, /^Device:\s*(\S+)/m),
+      size: info.flashSize,
+      type: line(output, /^Flash type set in eFuse:\s*(.+)$/m),
+      voltage: voltage === null ? null : `${voltage[2]} (${voltage[1]})`,
+    },
+    esptool: line(output, /^esptool(?:\.py)? v(\S+)/m),
   };
 }
 

@@ -20,6 +20,7 @@ export const genericSerialDriver: Driver = {
     chip: null,
     fingerprint: descriptorFingerprint(device),
     flashSize: null,
+    hardware: null,
   }),
   reset: () => missing("be reset"),
   enterBootloader: () => missing("enter a bootloader"),

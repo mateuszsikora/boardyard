@@ -35,7 +35,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 
 | Command | What it does | stdout without `--json` |
 |---|---|---|
-| `by boards` | Lists the boards: ID, chip, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. | the table |
+| `by boards` | Lists the boards: ID, chip with its silicon revision (`esp32c6 v0.2`) when the farm's probe read one, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. With `--json`, each board's `hardware` holds the chip model, package, revision, features, crystal, MAC and flash ([the API](api-user.md#boards-settings-and-holds)). | the table |
 | `by acquire [selector \| --item SELECTOR…] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once. | the lease ID |
 | `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
@@ -106,7 +106,7 @@ A wait ends in one of these ways:
 
 | Outcome | Exit | Message on stderr |
 |---|---|---|
-| A board was granted | 0 | `Leased <board> (<chip>) as <lease>; ends after 300 s without activity, at … at the latest.` |
+| A board was granted | 0 | `Leased <board> (<chip>) as <lease>; ends after 300 s without activity, at … at the latest.`, the chip with its revision when known: `Leased c6-a1b2c3 (esp32c6 v0.2) as …` |
 | The wait (10 min, or `--wait DURATION`) ran out | 4 | `by: No board was granted within <duration>; the ticket was cancelled.` |
 | No present board can serve the selector any more | 3 | the `no_matching_board` error |
 | The ticket expired or was removed | 4 | the `ticket_expired` or `ticket_cancelled` error |
@@ -220,9 +220,9 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 
 | Field | Meaning |
 |---|---|
-| `lease` | the lease as granted |
+| `lease` | the lease as granted; each item's `board.hardware` names the chip model, package, silicon revision and flash |
 | `boardId` | the board |
-| `flash` | `written` (offset and size of each region) and `verified` of the image's flash |
+| `flash` | `written` (offset, size and SHA-256 of each region) and `verified` of the image's flash |
 | `repeat`, `cold` | the options |
 | `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture` |
 | `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |

@@ -9,6 +9,20 @@ import type { TransportHandlers } from "../../src/serial/transport.ts";
 import { flush } from "../leases/helpers.ts";
 import { cleanupFarm, fakeImages, pathOf } from "./helpers.ts";
 
+const HARDWARE = {
+  description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+  model: "ESP32-C6FH4",
+  package: "QFN32",
+  revision: "v0.2",
+  features: ["Wi-Fi 6"],
+  crystal: "40MHz",
+  usbMode: "USB-Serial/JTAG",
+  mac: null,
+  eui64: null,
+  flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024, type: null, voltage: null },
+  esptool: "5.7.0",
+};
+
 describe("the healthcheck of free boards", () => {
   it("listens to the heartbeat of a free board without touching it", async () => {
     const farm = await cleanupFarm();
@@ -56,6 +70,24 @@ describe("the healthcheck of free boards", () => {
     expect(farm.ops()).toEqual(["probe", "probe", "reset", "probe"]);
     expect(farm.boardRow(id)).toMatchObject({ status: "error", statusDetail: "healthcheck_failed" });
     void mac;
+  });
+
+  it("stores the hardware its probe reads, and not that of another board found in the slot", async () => {
+    const farm = await cleanupFarm();
+    const { id } = farm.addEsp({ id: "c6-000105", chipAnswer: { hardware: HARDWARE } });
+    farm.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, id)).run();
+    expect(farm.boardRow(id)?.hardware).toBeNull();
+    await farm.healthcheck.check(id);
+    expect(farm.boardRow(id)?.hardware).toEqual({ ...HARDWARE, probedAt: farm.clock.now().toISOString() });
+
+    farm.clock.advance(PROBE_CHECK_INTERVAL_MS);
+    farm.driver.answer(pathOf(id), {
+      chip: "esp32c6",
+      mac: "7c:df:a1:ff:ff:ff",
+      hardware: { ...HARDWARE, revision: "v9.9" },
+    });
+    await farm.healthcheck.check(id);
+    expect(farm.boardRow(id)?.hardware?.revision).toBe("v0.2");
   });
 
   it("stops listening when the board is leased", async () => {

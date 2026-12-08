@@ -4,12 +4,13 @@
 import { type Board, BoardListSchema } from "@boardyard/shared";
 import { parseCommand, usage } from "../args.ts";
 import type { Command } from "../context.ts";
-import { table } from "../output.ts";
+import { chipOf, table } from "../output.ts";
 
 const HELP = `Usage: by boards [--json]
 
-List the farm's boards: ID, chip, slot, interfaces, status, queue length and tags, and who holds each or why it
-cannot be leased now. --json prints {"boards": [...]}, the answer of GET /api/v1/boards.
+List the farm's boards: ID, chip and its silicon revision, slot, interfaces, status, queue length and tags, and who
+holds each or why it cannot be leased now. --json prints {"boards": [...]}, the answer of GET /api/v1/boards, with
+each board's hardware (chip model, package, revision, features, crystal, MAC and flash) in "hardware".
 `;
 
 function note(board: Board): string {
@@ -25,7 +26,7 @@ export function boardsTable(boards: readonly Board[]): string {
   for (const board of boards) {
     rows.push([
       board.id,
-      board.chip ?? board.family,
+      chipOf(board),
       board.slot ?? "-",
       board.interfaces.map((i) => i.type).join(",") || "-",
       board.status,

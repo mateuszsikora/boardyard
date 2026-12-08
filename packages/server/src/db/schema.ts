@@ -13,6 +13,7 @@ import {
   ESP_CHIPS,
   EventLevelSchema,
   FingerprintSchema,
+  type Hardware,
   InterfaceTypeSchema,
   LeaseEndReasonSchema,
   LeaseModeSchema,
@@ -122,6 +123,11 @@ export const board = sqliteTable(
     statusDetail: text("status_detail"),
     recoverable: flag("recoverable").notNull().default(false),
     flashSize: integer("flash_size"),
+    /**
+     * The chip and flash as the last esp probe read them (the API's `Hardware`), answered as stored; null until one
+     * has. A row keeps the fields of the version that probed it, so a field added to `Hardware` must be nullable.
+     */
+    hardware: text("hardware", { mode: "json" }).$type<Hardware>(),
     lastSlotId: text("last_slot_id").references(() => slot.id),
     /** Set when a lease ends, cleared only by a finished cleanup (plan KTD20). */
     needsCleanup: flag("needs_cleanup").notNull().default(false),

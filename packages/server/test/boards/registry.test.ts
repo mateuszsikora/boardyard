@@ -6,13 +6,26 @@ import { BoardRegistry, PROBE_TIMEOUT_MS, REFRESH_TIMEOUT_MS } from "../../src/b
 import { updateBoardSettings } from "../../src/boards/settings.ts";
 import { board, boardInterface, boardSettings, event, lease as leaseTable } from "../../src/db/schema.ts";
 import { FakeDeviceSource, type FakePlug } from "../../src/devices/fake-source.ts";
-import type { Driver, DriverCall, DriverTarget, ProbeResult } from "../../src/drivers/contract.ts";
+import type { Driver, DriverCall, DriverTarget, ProbedHardware, ProbeResult } from "../../src/drivers/contract.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { DriverRegistry } from "../../src/drivers/registry.ts";
 import { eventually, MemoryLogger, startTestServer } from "../helpers.ts";
 import { AGENT, expectValidEvents, flush, setup } from "../leases/helpers.ts";
 
 const C6_MAC = "7c:df:a1:00:00:01";
+const C6_HARDWARE: ProbedHardware = {
+  description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+  model: "ESP32-C6FH4",
+  package: "QFN32",
+  revision: "v0.2",
+  features: ["Wi-Fi 6", "BT 5 (LE)", "IEEE802.15.4"],
+  crystal: "40MHz",
+  usbMode: null,
+  mac: C6_MAC,
+  eui64: null,
+  flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024, type: null, voltage: null },
+  esptool: "5.7.0",
+};
 const S3_MAC = "f4:12:fa:00:00:02";
 
 /** An ESP32-C6 on native USB (USB-Serial/JTAG, whose serial is the MAC) in slot 1-2:2. */
@@ -127,7 +140,13 @@ async function farm(
 describe("new boards", () => {
   it("gives a board never seen an ID <short chip>-<6 hex>, probing, then free, with its eFuse baseline", async () => {
     const f = await farm();
-    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC, flashSize: 4 * 1024 * 1024, efuse: { blocks: 1 } });
+    f.fake.answer("1-2.1.3", {
+      chip: "esp32c6",
+      mac: C6_MAC,
+      flashSize: 4 * 1024 * 1024,
+      efuse: { blocks: 1 },
+      hardware: C6_HARDWARE,
+    });
     await f.plug(cp2102());
 
     const row = f.only();
@@ -143,6 +162,7 @@ describe("new boards", () => {
       flashSize: 4 * 1024 * 1024,
       lastSlotId: "1-2.1:3",
       efuseBaseline: { blocks: 1 },
+      hardware: { ...C6_HARDWARE, probedAt: row.firstSeenAt.toISOString() },
     });
     const [added] = f.ofType("board.added");
     expect(added?.data.board).toMatchObject({ id: row.id, status: "probing", slot: "1-2.1:3" });
@@ -254,6 +274,22 @@ describe("boards that move or come back", () => {
     ]);
     expect(f.ofType("board.added").map((e) => e.data.board.id)).toEqual([id, id]);
     expect(f.fake.callsOf("readEfuse")).toHaveLength(1);
+  });
+
+  it("fills in the hardware of a known board without one when a probe reads it, keeping its chip and flash size", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC, flashSize: 4 * 1024 * 1024 });
+    await f.plug(cp2102());
+    const id = f.only().id;
+    expect(f.only().hardware).toBeNull();
+    await f.unplug("1-2.1.3");
+
+    f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC, flashSize: 4 * 1024 * 1024, hardware: C6_HARDWARE });
+    await f.plug(cp2102());
+    const row = f.only();
+    expect(row).toMatchObject({ id, chip: "esp32c6", flashSize: 4 * 1024 * 1024, status: "free" });
+    expect(row.hardware).toEqual({ ...C6_HARDWARE, probedAt: row.lastSeenAt.toISOString() });
+    expect(f.fake.callsOf("probe")).toHaveLength(2);
   });
 
   it("gives two CH340 boards without a serial two IDs, and a CH340 moved to another slot a new one", async () => {

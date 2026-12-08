@@ -27,7 +27,7 @@ const CAPTURE =
 export const boardTools: Tool[] = [
   defineTool({
     name: "flash",
-    description: `Flash an image onto the leased board on the server, verify it, and reset the board. \`image\` is a path on this machine: an ESP-IDF build directory (or its flasher_args.json), or a single .bin. A .bin goes to \`offset\`; without it, an application image goes to 0x10000 and a merged image (bootloader first) to 0x0. ${CAPTURE}`,
+    description: `Flash an image onto the leased board on the server, verify it, and reset the board. \`image\` is a path on this machine: an ESP-IDF build directory (or its flasher_args.json), or a single .bin. A .bin goes to \`offset\`; without it, an application image goes to 0x10000 and a merged image (bootloader first) to 0x0. The answer's \`written\` lists each region with the SHA-256 of what was written. ${CAPTURE}`,
     input: z
       .strictObject({
         leaseId: LeaseIdSchema,

@@ -16,6 +16,7 @@ import {
   type FlashImage,
   type FlashOptions,
   type LineStep,
+  type ProbedHardware,
   type ProbeResult,
   type ResetKind,
 } from "./contract.ts";
@@ -27,6 +28,8 @@ export type FakeChip = {
   chip: string;
   mac: string;
   flashSize?: number | null;
+  /** What the probe reads about the chip and flash; null by default. */
+  hardware?: ProbedHardware | null;
   /** What `readEfuse` returns; `{ mac }` by default. */
   efuse?: unknown;
   /** `readEfuse` fails. */
@@ -203,6 +206,7 @@ export class FakeDriver implements Driver {
       chip: answer.chip,
       fingerprint: { kind: "mac", value: mac },
       flashSize: answer.flashSize ?? null,
+      hardware: answer.hardware ?? null,
     };
   }
 

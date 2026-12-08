@@ -201,9 +201,16 @@ describe("long leases", () => {
     // The owner's tickets need no heartbeat.
     const waiting = ticketOf(t.engine.requestLease(OWNER, longC6(t, HOUR)));
     t.clock.advance(HOUR);
+    // The same message a heartbeat or a cancel of the ticket answers.
     expect(t.engine.getTicket(OWNER, waiting.id)).toMatchObject({
       state: "expired",
-      ended: { error: { code: "ticket_expired", reason: "until" } },
+      ended: {
+        error: {
+          code: "ticket_expired",
+          reason: "until",
+          message: "The ticket expired: its until passed before a board was free.",
+        },
+      },
     });
     expect(types(t.events)).toContain("ticket.expired");
   });

@@ -10,7 +10,6 @@ import {
   compareCodeUnits,
   type ErrorCode,
   type EventLevel,
-  errorBody,
   type HoldRequest,
   type Lease,
   type LeaseEnd,
@@ -1836,10 +1835,8 @@ export class LeaseEngine {
           ? null
           : {
               at: row.endedAt.toISOString(),
-              error:
-                row.endErrorCode === null
-                  ? null
-                  : errorBody(row.endErrorCode, row.endReason === null ? {} : { reason: row.endReason }).error,
+              // The same error a heartbeat or a cancel of this ticket answers.
+              error: row.endErrorCode === null ? null : ticketEndedError(row).toBody().error,
             },
     };
   }

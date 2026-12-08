@@ -1,6 +1,7 @@
 # The last step of a release (docs/guides/development.md#releases): when the owner publishes the draft that
 # release.yml created, a stable version (1.0.0 or later) also gets the image tags <major>.<minor>, <major> and
 # latest, pointing at the image release.yml pushed under its exact version. A 0.x version gets no other tag.
+# The npm package release.yml built for the tag is published to npm as boardyard, with npm's trusted publishing.
 name: Publish release
 
 on:
@@ -37,3 +38,80 @@ jobs:
           trap 'docker logout ghcr.io || true' EXIT
           docker buildx imagetools create --tag "$image:${version%.*}" --tag "$image:${version%%.*}" \
             --tag "$image:latest" "$image:$version"
+
+  # The tarball is the artifact npm-package of the release.yml run that built the tag, so what is published is what
+  # that run packed and checked. npm authenticates the job by its OIDC token (trusted publishing, no secret) and adds
+  # provenance. Skips, with a notice, a tarball packed before npm publishing existed, a package npm does not know yet
+  # (its first version is published by hand, docs/guides/development.md#the-npm-package), and a version already there.
+  npm:
+    if: startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+
+      - name: Find the release run
+        id: run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --event push --commit "$sha" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run" ]; then
+            echo "::error::No successful release.yml run built $TAG ($sha); its npm-package artifact is what gets published"
+            exit 1
+          fi
+          echo "release.yml run $run built $TAG"
+          echo "id=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to npm
+        run: |
+          set -eu
+          version="${TAG#v}"
+          tarball=$(ls "$RUNNER_TEMP"/npm/*.tgz)
+          manifest=$(tar -xOzf "$tarball" package/package.json)
+          name=$(node -e 'console.log(JSON.parse(process.argv[1]).name)' "$manifest")
+          packed=$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$manifest")
+          if [ "$name" != boardyard ]; then
+            echo "::notice::$TAG packed the npm package as $name, before it was published as boardyard; nothing is published."
+            exit 0
+          fi
+          if [ "$packed" != "$version" ]; then
+            echo "::error::The npm package of $TAG holds version $packed, not $version"
+            exit 1
+          fi
+          if ! npm view boardyard version > /dev/null 2>&1; then
+            echo "::notice::boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package)."
+            exit 0
+          fi
+          if npm view "boardyard@$version" version > /dev/null 2>&1; then
+            echo "::notice::boardyard@$version is already on npm; nothing is published."
+            exit 0
+          fi
+          # A version with a prerelease part goes to the dist-tag next, so it never becomes what npm installs by default.
+          case "$version" in
+            *-*) dist=next ;;
+            *) dist=latest ;;
+          esac
+          npm --version
+          npm publish "$tarball" --access public --tag "$dist"
+          rm -rf -- "$RUNNER_TEMP/npm"

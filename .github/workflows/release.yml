@@ -159,7 +159,8 @@ jobs:
           docker image rm "$LOCAL_IMAGE-amd64" "$LOCAL_IMAGE-arm64" 2>/dev/null || true
 
   # The `by` binaries (bun build --compile, plan KTD18) and docker-compose.yml, kept as the artifact release-files for
-  # the draft, and the npm package, built but not published: it stays a workflow artifact until the owner approves publishing to npm.
+  # the draft, and the npm package `boardyard`, kept as the artifact npm-package, which publish-release.yml publishes
+  # when the owner publishes the release.
   cli:
     needs: [version, tag]
     if: ${{ !cancelled() && needs.version.outputs.version != '' && (needs.version.outputs.publish != 'true' || needs.tag.result == 'success') }}
@@ -205,9 +206,13 @@ jobs:
           cp ../../docker-compose.yml "$OUT/"
           (cd "$OUT" && sha256sum by-* docker-compose.yml > SHA256SUMS && cat SHA256SUMS)
 
+      # The workspace calls the package @boardyard/cli and keeps it private; it is published as boardyard
+      # (docs/decisions/cli.md). Only this job's checkout is changed.
       - name: npm package
         working-directory: packages/cli
         run: |
+          npm pkg set name=boardyard
+          npm pkg delete private
           pnpm run bundle
           test "$(node dist/by.js --version)" = "$VERSION"
           pnpm pack --pack-destination "$RUNNER_TEMP/npm"

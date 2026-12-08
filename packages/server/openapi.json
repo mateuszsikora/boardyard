@@ -653,6 +653,9 @@
             "exclusiveMinimum": 0,
             "description": "Flash size in bytes, when the probe reports it."
           },
+          "hardware": {
+            "$ref": "#/components/schemas/Hardware"
+          },
           "holder": {
             "$ref": "#/components/schemas/Holder"
           },
@@ -680,6 +683,7 @@
           "tags",
           "note",
           "flashSize",
+          "hardware",
           "holder",
           "queueLength",
           "health"
@@ -811,6 +815,152 @@
           "jtag",
           "efuse_writable"
         ]
+      },
+      "Hardware": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "esptool's chip line, e.g. `ESP32-C6FH4 (QFN32) (revision v0.2)`."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chip model, more precise than `chip`, e.g. `ESP32-C6FH4`."
+          },
+          "package": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chip package, e.g. `QFN32`; null when esptool printed none."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The silicon revision, e.g. `v0.2`."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "esptool's features, e.g. `Wi-Fi 6`, `BT 5 (LE)`, `Embedded Flash 4MB`."
+          },
+          "crystal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Crystal frequency, e.g. `40MHz`."
+          },
+          "usbMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`USB-Serial/JTAG` or `USB-OTG` when the ROM talks over native USB."
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The base MAC, e.g. `40:4c:ca:5a:7b:2c`."
+          },
+          "eui64": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The 8-byte EUI-64 of a chip with an IEEE 802.15.4 radio (ESP32-C6, -H2)."
+          },
+          "flash": {
+            "type": "object",
+            "properties": {
+              "manufacturer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "JEDEC manufacturer ID in hex as esptool prints it, e.g. `46`."
+              },
+              "device": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "JEDEC device ID in hex, e.g. `4016`."
+              },
+              "size": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "exclusiveMinimum": 0,
+                "description": "Detected flash size in bytes."
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Flash type set in eFuse, e.g. `quad (4 data lines)`."
+              },
+              "voltage": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Flash voltage and what sets it, e.g. `3.3V (eFuse)`."
+              }
+            },
+            "required": [
+              "manufacturer",
+              "device",
+              "size",
+              "type",
+              "voltage"
+            ]
+          },
+          "esptool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The esptool version of the probe, e.g. `5.7.0`."
+          },
+          "probedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server stored what the probe read, moments after the probe."
+          }
+        },
+        "required": [
+          "description",
+          "model",
+          "package",
+          "revision",
+          "features",
+          "crystal",
+          "usbMode",
+          "mac",
+          "eui64",
+          "flash",
+          "esptool",
+          "probedAt"
+        ],
+        "description": "The chip and flash as the board's last probe read them; null for a board no esp probe has read yet."
       },
       "Holder": {
         "type": [
@@ -1247,6 +1397,9 @@
             "exclusiveMinimum": 0,
             "description": "Flash size in bytes, when the probe reports it."
           },
+          "hardware": {
+            "$ref": "#/components/schemas/Hardware"
+          },
           "holder": {
             "$ref": "#/components/schemas/Holder"
           },
@@ -1281,6 +1434,7 @@
           "tags",
           "note",
           "flashSize",
+          "hardware",
           "holder",
           "queueLength",
           "health",
@@ -1630,6 +1784,9 @@
               "pattern": "^[a-z0-9][a-z0-9@._:/+-]{0,63}$",
               "description": "Tag, e.g. psram or bme280@i2c."
             }
+          },
+          "hardware": {
+            "$ref": "#/components/schemas/Hardware"
           }
         },
         "required": [
@@ -1640,7 +1797,8 @@
           "interfaces",
           "recoverable",
           "capabilities",
-          "tags"
+          "tags",
+          "hardware"
         ]
       },
       "SelectorInResponse": {
@@ -2177,11 +2335,17 @@
                 "size": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "SHA-256 of the bytes written at this offset, in lowercase hex."
                 }
               },
               "required": [
                 "offset",
-                "size"
+                "size",
+                "sha256"
               ]
             }
           },

@@ -24,7 +24,7 @@ It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it can
 
 | Tool | What it does | Arguments (defaults) |
 |---|---|---|
-| `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder and expiry, and `unavailableReason`. | none |
+| `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder and expiry, `unavailableReason`, and `hardware` (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). | none |
 | `get_board` | One board with its health, `recoverable` and recent leases. | `boardId` |
 | `get_events` | Farm events after a cursor, oldest first. | `since`, `limit` (100, at most 1000) |
 | `acquire` | Leases a board, or one board per item; waits a bounded time, then returns a ticket. | `selector` or `items`, `idleTimeout` (300 s, 10 to 1800), `label`, `wait` (30 s, 0 to 300) |
@@ -33,7 +33,7 @@ It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it can
 | `list_my_leases` | Your own leases, to find one again. | `active` (true), `limit` (100, at most 1000) |
 | `renew` | Moves the idle deadline to now plus `idleTimeout`. | `leaseId` |
 | `release` | Ends the lease and closes its local tunnels; releasing again returns the ended lease. | `leaseId` |
-| `flash` | Uploads an image from this machine (a build directory, its `flasher_args.json`, or a `.bin`; a relative path is resolved in the MCP server's working directory); the server flashes, verifies and resets the board. | `leaseId`, `image`, `offset`, `board`, capture options |
+| `flash` | Uploads an image from this machine (a build directory, its `flasher_args.json`, or a `.bin`; a relative path is resolved in the MCP server's working directory); the server flashes, verifies and resets the board. The answer's `written` gives the SHA-256 of each region written. | `leaseId`, `image`, `offset`, `board`, capture options |
 | `reset` | Resets the board, or into the bootloader. | `leaseId`, `mode` (`normal` or `bootloader`), `board`, capture options |
 | `power` | Switches the slot's power off or on, or cycles it. | `leaseId`, `action` (`off`, `on`, `cycle`), `board` |
 | `read_serial` | Reads the board's session log from a cursor or a time, bounded, optionally until a pattern appears. | `leaseId`, `board`, `since`, `format` (`lines`), `maxBytes` (8192, at most 1048576), `untilPattern`, `timeout` (10 s, at most 300) |

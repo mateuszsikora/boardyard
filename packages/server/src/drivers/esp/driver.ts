@@ -29,6 +29,7 @@ import {
   Esptool,
   type EsptoolOptions,
   parseChipInfo,
+  parseHardware,
   withTempDir,
 } from "./esptool.ts";
 import { openLines, resetInvocation, resetLines, resetStrategy } from "./reset.ts";
@@ -180,6 +181,7 @@ export class EspDriver implements Driver {
       chip: info.chip,
       fingerprint: { kind: "mac", value: info.mac },
       flashSize: info.flashSize,
+      hardware: parseHardware(output),
     };
   }
 

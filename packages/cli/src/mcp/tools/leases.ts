@@ -59,7 +59,9 @@ const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one boa
 
 Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without activity, that is a call that names it or bytes through its tunnel while a tool is connected (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
 
-When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists what the farm has and the closest boards.`;
+When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists what the farm has and the closest boards.
+
+Each item's \`board\` carries \`hardware\` (chip model, package, silicon revision, features, MAC and flash, as the farm's last probe read them): record it with the board ID in your results, so they say which board you tested on.`;
 
 export const leaseTools: Tool[] = [
   defineTool({

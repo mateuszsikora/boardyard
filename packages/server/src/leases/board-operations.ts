@@ -4,7 +4,7 @@
 // A flash writes through the driver with the port lent to it, then resets the board on the open port, so a capture
 // opened before the reset records the board's first bytes. Documented in docs/features/leases-technical.md.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   BoardyardError,
   type Capture,
@@ -153,7 +153,11 @@ export class BoardOperations {
       return {
         boardId,
         operationId,
-        written: image.parts.map((part) => ({ offset: part.offset, size: part.data.length })),
+        written: image.parts.map((part) => ({
+          offset: part.offset,
+          size: part.data.length,
+          sha256: createHash("sha256").update(part.data).digest("hex"),
+        })),
         // esptool 5 checks every written region's MD5 and fails the write when one differs (plan KTD24).
         verified: true,
         ...after,

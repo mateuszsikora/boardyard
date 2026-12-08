@@ -194,6 +194,7 @@ function basicsOf(
         hasRealPower(row.slot, presence?.switchesPorts?.() === true),
       ),
       tags: row.settings?.tags ?? [],
+      hardware: row.board.hardware ?? null,
     },
     tunnelInterface: tunnel?.type ?? null,
   };
@@ -286,6 +287,7 @@ export function boardViews(
       tags: basics.tags,
       note: settings?.note ?? null,
       flashSize: boardRow.flashSize,
+      hardware: basics.hardware,
       holder,
       queueLength: queueLength.get(boardRow.id) ?? 0,
       health: healthOf(boardRow, health),

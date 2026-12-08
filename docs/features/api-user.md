@@ -11,7 +11,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | `GET /api/v1/first-run`, `POST /api/v1/first-run` | Whether the owner account still has to be created, and creating it on a fresh install ([authentication](auth-user.md#first-run-creating-the-owner-account)). |
 | `POST /api/v1/auth/sign-in/email`, `POST /api/v1/auth/sign-out`, `GET /api/v1/auth/get-session` | The owner's sign-in, sign-out and session (Better Auth's routes, [authentication](auth-user.md)); not in the OpenAPI document. |
 | `GET /api/v1/tokens`, `POST /api/v1/tokens`, `DELETE /api/v1/tokens/<id>` | The owner's agent tokens: list them, create one (the token and a command that saves it are in that answer only), revoke one, which ends its leases and tickets ([authentication](auth-user.md#agent-tokens)). |
-| `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length and flash health. |
+| `GET /api/v1/boards` | `{"boards":[…]}`: every board the farm knows, present or not, ordered by ID, with its status, why it cannot be granted now (`unavailableReason`), slot, interfaces, capabilities, tags, holder (the lease on it), queue length, flash health, and `hardware`: what the last probe read about the chip and flash (model, package, silicon revision, features, crystal, MAC, flash IDs and size, below). |
 | `GET /api/v1/boards/<id>` | One board, as in the list, plus `recentLeases`: its last 20 leases, newest first, with owner, mode, start, end and end reason. An unknown ID is `404` `not_found` (`No board <id>.`). |
 | `POST /api/v1/leases` | Ask for a board: `201` with a lease or `202` with a ticket. |
 | `GET /api/v1/leases`, `GET /api/v1/leases/<id>`, `POST /api/v1/leases/<id>/renew`, `DELETE /api/v1/leases/<id>` | List your leases, read, renew and release one. The owner lists every owner's leases with `GET /api/v1/leases?owner=all`; an agent token gets `403` `forbidden`. |
@@ -61,7 +61,7 @@ cd build && curl -H "Authorization: Bearer $BOARDYARD_TOKEN" -F files=@flasher_a
   http://boardyard.local/api/v1/leases/<id>/flash
 ```
 
-The answer lists the regions written, `verified: true`, `logCursor` (the log position at the reset into the new firmware) and `capture`. The upload may be 16 MiB of image plus 64 KiB of form framing; a larger one answers `413` `payload_too_large` as soon as the server sees it. File names that are absolute or contain `..`, in the form or in `flasher_args.json`, answer `400` `invalid_request`. If esptool fails, the answer is `502` `flash_failed` with esptool's error in the message, and the lease stays active. If the image was written but the reset after it failed, the answer is `502` `operation_failed` with `reason` `reset_failed`, `details.written: true` and `retryable: false`: reset the board, there is no need to flash again.
+The answer lists the regions written, each with its `offset`, `size` and `sha256` (the SHA-256 of the bytes written there, in lowercase hex), `verified: true`, `logCursor` (the log position at the reset into the new firmware) and `capture`. The upload may be 16 MiB of image plus 64 KiB of form framing; a larger one answers `413` `payload_too_large` as soon as the server sees it. File names that are absolute or contain `..`, in the form or in `flasher_args.json`, answer `400` `invalid_request`. If esptool fails, the answer is `502` `flash_failed` with esptool's error in the message, and the lease stays active. If the image was written but the reset after it failed, the answer is `502` `operation_failed` with `reason` `reset_failed`, `details.written: true` and `retryable: false`: reset the board, there is no need to flash again.
 
 Reset a board, normally or into its ROM bootloader (download mode), where esptool can connect to it through the tunnel without resetting it again:
 
@@ -75,6 +75,14 @@ Both take the capture options: `capture` (seconds, 1 to 600), `format` (`lines` 
 Read the serial log of a board of your lease: `GET /api/v1/leases/<id>/log?format=lines&since=<cursor>` returns the lines after a cursor (a `logCursor` from a lease, a flash, a reset or an earlier read), each with its time; `since` also takes a time such as `2026-11-27T10:00:00Z`, and without it the log starts at the beginning. `format=raw` returns the board's bytes in base64. Continue from the `cursor` of the answer; `truncated: true` means `limit` (bytes, 1 MiB at most) cut it short. More in [serial session logs](serial-logs-user.md).
 
 ## Boards, settings and holds
+
+A board's `hardware`, in `GET /api/v1/boards` and in the `board` of every lease item, says which silicon it is, so a test result can name it. For an ESP32-C6 DevKit:
+
+```json
+{"description":"ESP32-C6FH4 (QFN32) (revision v0.2)","model":"ESP32-C6FH4","package":"QFN32","revision":"v0.2","features":["Wi-Fi 6","BT 5 (LE)","IEEE802.15.4","Single Core + LP Core","160MHz","Embedded Flash 4MB"],"crystal":"40MHz","usbMode":"USB-Serial/JTAG","mac":"40:4c:ca:5a:7b:2c","eui64":"40:4c:ca:ff:fe:5a:7b:2c","flash":{"manufacturer":"46","device":"4016","size":4194304,"type":null,"voltage":null},"esptool":"5.7.0","probedAt":"2026-12-08T10:00:00.000Z"}
+```
+
+Each field is what esptool's `flash-id` printed, null (`features` empty) when it printed nothing for it; `flash.manufacturer` and `flash.device` are the JEDEC IDs in hex. `probedAt` is when the server stored the probe's result, moments after it ran: the farm probes a board when it first sees it, in the cleanup after every lease, and every 10 minutes while a board the healthcheck probes (the `reset` cleanup setting, or a chip without idle firmware) is free. `hardware` is null for a generic-serial board and for a board no probe has read yet ([boards](boards-user.md#boards)).
 
 `GET /api/v1/boards/<id>/settings` answers a board's settings:
 

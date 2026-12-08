@@ -21,6 +21,7 @@ import {
 } from "@boardyard/shared";
 import type { LeaseWish } from "./args.ts";
 import type { Context } from "./context.ts";
+import { chipOf } from "./output.ts";
 
 /** The shortest pause between two ticket heartbeats. */
 const MIN_HEARTBEAT_MS = 1000;
@@ -30,7 +31,7 @@ export const boardsOf = (lease: Lease) => lease.items.map((item) => item.board.i
 
 /** A note about a new lease: its boards, its chip, and when it ends without activity. */
 export function describeLease(lease: Lease): string {
-  const boards = lease.items.map((item) => `${item.board.id} (${item.board.chip ?? item.board.family})`).join(", ");
+  const boards = lease.items.map((item) => `${item.board.id} (${chipOf(item.board)})`).join(", ");
   const idle = lease.idleTimeout === null ? "" : `; ends after ${lease.idleTimeout} s without activity`;
   const hard = lease.hardExpiresAt === null ? "" : `, at ${lease.hardExpiresAt} at the latest`;
   return `Leased ${boards} as ${lease.id}${idle}${hard}.`;

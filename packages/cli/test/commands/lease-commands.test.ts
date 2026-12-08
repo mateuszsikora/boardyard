@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   BoardListSchema,
   ErrorBodySchema,
@@ -10,7 +11,7 @@ import {
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { BANNER, by, jsonResponse, startFarm } from "../helpers.ts";
-import { appFile } from "../images.ts";
+import { appFile, appImage } from "../images.ts";
 
 describe("by boards", () => {
   it("prints a table, and the board list with --json", async () => {
@@ -21,7 +22,7 @@ describe("by boards", () => {
     const lines = human.stdout.trimEnd().split("\n");
     expect(lines[0]).toMatch(/^BOARD\s+CHIP\s+SLOT\s+INTERFACES\s+STATUS\s+QUEUE\s+TAGS\s+NOTE$/);
     expect(lines).toHaveLength(4);
-    expect(human.stdout).toMatch(/esp32c6\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
+    expect(human.stdout).toMatch(/esp32c6 v0\.2\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
     const json = await by(farm, ["boards", "--json"]);
     expect(BoardListSchema.parse(JSON.parse(json.stdout)).boards).toHaveLength(3);
   });
@@ -43,7 +44,9 @@ describe("the lease commands", () => {
     const flashed = await by(farm, ["flash", lease.id, appFile(), "--capture", "3s", "--json"]);
     expect(flashed.code).toBe(0);
     const flash = FlashResultSchema.parse(JSON.parse(flashed.stdout));
-    expect(flash.written).toEqual([{ offset: 0x10000, size: 4096 }]);
+    expect(flash.written).toEqual([
+      { offset: 0x10000, size: 4096, sha256: createHash("sha256").update(appImage()).digest("hex") },
+    ]);
 
     const human = await by(farm, ["reset", lease.id, "--capture", "2s"]);
     expect(human.code).toBe(0);

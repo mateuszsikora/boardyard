@@ -2,7 +2,7 @@
 // signal every call takes, and `withDeadline`, which ends a call at its deadline whether the driver listens to the
 // signal or not. A new family is a new module behind this contract. Documented in docs/features/boards-technical.md.
 
-import type { Fingerprint, InterfaceType } from "@boardyard/shared";
+import type { Fingerprint, Hardware, InterfaceType } from "@boardyard/shared";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { SerialDevice } from "../devices/topology.ts";
 import type { LineState } from "../serial/transport.ts";
@@ -36,7 +36,12 @@ export type ProbeResult = {
   fingerprint: Fingerprint;
   /** Flash size in bytes, when the probe reports it. */
   flashSize: number | null;
+  /** The chip and flash as the probe read them; null for a driver that reads none (generic serial). */
+  hardware: ProbedHardware | null;
 };
+
+/** The board's hardware as a probe reads it: `Hardware` of the API without `probedAt`, which the server sets. */
+export type ProbedHardware = Omit<Hardware, "probedAt">;
 
 /** What the boards of a driver can do, before slot power and settings are taken into account. */
 export type DriverCapabilities = {

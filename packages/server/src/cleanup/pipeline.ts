@@ -7,11 +7,11 @@
 
 import { BoardyardError, type CleanMode, type Fingerprint, SIM_FAMILY } from "@boardyard/shared";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
-import { GENERIC_SERIAL } from "../boards/identity.ts";
+import { GENERIC_SERIAL, hardwareOf } from "../boards/identity.ts";
 import type { Clock } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
 import { board, boardSettings, type FlashRange, lease, leaseItem } from "../db/schema.ts";
-import { type Driver, type DriverCall, DriverError, type DriverTarget } from "../drivers/contract.ts";
+import { type Driver, type DriverCall, DriverError, type DriverTarget, type ProbeResult } from "../drivers/contract.ts";
 import type { CleanupAborted, CleanupHandler, CleanupOutcome, CleanupRequest } from "../leases/cleanup.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
@@ -154,6 +154,28 @@ export function sameBoard(
 ): boolean {
   if (probed.value.toLowerCase() !== row.fingerprintValue.toLowerCase()) return false;
   return probed.kind === row.fingerprintKind || (row.fingerprintKind === "sim-mac" && probed.kind === "mac");
+}
+
+/**
+ * Stores what a probe of the board read, in its own command: a new flash size, and the chip and flash as `hardware`
+ * (`hardwareOf`, stamped with the time of the write). Nothing when the probe found another board's fingerprint, so
+ * a board swapped in the slot never lends its hardware to the one it replaced.
+ */
+export function recordProbe(engine: LeaseEngine, boardId: string, probed: ProbeResult): void {
+  engine.scheduler.run("recordProbe", (ctx) => {
+    const row = ctx.tx.select().from(board).where(eq(board.id, boardId)).get();
+    if (row === undefined || !sameBoard(row, probed.fingerprint)) return;
+    const resized = probed.flashSize !== null && probed.flashSize !== row.flashSize;
+    if (!resized && probed.hardware === null) return;
+    ctx.tx
+      .update(board)
+      .set({
+        flashSize: probed.flashSize ?? row.flashSize,
+        ...(probed.hardware === null ? {} : { hardware: hardwareOf(probed, ctx.now) }),
+      })
+      .where(eq(board.id, boardId))
+      .run();
+  });
 }
 
 /** A pattern no flash holds by chance: xorshift32 seeded by the offset, so every sector's content differs. */
@@ -368,9 +390,10 @@ export class CleanupPipeline implements CleanupHandler {
   /** A family with a driver but without idle firmware: a reset, and a probe as its healthcheck (docs/spec.md). */
   async #other(run: Run): Promise<CleanupOutcome> {
     await this.#reset(run);
-    await this.#step(run, "fingerprint", this.#timeouts.fingerprint, (driver, target, call) =>
+    const probed = await this.#step(run, "fingerprint", this.#timeouts.fingerprint, (driver, target, call) =>
       driver.probe(target, call),
     );
+    recordProbe(this.#engine, run.boardId, probed);
     return { status: "free" };
   }
 
@@ -448,12 +471,8 @@ export class CleanupPipeline implements CleanupHandler {
       this.#boards.replaced(run.boardId);
       return true;
     }
-    if (probed.flashSize !== null && probed.flashSize !== row.flashSize) {
-      run.flashSize = probed.flashSize;
-      this.#engine.scheduler.run("updateFlashSize", (ctx) =>
-        ctx.tx.update(board).set({ flashSize: probed.flashSize }).where(eq(board.id, run.boardId)).run(),
-      );
-    }
+    if (probed.flashSize !== null) run.flashSize = probed.flashSize;
+    recordProbe(this.#engine, run.boardId, probed);
     return false;
   }
 

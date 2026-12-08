@@ -71,6 +71,13 @@
       "when": 1796368415783,
       "tag": "0009_notification_repeats",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796733669023,
+      "tag": "0010_board_hardware",
+      "breakpoints": true
     }
   ]
 }

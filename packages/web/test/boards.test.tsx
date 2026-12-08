@@ -103,6 +103,7 @@ function board(id: string, port: number, extra: Partial<Board> = {}): Board {
     tags: [],
     note: null,
     flashSize: 4_194_304,
+    hardware: null,
     holder: null,
     queueLength: 0,
     health: {
@@ -194,6 +195,7 @@ const ENDED_LEASE: Lease = {
         recoverable: LEASED.recoverable,
         capabilities: LEASED.capabilities,
         tags: LEASED.tags,
+        hardware: LEASED.hardware,
       },
       selector: { chip: "esp32c6" },
       interface: "usb-serial-jtag",

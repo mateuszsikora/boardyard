@@ -2,6 +2,7 @@
 // talks to createMcpServer() over an in-memory transport, so every answer is also checked against the tool's
 // output schema by the SDK's client. The session measures the agent's activity with the server's fake clock.
 
+import { createHash } from "node:crypto";
 import {
   type ErrorDetail,
   ErrorDetailSchema,
@@ -24,7 +25,7 @@ import { ReadSerialResultSchema, WriteSerialResultSchema } from "../../src/mcp/t
 import { TunnelResultSchema } from "../../src/mcp/tools/tunnels.ts";
 import { Output } from "../../src/output.ts";
 import { BANNER, by, eventually, type Farm, FIRST_BOOT, startFarm, WARM_BOOT } from "../helpers.ts";
-import { appFile } from "../images.ts";
+import { appFile, appImage } from "../images.ts";
 
 const open: BoardyardMcp[] = [];
 afterEach(async () => {
@@ -164,7 +165,9 @@ describe("by mcp: a lease from acquire to release", () => {
     expect(lease.items[0]?.board.chip).toBe("esp32");
 
     const flash = await call("flash", { leaseId: lease.id, image: appFile(), capture: 2 }, FlashResultSchema);
-    expect(flash.written).toEqual([{ offset: 0x10000, size: 4096 }]);
+    expect(flash.written).toEqual([
+      { offset: 0x10000, size: 4096, sha256: createHash("sha256").update(appImage()).digest("hex") },
+    ]);
     expect(flash.capture?.log.format).toBe("lines");
 
     const booted = await call(

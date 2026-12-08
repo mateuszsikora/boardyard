@@ -102,6 +102,7 @@ export const LeaseBoardSchema = BoardSchema.pick({
   recoverable: true,
   capabilities: true,
   tags: true,
+  hardware: true,
 }).meta({ id: "LeaseBoard" });
 export type LeaseBoard = z.infer<typeof LeaseBoardSchema>;
 
@@ -315,7 +316,16 @@ export const FlashResultSchema = z
   .object({
     boardId: BoardIdSchema,
     operationId: OperationIdSchema,
-    written: z.array(z.object({ offset: z.int().nonnegative(), size: z.int().nonnegative() })),
+    written: z.array(
+      z.object({
+        offset: z.int().nonnegative(),
+        size: z.int().nonnegative(),
+        sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .describe("SHA-256 of the bytes written at this offset, in lowercase hex."),
+      }),
+    ),
     verified: z.boolean().describe("True when the flasher's read-back check passed for every region."),
     logCursor: LogCursorSchema.describe("Log position at the reset after flashing."),
     capture: CaptureSchema.nullable(),

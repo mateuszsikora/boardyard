@@ -16,6 +16,7 @@ import {
   flashSizeBytes,
   parseChipInfo,
   parseEfuseSummary,
+  parseHardware,
   parseVersion,
 } from "../../../src/drivers/esp/esptool.ts";
 import { openLines, resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
@@ -177,6 +178,74 @@ describe("parseChipInfo", () => {
   });
 });
 
+describe("parseHardware", () => {
+  it("reads the chip line, features, crystal, MACs, flash IDs and esptool's version of an ESP32-C6", () => {
+    expect(parseHardware(fixture("esp32c6-flash-id.txt"))).toEqual({
+      description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+      model: "ESP32-C6FH4",
+      package: "QFN32",
+      revision: "v0.2",
+      features: ["Wi-Fi 6", "BT 5 (LE)", "IEEE802.15.4", "Single Core + LP Core", "160MHz", "Embedded Flash 4MB"],
+      crystal: "40MHz",
+      usbMode: "USB-Serial/JTAG",
+      mac: "40:4c:ca:5a:7b:2c",
+      eui64: "40:4c:ca:ff:fe:5a:7b:2c",
+      flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024, type: null, voltage: null },
+      esptool: "5.7.0",
+    });
+  });
+
+  it("reads the revision of an ESP32-C3 on USB-Serial/JTAG, and the vendor of its embedded flash", () => {
+    expect(parseHardware(fixture("esp32c3-flash-id.txt"))).toMatchObject({
+      model: "ESP32-C3",
+      package: "QFN32",
+      revision: "v0.4",
+      features: ["Wi-Fi", "BT 5 (LE)", "Single Core", "160MHz", "Embedded Flash 4MB (XMC)"],
+      eui64: null,
+      flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024 },
+    });
+  });
+
+  it("reads a chip without a package, the flash type and voltage, and a chip without a revision", () => {
+    expect(parseHardware(fixture("esp32-flash-id.txt"))).toMatchObject({
+      model: "ESP32-D0WDQ6",
+      package: null,
+      revision: "v1.0",
+      flash: { manufacturer: "20", type: null, voltage: "3.3V (strapping pin)" },
+    });
+    expect(parseHardware(fixture("esp32s3-flash-id.txt"))).toMatchObject({
+      package: "QFN56",
+      features: ["Wi-Fi", "BT 5 (LE)", "Dual Core + LP Core", "240MHz", "Embedded PSRAM 8MB (AP_3v3)"],
+      flash: { size: 16 * 1024 * 1024, type: "quad (4 data lines)", voltage: "3.3V (eFuse)" },
+    });
+    expect(parseHardware(fixture("esp8266-flash-id.txt"))).toMatchObject({
+      description: "ESP8266EX",
+      model: "ESP8266EX",
+      package: null,
+      revision: null,
+      crystal: "26MHz",
+    });
+  });
+
+  it("reads esptool 4's banner, and leaves out what is missing", () => {
+    const output = ["esptool.py v4.12.0", "Chip is ESP32-D0WD-V3 (revision v3.1)", "Crystal is 40MHz"].join("\r\n");
+    expect(parseHardware(output)).toMatchObject({ revision: "v3.1", crystal: "40MHz", esptool: "4.12.0" });
+    expect(parseHardware("")).toEqual({
+      description: null,
+      model: null,
+      package: null,
+      revision: null,
+      features: [],
+      crystal: null,
+      usbMode: null,
+      mac: null,
+      eui64: null,
+      flash: { manufacturer: null, device: null, size: null, type: null, voltage: null },
+      esptool: null,
+    });
+  });
+});
+
 describe("esptool output", () => {
   it("parses the version of esptool 5 and of esptool 4", () => {
     expect(parseVersion("esptool v5.7.0\n5.7.0\n")).toEqual({ text: "5.7.0", major: 5 });
@@ -276,6 +345,19 @@ describe("EspDriver", () => {
       chip: "esp32c6",
       fingerprint: { kind: "mac", value: "40:4c:ca:5a:7b:2c" },
       flashSize: 4 * 1024 * 1024,
+      hardware: {
+        description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
+        model: "ESP32-C6FH4",
+        package: "QFN32",
+        revision: "v0.2",
+        features: ["Wi-Fi 6", "BT 5 (LE)", "IEEE802.15.4", "Single Core + LP Core", "160MHz", "Embedded Flash 4MB"],
+        crystal: "40MHz",
+        usbMode: "USB-Serial/JTAG",
+        mac: "40:4c:ca:5a:7b:2c",
+        eui64: "40:4c:ca:ff:fe:5a:7b:2c",
+        flash: { manufacturer: "46", device: "4016", size: 4 * 1024 * 1024, type: null, voltage: null },
+        esptool: "5.7.0",
+      },
     });
     await driver.probe(target("usb-serial-jtag"), call());
     expect(tool.runs().map((run) => run.args)).toEqual([

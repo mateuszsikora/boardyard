@@ -3,6 +3,7 @@
 // go to stderr. Documented in docs/features/cli-technical.md.
 
 import {
+  type Board,
   type BoardyardError,
   type Capture,
   type LogEntry,
@@ -139,6 +140,13 @@ export function captureText(capture: Capture): string | Uint8Array {
     .filter((entry): entry is Extract<LogEntry, { kind: "line" }> => entry.kind === "line" && entry.dir === "rx")
     .map((entry) => `${entry.text}\n`)
     .join("");
+}
+
+/** The chip with its silicon revision when the probe read one: `esp32c3 v0.4`; the family for a board without chip. */
+export function chipOf(board: Pick<Board, "chip" | "family" | "hardware">): string {
+  const chip = board.chip ?? board.family;
+  const revision = board.hardware?.revision ?? null;
+  return revision === null ? chip : `${chip} ${revision}`;
 }
 
 /** Pads the columns of `rows` (the first is the header) to a table, two spaces apart. */

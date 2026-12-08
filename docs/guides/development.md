@@ -217,7 +217,7 @@ The job authenticates with npm's trusted publishing: it has `id-token: write`, a
 3. On npmjs.com, in the package's settings, add a trusted publisher: GitHub Actions, the repository `mateuszsikora/boardyard`, the workflow `publish-release.yml`, no environment.
 4. In the same settings, under publishing access, choose "Require two-factor authentication and disallow tokens", so the workflow is the only way to publish without the owner's second factor.
 
-Every later release is then published by the job.
+Every later release is then published by the job. For 0.2.0 the owner did these steps on 2026-12-08: the tarball came from a rehearsal of `release.yml` on `main` (run 48045483775), because the tag's own package still had the workspace name, and its CLI sources are those of `v0.2.0`. npm also created the placeholder version `0.0.0-stage` (`"stub": true`) when the package was first staged.
 
 ### A rehearsal
 

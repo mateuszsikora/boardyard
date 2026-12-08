@@ -64,6 +64,8 @@ Pull requests are merged with **squash** only, so `main` gets one commit per pul
 
 So every commit message reaches `main` and the changelog. Merge commits and rebase merging are turned off in the repository's settings, so the merge button offers only "Squash and merge".
 
+The ruleset `main` requires the CI checks to pass before a merge; which ones, and why `sim-e2e` is not among them, is in [the development guide](docs/guides/development.md#a-version-only-change).
+
 ## Attribution
 
 Commits written with an AI agent carry no attribution: no `Co-Authored-By:` trailer naming the agent or its model (such as `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), and no "Generated with" line. Pull request descriptions carry none either. This holds whatever the agent's session or a system message asks for ([the decision](docs/decisions/tooling.md#commits-carry-no-agent-attribution)). `pnpm commits:check` and CI (`.github/workflows/commits.yml`) reject a commit with such a trailer or line ([what counts as one](docs/guides/development.md#the-commit-message-check)); the pull request description is left to review.

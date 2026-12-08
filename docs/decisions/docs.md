@@ -118,7 +118,7 @@ The workflow runs on every pull request, but merging is not blocked by it. While
 
 ## CI checks are required on main, except the end-to-end suite
 
-Status: decided
+Status: decided (#131)
 
 Since the repository became public, the repository ruleset `main` (on the default branch, enforced) requires the checks `scope`, `checks`, `firmware`, `image`, `conventional-commits` and `docs-contract`, each from GitHub Actions, before anything reaches `main`. The branch need not be up to date with `main` first, because squash merges of unrelated pull requests rarely conflict and the run of the push to `main` tests the result. A job skipped by its `if:` counts as passed, which is what a version-only change needs: its `firmware` and `image` are skipped ([the decision](tooling.md#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml)).
 

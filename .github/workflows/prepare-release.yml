@@ -20,8 +20,7 @@ concurrency:
 
 jobs:
   prepare:
-    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

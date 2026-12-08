@@ -25,7 +25,7 @@ jobs:
   # builds and smoke-tests the image of the tagged commit itself. The nightly run, any other change, and any doubt
   # (no base in the history, classify failing, this job failing) run everything.
   scope:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version-only: ${{ steps.scope.outputs.version-only }}
@@ -70,8 +70,7 @@ jobs:
           esac
 
   checks:
-    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -80,7 +79,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
-          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          # before Corepack has enabled it, and fail.
           package-manager-cache: false
 
       # Corepack ships with Node 24 and installs the pnpm version pinned by packageManager in package.json.
@@ -120,7 +119,7 @@ jobs:
     needs: scope
     # Runs unless scope says version-only, so a failed scope job still runs everything.
     if: ${{ !cancelled() && needs.scope.outputs.version-only != 'true' }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -153,7 +152,7 @@ jobs:
     needs: firmware
     # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
     if: ${{ !cancelled() && needs.firmware.result == 'success' }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -204,7 +203,7 @@ jobs:
     needs: firmware
     # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
     if: ${{ !cancelled() && needs.firmware.result == 'success' }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       BOARDYARD_IMAGE: boardyard-ci:${{ github.run_id }}-${{ github.run_attempt }}
@@ -225,8 +224,3 @@ jobs:
         run: docker build -f docker/Dockerfile -t "$BOARDYARD_IMAGE" .
       - name: Container smoke test
         run: pnpm test:smoke
-      # Also drops build cache unused for a week, so the runner's disk does not fill with old layers.
-      - if: always()
-        run: |
-          docker image rm "$BOARDYARD_IMAGE" || true
-          docker builder prune --force --filter until=168h || true

@@ -110,17 +110,27 @@ The plan has no numbered sections; it has stable IDs (`R`, `U`, `KTD`, `AE`, `Q`
 
 Status: postponed
 
-The workflow runs on every pull request, but merging is not blocked by it. The repository is private, and whether a required check is available on a private repository depends on the GitHub plan. The owner makes the check required in branch protection or a ruleset once it is available, at the latest when the repository becomes public.
+The workflow runs on every pull request, but merging is not blocked by it. While the repository was private, the account's GitHub plan offered no branch protection or rulesets for it. The repository is public now, where both are available; making the check required is the owner's step in a ruleset.
 
 **Rejected:** changing repository settings from this change, because that is the owner's decision and outside the repository's files.
 
 ## CI runs on the self-hosted runner
 
-Status: decided
+Status: superseded
+
+Replaced by [CI runs on GitHub-hosted runners](#ci-runs-on-github-hosted-runners).
 
 The workflow runs on the repository's self-hosted runner (`[self-hosted, Linux, X64]`), because GitHub-hosted jobs on this account are not started ("recent account payments have failed or your spending limit needs to be increased"). The repository is private, so only its collaborators can start jobs on that machine. Before the repository becomes public, pull requests from forks must not reach this runner: either move the jobs back to GitHub-hosted runners or require approval for workflows from outside contributors.
 
 **Rejected:** GitHub-hosted `ubuntu-24.04`, because its jobs do not start on this account.
+
+## CI runs on GitHub-hosted runners
+
+Status: decided
+
+Every job of every workflow runs on `ubuntu-24.04`, a GitHub-hosted x64 runner, and the repository has no self-hosted runner. The repository is public: a pull request from a fork runs the workflows of its own branch, so it can change `runs-on` and send any code to any runner the repository has, and a self-hosted machine keeps what one job leaves behind for the next. Standard GitHub-hosted runners are free for public repositories, which is what [the decision this replaces](#ci-runs-on-the-self-hosted-runner) lacked, and each job gets a fresh machine, so nothing a job does outlives it. The cost is that nothing stays between runs: the pnpm store, the Docker build cache and the ESP-IDF image are downloaded again (the idle firmware still comes from the Actions cache), and the jobs of a run no longer wait for each other on one machine.
+
+**Rejected:** keeping the self-hosted runner and requiring approval for workflows from outside contributors, because the approval is a click away from running a stranger's code on a machine in the owner's network, and it leaves every contributor's pull request waiting on the owner. **Rejected:** `ubuntu-latest`, because the image would move to a new Ubuntu without a change in the repository.
 
 ## The root README summarises for strangers and links to the owning documents
 

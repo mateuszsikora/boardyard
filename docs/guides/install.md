@@ -31,18 +31,13 @@ mDNS reaches only the Pi's own network segment. A laptop in another subnet, or a
 
 ## Installing
 
-The image is published to the GitHub Container Registry as `ghcr.io/mateuszsikora/boardyard`. While the repository is private, its images are private too: log in once on the host with a GitHub personal access token that has the `read:packages` scope:
+The image is published to the GitHub Container Registry as `ghcr.io/mateuszsikora/boardyard`, a public package that Docker pulls without a login. In a directory of its own on the host:
 
-```bash
-echo <token> | docker login ghcr.io --username <github user> --password-stdin
-```
-
-Then, in a directory of its own on the host:
-
-1. Download `docker-compose.yml` from the assets of the GitHub Release you want to run (each release's copy names that release's image), and check it against the release's `SHA256SUMS`. While the repository is private, the assets need a GitHub login too, for example with the GitHub CLI:
+1. Download `docker-compose.yml` from the assets of the GitHub Release you want to run (each release's copy names that release's image), and check it against the release's `SHA256SUMS`:
 
    ```bash
-   gh release download v<version> --repo mateuszsikora/boardyard -p docker-compose.yml -p SHA256SUMS
+   curl -fsSLO https://github.com/mateuszsikora/boardyard/releases/download/v<version>/docker-compose.yml
+   curl -fsSLO https://github.com/mateuszsikora/boardyard/releases/download/v<version>/SHA256SUMS
    sha256sum -c SHA256SUMS --ignore-missing
    ```
 2. Optionally, create `.env` next to it, for example with `BOARDYARD_EXTRA_HOSTS=boardyard.lan` when you reach the farm by a name other than its host name, `boardyard.local` or its IP address ([the names the farm answers to](../features/auth-user.md#the-names-the-farm-answers-to)).

@@ -12,8 +12,7 @@ permissions:
 
 jobs:
   docs-contract:
-    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       # Full history: the check compares the branch with its merge base.
@@ -25,7 +24,7 @@ jobs:
         with:
           node-version: 24
           # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
-          # before Corepack has enabled it, and fail. The pnpm store stays on the self-hosted runner anyway.
+          # before Corepack has enabled it, and fail.
           package-manager-cache: false
 
       # Pull request: everything the branch changed. Push to main: everything the push added,

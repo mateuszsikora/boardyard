@@ -108,11 +108,21 @@ The plan has no numbered sections; it has stable IDs (`R`, `U`, `KTD`, `AE`, `Q`
 
 ## The documentation check is not a required status check yet
 
-Status: postponed
+Status: superseded
+
+Replaced by [CI checks are required on main, except the end-to-end suite](#ci-checks-are-required-on-main-except-the-end-to-end-suite).
 
 The workflow runs on every pull request, but merging is not blocked by it. While the repository was private, the account's GitHub plan offered no branch protection or rulesets for it. The repository is public now, where both are available; making the check required is the owner's step in a ruleset.
 
 **Rejected:** changing repository settings from this change, because that is the owner's decision and outside the repository's files.
+
+## CI checks are required on main, except the end-to-end suite
+
+Status: decided
+
+Since the repository became public, the repository ruleset `main` (on the default branch, enforced) requires the checks `scope`, `checks`, `firmware`, `image`, `conventional-commits` and `docs-contract`, each from GitHub Actions, before anything reaches `main`. The branch need not be up to date with `main` first, because squash merges of unrelated pull requests rarely conflict and the run of the push to `main` tests the result. A job skipped by its `if:` counts as passed, which is what a version-only change needs: its `firmware` and `image` are skipped ([the decision](tooling.md#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml)).
+
+**Rejected:** requiring `sim-e2e`, because its check is named after the matrix entry (`sim-e2e (esp32s3)` on a pull request), and a version-only change skips the job before the matrix expands, so it reports only `sim-e2e`, and the required name would never arrive. Its failure still turns a pull request back into a draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)). **Rejected:** a bypass for the owner, because the owner can still change the ruleset when a check is broken, and a bypass would make a merge past red checks one click.
 
 ## CI runs on the self-hosted runner
 

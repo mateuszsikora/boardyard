@@ -99,11 +99,25 @@ jobs:
             echo "::error::The npm package of $TAG holds version $packed, not $version"
             exit 1
           fi
-          if ! npm view boardyard version > /dev/null 2>&1; then
-            echo "::notice::boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package)."
+          # npm view answers E404 for a package or version npm does not have; any other failure (network, registry,
+          # rate limit) fails the job rather than passing it with nothing published.
+          on_npm() {
+            if out=$(npm view "$1" version 2>&1); then
+              [ -n "$out" ] && return 0
+              return 1
+            fi
+            if printf '%s' "$out" | grep -q E404; then
+              return 1
+            fi
+            printf '%s\n' "$out"
+            echo "::error::npm view $1 failed"
+            exit 1
+          }
+          if ! on_npm boardyard; then
+            echo "::warning::boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package)."
             exit 0
           fi
-          if npm view "boardyard@$version" version > /dev/null 2>&1; then
+          if on_npm "boardyard@$version"; then
             echo "::notice::boardyard@$version is already on npm; nothing is published."
             exit 0
           fi
@@ -112,6 +126,11 @@ jobs:
             *-*) dist=next ;;
             *) dist=latest ;;
           esac
-          npm --version
+          # Trusted publishing needs npm 11.5.1 or later.
+          npm_version=$(npm --version)
+          if ! node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$npm_version"; then
+            echo "::error::npm $npm_version cannot use trusted publishing; it needs npm 11.5.1 or later"
+            exit 1
+          fi
           npm publish "$tarball" --access public --tag "$dist"
           rm -rf -- "$RUNNER_TEMP/npm"

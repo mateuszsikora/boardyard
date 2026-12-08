@@ -44,7 +44,7 @@ The [install guide](docs/guides/install.md) has the details, including two host 
 
 ### Use it from an agent or a script
 
-Install `by` with `npm install -g boardyard` (Node.js 24), or take the standalone binary for Linux, macOS or Windows from the release. Point `by` at the farm:
+Take the standalone `by` binary for Linux, macOS or Windows from the release, or, from the first release after 0.2.0, install it with `npm install -g boardyard` (Node.js 24). Point `by` at the farm:
 
 ```bash
 export BOARDYARD_SERVER=boardyard.local   # the default; set the Pi's address when mDNS does not reach it

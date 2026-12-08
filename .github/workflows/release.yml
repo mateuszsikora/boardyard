@@ -207,15 +207,18 @@ jobs:
           (cd "$OUT" && sha256sum by-* docker-compose.yml > SHA256SUMS && cat SHA256SUMS)
 
       # The workspace calls the package @boardyard/cli and keeps it private; it is published as boardyard
-      # (docs/decisions/cli.md). Only this job's checkout is changed.
+      # (docs/decisions/cli.md), without the development dependencies the bundle already holds. Only this job's
+      # checkout is changed.
       - name: npm package
         working-directory: packages/cli
         run: |
-          npm pkg set name=boardyard
-          npm pkg delete private
           pnpm run bundle
           test "$(node dist/by.js --version)" = "$VERSION"
+          # After the bundle, so pnpm's dependency check before a script never sees the edited manifest.
+          npm pkg set name=boardyard
+          npm pkg delete private devDependencies
           pnpm pack --pack-destination "$RUNNER_TEMP/npm"
+          tar -xOzf "$RUNNER_TEMP"/npm/boardyard-"$VERSION".tgz package/package.json
 
       - uses: actions/upload-artifact@v7
         with:
@@ -228,6 +231,8 @@ jobs:
           name: npm-package
           path: ${{ runner.temp }}/npm/*.tgz
           if-no-files-found: error
+          # 90 days for a release, so it can still be published; a rehearsal's is never published.
+          retention-days: ${{ needs.version.outputs.publish == 'true' && 90 || 7 }}
 
       - if: always()
         run: rm -rf -- "${OUT:-$RUNNER_TEMP/by-release}" "$RUNNER_TEMP/npm" "$RUNNER_TEMP/bun.zip" "$RUNNER_TEMP/bun-linux-x64"

@@ -190,7 +190,7 @@ The runner is x64, so the arm64 half runs its `apt-get` and `pip` steps under QE
 The job `cli` installs Bun 1.4.5 (the SHA-256-pinned `bun-linux-x64.zip` of its GitHub release, unpacked with `python3 -m zipfile` into the job's temporary directory), then:
 
 - builds `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe` with `pnpm run compile --target=bun-<target>` in `packages/cli`, checks that `by-linux-x64 --version` prints the release's version, copies `docker-compose.yml` next to them, writes the `SHA256SUMS` of all six, and keeps the seven files as the workflow artifact `release-files` (7 days). The macOS binaries carry only Bun's ad hoc signature: a `by-darwin-arm64` built on Linux with Bun 1.4.5 passes `codesign --verify` and runs on macOS 27 (M-series), while `by-darwin-x64` fails `codesign --verify` (`invalid signature`) and still ran there under Rosetta; on an Intel Mac it is unchecked;
-- builds the npm package: in the job's checkout it sets the name to `boardyard` and removes `private` (`npm pkg set name=boardyard`, `npm pkg delete private`), runs `pnpm run bundle`, checks that `node dist/by.js --version` prints the version, runs `pnpm pack`, and keeps the tarball `boardyard-<version>.tgz` as the workflow artifact `npm-package` (GitHub's default retention, 90 days). `publish-release.yml` publishes it ([The npm package](#the-npm-package)).
+- builds the npm package: runs `pnpm run bundle`, checks that `node dist/by.js --version` prints the version, then, in the job's checkout, sets the name to `boardyard` and removes `private` and the development dependencies, which the bundle already holds (`npm pkg set name=boardyard`, `npm pkg delete private devDependencies`), runs `pnpm pack`, prints the packed `package.json`, and keeps the tarball `boardyard-<version>.tgz` as the workflow artifact `npm-package` (90 days for a release, 7 for a rehearsal). `publish-release.yml` publishes it ([The npm package](#the-npm-package)).
 
 ### The draft and its publication
 
@@ -204,15 +204,18 @@ The job `npm` of `publish-release.yml` publishes the CLI to npm as `boardyard` (
 
 - skips with `v<version> packed the npm package as <name>, before it was published as boardyard; nothing is published.` for a tag whose package still had the workspace name (0.2.0 and earlier);
 - fails with `The npm package of v<version> holds version <packed>, not <version>` when the versions differ;
-- skips with `boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package).` while npm does not know the package;
+- fails with `npm <version> cannot use trusted publishing; it needs npm 11.5.1 or later` on an older npm;
+- passes with the warning `boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package).` while `npm view boardyard` answers E404;
+- fails with `npm view <package> failed`, after npm's output, when `npm view` fails for any other reason (network, registry, rate limit), so a release is never passed over in silence;
 - skips with `boardyard@<version> is already on npm; nothing is published.` on a re-run;
 - otherwise runs `npm publish <tarball> --access public --tag <dist-tag>`, with the dist-tag `next` for a version with a prerelease part and `latest` for any other, `0.x` included.
 
-The job authenticates with npm's trusted publishing: it has `id-token: write`, and npm exchanges the job's OIDC token for a short-lived one, so the repository holds no npm token, and npm adds the provenance of the build. npm needs the package to exist before a trusted publisher can be set, so the owner publishes the first version by hand, once:
+The job authenticates with npm's trusted publishing: it has `id-token: write`, and npm exchanges the job's OIDC token for a short-lived one, so the repository holds no npm token. npm adds provenance, which names the tag's commit and `publish-release.yml`, the workflow that published; the tarball itself was built by `release.yml` on that commit, and the job checks its name and version. npm needs the package to exist before a trusted publisher can be set, so the owner publishes the first version by hand, once, with a version without a prerelease part:
 
 1. Download the artifact `npm-package` of the release's `release.yml` run (`gh run download <run id> -n npm-package`).
-2. `npm publish boardyard-<version>.tgz --access public` while logged in to npm (`npm login`).
+2. `npm publish boardyard-<version>.tgz --access public` while logged in to npm (`npm login`). This version has no provenance, because it was not published from a workflow.
 3. On npmjs.com, in the package's settings, add a trusted publisher: GitHub Actions, the repository `mateuszsikora/boardyard`, the workflow `publish-release.yml`, no environment.
+4. In the same settings, under publishing access, choose "Require two-factor authentication and disallow tokens", so the workflow is the only way to publish without the owner's second factor.
 
 Every later release is then published by the job.
 

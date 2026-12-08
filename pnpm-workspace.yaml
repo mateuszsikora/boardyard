@@ -9,3 +9,9 @@ engineStrict: true
 allowBuilds:
   esbuild: false
   "@serialport/bindings-cpp": false
+
+# drizzle-kit depends on @esbuild-kit/esm-loader (its bundle never loads it), whose core-utils pin esbuild 0.18,
+# which GHSA-67mh-4wv8-2f99 covers (fixed in 0.25.0). The override only keeps the audit clean, and its selector
+# leaves the esbuild of tsx and vite alone. Drop it once drizzle-kit no longer depends on @esbuild-kit/esm-loader.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": "^0.25.12"

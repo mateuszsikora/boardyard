@@ -27,8 +27,7 @@ jobs:
   # The version this run releases: on a push, the version a pure version bump sets (none for any other change); on a
   # rehearsal, the version the files hold, with nothing published.
   version:
-    # The repository's self-hosted runner: GitHub-hosted minutes are not available on this account.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -65,7 +64,7 @@ jobs:
   tag:
     needs: version
     if: needs.version.outputs.publish == 'true' && needs.version.outputs.version != ''
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
@@ -81,7 +80,7 @@ jobs:
     needs: [version, tag]
     # On a rehearsal the tag job is skipped, so the condition must not require its success (!cancelled()).
     if: ${{ !cancelled() && needs.version.outputs.version != '' && (needs.version.outputs.publish != 'true' || needs.tag.result == 'success') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -92,11 +91,16 @@ jobs:
       BUILDER: boardyard-release-${{ github.run_id }}
       LOCAL_IMAGE: boardyard-release:${{ github.run_id }}
     steps:
-      # First, so a runner without QEMU fails at once rather than after the builds.
-      - name: Check arm64 emulation
+      # First, so a runner without QEMU fails at once rather than after the builds. Ubuntu's qemu-user-static
+      # registers the arm64 interpreter in binfmt_misc; no third-party action or image is involved.
+      - name: Set up arm64 emulation
         run: |
           if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-            echo "::error::The runner cannot run arm64 binaries: install qemu-user-static (it registers binfmt_misc) on the runner host (docs/guides/development.md#releases)"
+            sudo apt-get update -q
+            sudo apt-get install -y -q qemu-user-static
+          fi
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            echo "::error::The runner cannot run arm64 binaries: installing qemu-user-static did not register binfmt_misc (docs/guides/development.md#releases)"
             exit 1
           fi
 
@@ -159,7 +163,7 @@ jobs:
   cli:
     needs: [version, tag]
     if: ${{ !cancelled() && needs.version.outputs.version != '' && (needs.version.outputs.publish != 'true' || needs.tag.result == 'success') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -229,7 +233,7 @@ jobs:
   draft:
     needs: [version, image, cli]
     if: needs.version.outputs.publish == 'true' && needs.version.outputs.version != ''
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

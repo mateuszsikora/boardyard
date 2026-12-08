@@ -202,7 +202,7 @@ Publishing the draft is the owner's step. `publish-release.yml` then runs on `re
 
 The job `npm` of `publish-release.yml` publishes the CLI to npm as `boardyard` (`npm install -g boardyard` gives `by`). It does not build anything: the step `Find the release run` finds the successful `release.yml` run of the tag's commit (`gh run list --workflow release.yml --event push --commit <sha> --status success`) and fails with `No successful release.yml run built v<version> (<sha>); its npm-package artifact is what gets published` when there is none; the job then downloads that run's artifact `npm-package`, so a release published more than 90 days after its tag has no package to publish. The step `Publish to npm` checks the tarball's `package.json` and:
 
-- skips with `v<version> packed the npm package as <name>, before it was published as boardyard; nothing is published.` for a tag whose package still had the workspace name (0.2.0 and earlier);
+- skips with `v<version> packed the npm package as <name>, before it was published as boardyard; nothing is published.` for a tag whose package still had the workspace name. A `release` run uses `publish-release.yml` of the tag's commit, and the tags up to `v0.2.0` have no job `npm`, so for them this shows only in a run started by hand with a newer file;
 - fails with `The npm package of v<version> holds version <packed>, not <version>` when the versions differ;
 - fails with `npm <version> cannot use trusted publishing; it needs npm 11.5.1 or later` on an older npm;
 - passes with the warning `boardyard is not on npm yet: publish its first version by hand and set up trusted publishing (docs/guides/development.md#the-npm-package).` while `npm view boardyard` answers E404;
@@ -217,7 +217,7 @@ The job authenticates with npm's trusted publishing: it has `id-token: write`, a
 3. On npmjs.com, in the package's settings, add a trusted publisher: GitHub Actions, the repository `mateuszsikora/boardyard`, the workflow `publish-release.yml`, no environment.
 4. In the same settings, under publishing access, choose "Require two-factor authentication and disallow tokens", so the workflow is the only way to publish without the owner's second factor.
 
-Every later release is then published by the job. For 0.2.0 the owner did these steps on 2026-12-08: the tarball came from a rehearsal of `release.yml` on `main` (run 48045483775), because the tag's own package still had the workspace name, and its CLI sources are those of `v0.2.0`. npm also created the placeholder version `0.0.0-stage` (`"stub": true`) when the package was first staged.
+Every later release is then published by the job. For 0.2.0 the owner did these steps on 2026-12-08: the tarball came from a rehearsal of `release.yml` on `main` (run 48045483775), because the tag's own package still had the workspace name and the tag's `publish-release.yml` has no job `npm`; its CLI sources are those of `v0.2.0`, and its SHA-1 is `28872a505819be03c32bacb86a087f7562f16bf7` (npm's `dist.shasum`), which identifies it after the rehearsal's artifact expires on about 2026-12-15. npm also created the placeholder version `0.0.0-stage` (`"stub": true`) when the package was first staged.
 
 ### A rehearsal
 

@@ -14,11 +14,21 @@ The CLI that agents and people run on their own machines is the binary `by`, sho
 
 ## The CLI package is named @boardyard/cli until its npm name is chosen
 
-Status: decided (#101)
+Status: superseded (#101)
+
+Replaced by [The CLI is published to npm as boardyard](#the-cli-is-published-to-npm-as-boardyard).
 
 The package in `packages/cli` is `@boardyard/cli`, in the scope of the workspace's other packages (`@boardyard/server`, `@boardyard/shared`). Its `package.json` keeps `"private": true`, and `release.yml` only builds and packs it (plan U20), so nothing is published under this name. The name it gets on npm is chosen together with the owner's approval to publish. The candidates are `boardyard` and `@boardyard/cli`, both unpublished on npm on 2026-12-03; `@boardyard/cli` also needs the npm scope `boardyard` (a user or organization of that name), which could not be checked without an npm account. People search for and install the project's name, which speaks for `boardyard`. The owner chooses between them when approving the publication.
 
 **Rejected:** the scoped name the specification and the plan first used, because its npm scope belongs to an unrelated npm account, so the package could never be published under it.
+
+## The CLI is published to npm as boardyard
+
+Status: decided
+
+The owner approved publishing the CLI to npm on 2026-12-08 and chose the name `boardyard`, which was still free: people search for and install the project's name, and it needs no npm organization. The workspace package keeps the name `@boardyard/cli` and `"private": true`, which the `--filter` commands and the Vitest project use; the `cli` job of `release.yml` sets the name and drops `private` in its own checkout before it packs. The job `npm` of `publish-release.yml` publishes the tarball that `release.yml` packed for the tag when the owner publishes the GitHub Release, so a version reaches npm together with its release notes and binaries, after the owner's review, not at the tag. It authenticates with npm's trusted publishing (OIDC), so no npm token is stored in the repository, and npm records the provenance. A `0.x` version gets the dist-tag `latest`, because it is the only line there is; a version with a prerelease part gets `next`.
+
+**Rejected:** `@boardyard/cli`, because it needs the npm organization `boardyard` and people install the project's name. **Rejected:** renaming the workspace package to `boardyard`, because every `pnpm --filter @boardyard/cli` command and the Vitest project would change for a name only npm needs. **Rejected:** an `NPM_TOKEN` secret, because it is a long-lived credential that can publish from anywhere, where trusted publishing works only from this workflow. **Rejected:** publishing from `release.yml` at the tag, because the release is still a draft the owner has not reviewed then.
 
 ## `--cold` erases data partitions by flashing erased images
 

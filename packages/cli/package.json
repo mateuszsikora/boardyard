@@ -5,6 +5,20 @@
   "type": "module",
   "license": "MIT",
   "description": "by, the command line client of a boardyard farm of ESP dev boards",
+  "homepage": "https://github.com/mateuszsikora/boardyard#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mateuszsikora/boardyard.git",
+    "directory": "packages/cli"
+  },
+  "bugs": "https://github.com/mateuszsikora/boardyard/issues",
+  "keywords": [
+    "esp32",
+    "board-farm",
+    "rfc2217",
+    "mcp",
+    "hardware-in-the-loop"
+  ],
   "bin": {
     "by": "./src/main.ts"
   },

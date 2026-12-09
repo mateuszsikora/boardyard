@@ -9,13 +9,24 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeMac } from "../../boards/identity.ts";
-import { DriverError, type DriverFailure, type ProbedHardware } from "../contract.ts";
+import { type Clock, systemClock } from "../../clock.ts";
+import { type DriverCall, DriverError, type DriverFailure, type ProbedHardware } from "../contract.ts";
 
 /** The oldest esptool major version the driver runs: 5 names commands and options with hyphens (plan KTD6). */
 export const ESPTOOL_MIN_MAJOR = 5;
 
 /** How long a tool has to exit after SIGTERM before it gets SIGKILL. */
 export const KILL_GRACE_MS = 2000;
+
+/**
+ * How long before a tool's SIGKILL would come too late for the call's deadline the driver stops the tool itself: a
+ * run still going at `deadline - KILL_GRACE_MS - TOOL_DEADLINE_MARGIN_MS` gets SIGTERM, so the call ends with a
+ * `timeout` DriverError that quotes what the tool printed, before `withDeadline` ends it without the output.
+ */
+export const TOOL_DEADLINE_MARGIN_MS = 1000;
+
+/** How many of the last lines a tool printed a `timeout` DriverError quotes. */
+export const TIMEOUT_TAIL_LINES = 5;
 
 /** How much of a tool's stdout and of its stderr is kept; the rest is dropped. */
 export const OUTPUT_LIMIT_BYTES = 1024 * 1024;
@@ -67,46 +78,71 @@ export function espefuseSummaryArgs(port: string, before: BeforeReset, after: Af
 
 export type ToolResult = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
 
+/** A finished run: its result, and whether `runTool` stopped it at its `timeoutMs`. */
+export type ToolRun = ToolResult & { timedOut: boolean };
+
 /**
  * Runs `command` (the executable and any arguments before `args`) and resolves once it has exited, with its exit
  * code and output. When `signal` aborts, the process gets SIGTERM, and SIGKILL `killGraceMs` later if it is still
- * there; the promise then rejects with the signal's reason once the process is gone. A process that cannot be
- * started rejects with the spawn error (`code` `ENOENT` when the executable is not on PATH).
+ * there; the promise then rejects with the signal's reason once the process is gone. When `timeoutMs` is given and
+ * the process is still there after it, it is stopped the same way, and the promise resolves with what it printed and
+ * `timedOut` true. A process that cannot be started rejects with the spawn error (`code` `ENOENT` when the
+ * executable is not on PATH).
  */
 export function runTool(
   command: readonly string[],
   args: readonly string[],
   signal: AbortSignal,
   killGraceMs: number = KILL_GRACE_MS,
-): Promise<ToolResult> {
+  timeoutMs?: number,
+): Promise<ToolRun> {
   const [executable, ...prefix] = command;
   if (executable === undefined) return Promise.reject(new Error("runTool: empty command"));
   if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<ToolResult>((resolve, reject) => {
+  return new Promise<ToolRun>((resolve, reject) => {
     const child = spawn(executable, [...prefix, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     const stdout = collect();
     const stderr = collect();
     child.stdout.on("data", stdout.push);
     child.stderr.on("data", stderr.push);
     let killTimer: NodeJS.Timeout | undefined;
-    const onAbort = () => {
+    let timedOut = false;
+    const stop = () => {
+      if (killTimer !== undefined) return;
       child.kill("SIGTERM");
       killTimer = setTimeout(() => child.kill("SIGKILL"), killGraceMs);
       killTimer.unref();
     };
-    signal.addEventListener("abort", onAbort, { once: true });
+    const timeout =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            stop();
+          }, timeoutMs);
+    signal.addEventListener("abort", stop, { once: true });
     let spawnError: Error | undefined;
     child.on("error", (error) => {
       spawnError = error;
     });
     child.on("close", (code, exitSignal) => {
-      signal.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", stop);
+      if (timeout !== undefined) clearTimeout(timeout);
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (signal.aborted) reject(signal.reason);
       else if (spawnError !== undefined) reject(spawnError);
-      else resolve({ code, signal: exitSignal, stdout: stdout.text(), stderr: stderr.text() });
+      else resolve({ code, signal: exitSignal, stdout: stdout.text(), stderr: stderr.text(), timedOut });
     });
   });
+}
+
+/** The last `TIMEOUT_TAIL_LINES` non-blank lines a tool printed, joined with ` | `, or null when it printed none. */
+export function outputTail(result: ToolResult): string | null {
+  const lines = cleanOutput(`${result.stdout}\n${result.stderr}`)
+    .split("\n")
+    .map((text) => text.trim())
+    .filter((text) => text !== "");
+  return lines.length === 0 ? null : lines.slice(-TIMEOUT_TAIL_LINES).join(" | ");
 }
 
 function collect() {
@@ -311,29 +347,34 @@ export type EsptoolOptions = {
   espefuse?: readonly string[];
   /** Default KILL_GRACE_MS. */
   killGraceMs?: number;
+  /** The clock `DriverCall.deadline` is on (its monotonic clock). Default systemClock. */
+  clock?: Clock;
 };
 
 /**
  * Runs esptool and espefuse for the esp driver. The first run checks `esptool version` and refuses an esptool
- * older than ESPTOOL_MIN_MAJOR; a version that passed is remembered. Every run takes the driver call's signal, so
- * a run past its deadline is killed (plan KTD6).
+ * older than ESPTOOL_MIN_MAJOR; a version that passed is remembered. Every run takes the driver call: a run still
+ * going `KILL_GRACE_MS + TOOL_DEADLINE_MARGIN_MS` before the call's deadline is stopped and the call fails with a
+ * `timeout` DriverError that quotes the tool's last lines, and a run the call's signal aborts is killed (plan KTD6).
  */
 export class Esptool {
   readonly #esptool: readonly string[];
   readonly #espefuse: readonly string[];
   readonly #killGraceMs: number;
+  readonly #clock: Clock;
   #version: string | undefined;
 
   constructor(options: EsptoolOptions = {}) {
     this.#esptool = options.esptool ?? ["esptool"];
     this.#espefuse = options.espefuse ?? ["espefuse"];
     this.#killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
+    this.#clock = options.clock ?? systemClock;
   }
 
   /** The esptool version, e.g. `5.7.0`. Rejects with a `failed` DriverError when esptool is missing or too old. */
-  async version(operation: string, signal: AbortSignal): Promise<string> {
+  async version(operation: string, call: DriverCall): Promise<string> {
     if (this.#version !== undefined) return this.#version;
-    const result = await this.#spawn(this.#esptool, ["version"], operation, signal);
+    const result = await this.#spawn(this.#esptool, ["version"], "esptool version", operation, call);
     const version = parseVersion(result.stdout);
     if (result.code !== 0) throw new DriverError("failed", operation, `esptool version failed: ${failureOf(result)}`);
     if (version === null) throw new DriverError("failed", operation, "esptool version printed no version");
@@ -349,9 +390,15 @@ export class Esptool {
   }
 
   /** Runs one esptool command and resolves with its output; a non-zero exit is a `failed` DriverError. */
-  async run(invocation: EsptoolInvocation, operation: string, signal: AbortSignal): Promise<string> {
-    await this.version(operation, signal);
-    const result = await this.#spawn(this.#esptool, esptoolArgs(invocation), operation, signal);
+  async run(invocation: EsptoolInvocation, operation: string, call: DriverCall): Promise<string> {
+    await this.version(operation, call);
+    const result = await this.#spawn(
+      this.#esptool,
+      esptoolArgs(invocation),
+      `esptool ${invocation.command}`,
+      operation,
+      call,
+    );
     if (result.code !== 0) {
       const failure = failureKindOf(result);
       throw new DriverError("failed", operation, `esptool ${invocation.command} failed: ${failureOf(result)}`, {
@@ -367,16 +414,17 @@ export class Esptool {
     before: BeforeReset,
     after: AfterReset,
     operation: string,
-    signal: AbortSignal,
+    call: DriverCall,
   ): Promise<Record<string, string>> {
-    await this.version(operation, signal);
+    await this.version(operation, call);
     return withTempDir(async (dir) => {
       const file = join(dir, "efuse.json");
       const result = await this.#spawn(
         this.#espefuse,
         espefuseSummaryArgs(port, before, after, file),
+        "espefuse summary",
         operation,
-        signal,
+        call,
       );
       if (result.code !== 0) {
         const failure = failureKindOf(result);
@@ -398,11 +446,18 @@ export class Esptool {
     });
   }
 
-  async #spawn(command: readonly string[], args: string[], operation: string, signal: AbortSignal) {
+  /**
+   * Runs `command` for `operation`, stopping it in time for the call's deadline; `what` names the run in the
+   * `timeout` DriverError, e.g. `esptool write-flash`.
+   */
+  async #spawn(command: readonly string[], args: string[], what: string, operation: string, call: DriverCall) {
+    const left = call.deadline - this.#clock.monotonic() - this.#killGraceMs - TOOL_DEADLINE_MARGIN_MS;
+    let result: ToolRun;
     try {
-      return await runTool(command, args, signal, this.#killGraceMs);
+      // Too little time left for that: the call's deadline (withDeadline) ends the run, without its output.
+      result = await runTool(command, args, call.signal, this.#killGraceMs, left > 0 ? left : undefined);
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (call.signal.aborted) throw error;
       const name = command.join(" ");
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new DriverError(
@@ -416,6 +471,16 @@ export class Esptool {
         cause: error,
       });
     }
+    if (result.timedOut) {
+      const tail = outputTail(result);
+      throw new DriverError(
+        "timeout",
+        operation,
+        `${what} did not finish before the deadline of ${operation} and was stopped; ` +
+          (tail === null ? "it printed nothing" : `its last output: ${tail}`),
+      );
+    }
+    return result;
   }
 }
 

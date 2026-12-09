@@ -23,7 +23,7 @@ type FakeTool = {
   exit?: number;
   /** A fixture to copy to the path after `--file`. */
   efuse?: string;
-  /** Never exit; log the PID. With `ignoreTerm`, SIGTERM is ignored too. */
+  /** Never exit, after printing `stderr`; log the PID. With `ignoreTerm`, SIGTERM is ignored too. */
   hang?: boolean;
   ignoreTerm?: boolean;
   /** `read-flash <offset> <size> <file>`: write <size> bytes of this value to <file> (minus `short` bytes). */
@@ -50,6 +50,7 @@ if (args.at(-1) === "version") {
 }
 if (answer.hang === true) {
   if (answer.ignoreTerm === true) process.on("SIGTERM", () => {});
+  if (answer.stderr !== undefined) process.stderr.write(answer.stderr);
   appendFileSync(log, `${JSON.stringify({ pid: process.pid })}\n`);
   setInterval(() => {}, 1000);
 } else {

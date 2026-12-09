@@ -166,15 +166,21 @@ export function outputTail(tail: string): string | null {
   return lines.length === 0 ? null : lines.slice(-TIMEOUT_TAIL_LINES).join(" | ");
 }
 
-/** The last TAIL_BYTES of the chunks pushed, in order. */
+/** The last TAIL_BYTES of the chunks pushed, in order, from the first whole line once the start was cut off. */
 function collectTail() {
   let kept = Buffer.alloc(0);
+  let cut = false;
   return {
     push: (chunk: Buffer) => {
       const joined = Buffer.concat([kept, chunk]);
+      cut ||= joined.length > TAIL_BYTES;
       kept = joined.length > TAIL_BYTES ? joined.subarray(joined.length - TAIL_BYTES) : joined;
     },
-    text: () => kept.toString("utf8"),
+    text: () => {
+      if (!cut) return kept.toString("utf8");
+      const newline = kept.indexOf(0x0a);
+      return newline === -1 ? "" : kept.subarray(newline + 1).toString("utf8");
+    },
   };
 }
 

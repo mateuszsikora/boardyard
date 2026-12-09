@@ -34,6 +34,7 @@ type Answer = {
   versionExit?: number;
   print?: string;
   stderr?: string;
+  stdoutLater?: string;
   exit?: number;
   efuse?: string;
   hang?: boolean;
@@ -634,7 +635,7 @@ describe("EspDriver", () => {
   it("kills an esptool that hangs past the timeout and returns a driver timeout error", async () => {
     const clock = new FakeClock();
     const tool = fakeTool({ hang: true });
-    const driver = new EspDriver({ esptool: tool.command });
+    const driver = new EspDriver({ esptool: tool.command, clock });
     const probe = withDeadline(clock, "probe", 30_000, (c) => driver.probe(target("uart"), c));
     const outcome = probe.catch((error: unknown) => error);
     await until(() => tool.pid() !== undefined);
@@ -680,6 +681,34 @@ describe("EspDriver", () => {
         "Connecting... | Chip is ESP32-S3 | Writing at 0x00010000... | Writing at 0x00014000...",
     });
     expect(alive(tool.pid() ?? 0)).toBe(false);
+  });
+
+  it("quotes the last lines in the order esptool printed them on stdout and stderr", async () => {
+    const warnings = ["warning 1", "warning 2", "warning 3", "warning 4", "warning 5"];
+    const tool = fakeTool({
+      hang: true,
+      stderr: `${warnings.join("\n")}\n`,
+      stdoutLater: "Writing at 0x00010000...\n",
+    });
+    const esptool = new Esptool({ esptool: tool.command, killGraceMs: 100 });
+    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", {
+      deadline: performance.now() + 100 + TOOL_DEADLINE_MARGIN_MS + 500,
+      signal: new AbortController().signal,
+    });
+    await expect(run).rejects.toMatchObject({
+      kind: "timeout",
+      message:
+        "esptool chip-id did not finish before the deadline of reset and was stopped; its last output: " +
+        "warning 2 | warning 3 | warning 4 | warning 5 | Writing at 0x00010000...",
+    });
+  });
+
+  it("leaves a run started too close to the deadline to withDeadline, without its output", async () => {
+    const tool = fakeTool({ hang: true, stderr: "Connecting...\n" });
+    const driver = new EspDriver({ esptool: tool.command, killGraceMs: 100 });
+    const reset = withDeadline(systemClock, "reset", 500, (c) => driver.reset(target("uart"), c));
+    await expect(reset).rejects.toMatchObject({ kind: "timeout", message: "reset did not finish within 0.5 s" });
+    await until(() => tool.pid() !== undefined && !alive(tool.pid() ?? 0));
   });
 
   it("says a stopped esptool printed nothing when it did not", async () => {

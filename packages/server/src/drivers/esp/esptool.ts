@@ -28,6 +28,9 @@ export const TOOL_DEADLINE_MARGIN_MS = 1000;
 /** How many of the last lines a tool printed a `timeout` DriverError quotes. */
 export const TIMEOUT_TAIL_LINES = 5;
 
+/** How much of the end of a tool's output, stdout and stderr in the order they came, `runTool` keeps for `tail`. */
+export const TAIL_BYTES = 4096;
+
 /** How much of a tool's stdout and of its stderr is kept; the rest is dropped. */
 export const OUTPUT_LIMIT_BYTES = 1024 * 1024;
 
@@ -78,8 +81,11 @@ export function espefuseSummaryArgs(port: string, before: BeforeReset, after: Af
 
 export type ToolResult = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
 
-/** A finished run: its result, and whether `runTool` stopped it at its `timeoutMs`. */
-export type ToolRun = ToolResult & { timedOut: boolean };
+/**
+ * A finished run: its result, whether `runTool` stopped it at its `timeoutMs`, and `tail`, the last `TAIL_BYTES`
+ * of what it printed, stdout and stderr interleaved as their chunks arrived.
+ */
+export type ToolRun = ToolResult & { timedOut: boolean; tail: string };
 
 /**
  * Runs `command` (the executable and any arguments before `args`) and resolves once it has exited, with its exit
@@ -103,8 +109,15 @@ export function runTool(
     const child = spawn(executable, [...prefix, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     const stdout = collect();
     const stderr = collect();
-    child.stdout.on("data", stdout.push);
-    child.stderr.on("data", stderr.push);
+    const tail = collectTail();
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout.push(chunk);
+      tail.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr.push(chunk);
+      tail.push(chunk);
+    });
     let killTimer: NodeJS.Timeout | undefined;
     let timedOut = false;
     const stop = () => {
@@ -131,18 +144,38 @@ export function runTool(
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (signal.aborted) reject(signal.reason);
       else if (spawnError !== undefined) reject(spawnError);
-      else resolve({ code, signal: exitSignal, stdout: stdout.text(), stderr: stderr.text(), timedOut });
+      else
+        resolve({
+          code,
+          signal: exitSignal,
+          stdout: stdout.text(),
+          stderr: stderr.text(),
+          timedOut,
+          tail: tail.text(),
+        });
     });
   });
 }
 
-/** The last `TIMEOUT_TAIL_LINES` non-blank lines a tool printed, joined with ` | `, or null when it printed none. */
-export function outputTail(result: ToolResult): string | null {
-  const lines = cleanOutput(`${result.stdout}\n${result.stderr}`)
+/** The last `TIMEOUT_TAIL_LINES` non-blank lines of `tail` (`ToolRun.tail`), joined with ` | `, or null for none. */
+export function outputTail(tail: string): string | null {
+  const lines = cleanOutput(tail)
     .split("\n")
     .map((text) => text.trim())
     .filter((text) => text !== "");
   return lines.length === 0 ? null : lines.slice(-TIMEOUT_TAIL_LINES).join(" | ");
+}
+
+/** The last TAIL_BYTES of the chunks pushed, in order. */
+function collectTail() {
+  let kept = Buffer.alloc(0);
+  return {
+    push: (chunk: Buffer) => {
+      const joined = Buffer.concat([kept, chunk]);
+      kept = joined.length > TAIL_BYTES ? joined.subarray(joined.length - TAIL_BYTES) : joined;
+    },
+    text: () => kept.toString("utf8"),
+  };
 }
 
 function collect() {
@@ -472,7 +505,7 @@ export class Esptool {
       });
     }
     if (result.timedOut) {
-      const tail = outputTail(result);
+      const tail = outputTail(result.tail);
       throw new DriverError(
         "timeout",
         operation,

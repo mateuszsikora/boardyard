@@ -1,11 +1,12 @@
 // The images `by flash` and `by run` upload (plan U17, R13): a single `.bin` with its offset, or an ESP-IDF build
-// directory, of which only `flasher_args.json` and the files its `flash_files` names are sent. For `run --cold`, the
+// directory, of which only `flasher_args.json` and the files its `flash_files` names are sent, and the `.bin` files
+// `--part OFFSET=FILE` adds, sent as one synthesized build directory. For `run --cold`, the
 // partition table of the image says where the data partitions are, and an image of erased flash (0xFF, with what
 // the agent's image itself writes there) puts them back as they were after the first flash. Documented in
 // docs/features/cli-technical.md.
 
 import { readFile, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { FLASH_FILES_FIELD, FLASH_IMAGE_FIELD, parseFlashOffset } from "@boardyard/shared";
 import { usage } from "./args.ts";
 
@@ -52,6 +53,8 @@ export type LocalImage =
       chip: string | null;
       /** The partition table's offset and file, from the build's `partition-table` entry or its `flash_files`. */
       partitionTable: { offset: number; file: string } | null;
+      /** What progress notes call the image, for one put together from `--part`; else `N files of flasher_args.json`. */
+      label?: string;
     };
 
 export type Partition = { label: string; type: number; subtype: number; offset: number; size: number };
@@ -179,6 +182,104 @@ export async function loadImage(path: string, offset: string | undefined): Promi
   return { kind: "bin", name: basename(path), offset: at, data };
 }
 
+/** The erase sector of ESP flash: the server refuses two parts that share one. */
+const FLASH_SECTOR_BYTES = 0x1000;
+
+/** At most this many parts are named one by one in progress notes. */
+const LABELLED_PARTS = 4;
+
+/** One extra file of an image: where to write which file (`--part OFFSET=FILE`, or `parts` of the MCP tool flash). */
+export type PartSpec = { offset: number; path: string };
+
+/** Reads `--part OFFSET=FILE`, e.g. `0x610000=data.bin`. Throws a usage error (exit 2) for anything else. */
+export function parsePartSpec(spec: string): PartSpec {
+  const at = spec.indexOf("=");
+  const offset = at < 0 ? "" : spec.slice(0, at).trim();
+  const path = at < 0 ? "" : spec.slice(at + 1);
+  if (offset === "" || path === "") {
+    throw usage(`--part takes OFFSET=FILE, e.g. --part 0x610000=data.bin, not ${spec}.`);
+  }
+  return { offset: parseFlashOffset(offset), path };
+}
+
+/** A name for `wanted` that `taken` does not hold yet: the file name, else the file name after its offset. */
+function freeName(wanted: string, offset: number, taken: ReadonlySet<string>): string {
+  if (!taken.has(wanted)) return wanted;
+  const named = `${hex(offset)}-${wanted}`;
+  if (!taken.has(named)) return named;
+  for (let n = 2; ; n++) if (!taken.has(`${named}-${n}`)) return `${named}-${n}`;
+}
+
+/** Throws a usage error (exit 2) when two parts share a flash erase sector, which the server would refuse. */
+function checkOverlaps(parts: readonly ImagePart[], shown: ReadonlyMap<ImagePart, string>): void {
+  const sorted = [...parts].sort((a, b) => a.offset - b.offset);
+  sorted.forEach((part, index) => {
+    const next = sorted[index + 1];
+    if (next === undefined) return;
+    const end = part.offset + part.data.length;
+    if (next.offset < Math.ceil(end / FLASH_SECTOR_BYTES) * FLASH_SECTOR_BYTES) {
+      throw usage(
+        `${shown.get(part) ?? part.name} at ${hex(part.offset)} ends at ${hex(end)} and shares a 4 KB flash erase sector with ${shown.get(next) ?? next.name} at ${hex(next.offset)}; parts must not overlap.`,
+      );
+    }
+  });
+}
+
+/**
+ * The image `by flash` and `by run` upload: IMAGE (`path`, read by `loadImage` with `offset`), the files of
+ * `--part` (`parts`), or both. One part alone is a `.bin` at its offset; anything else with a part is a synthesized build
+ * directory that keeps the keys of IMAGE's `flasher_args.json`. Throws a usage error (exit 2) without IMAGE or a part,
+ * for an offset without IMAGE, for a file that cannot be read, and for parts that share an erase sector.
+ */
+export async function loadImageWithParts(
+  cwd: string,
+  path: string | undefined,
+  offset: string | undefined,
+  parsed: readonly PartSpec[],
+): Promise<LocalImage> {
+  if (path === undefined && parsed.length === 0) {
+    throw usage("Give an image: a build directory, a .bin, or a part (OFFSET=FILE) for each file.");
+  }
+  if (path === undefined && offset !== undefined) {
+    throw usage("The offset applies to a single .bin image; give each part its own offset instead.");
+  }
+  const image = path === undefined ? null : await loadImage(resolve(cwd, path), offset);
+  if (parsed.length === 0 && image !== null) return image;
+  const base = image === null ? [] : imageParts(image);
+  const taken = new Set(base.map((part) => part.name));
+  taken.add(FLASHER_ARGS);
+  const shown = new Map<ImagePart, string>();
+  const added: ImagePart[] = [];
+  for (const spec of parsed) {
+    const file = resolve(cwd, spec.path);
+    let data: Uint8Array;
+    try {
+      data = await readFile(file);
+    } catch (error) {
+      throw usage(`The part ${hex(spec.offset)}=${spec.path} cannot be read: ${(error as Error).message}`);
+    }
+    if (data.length === 0) throw usage(`The part ${hex(spec.offset)}=${spec.path} is an empty file.`);
+    const name = freeName(basename(file), spec.offset, taken);
+    taken.add(name);
+    const part = { offset: spec.offset, name, data };
+    shown.set(part, spec.path);
+    added.push(part);
+  }
+  const all = [...base, ...added];
+  checkOverlaps(all, shown);
+  const [only] = added;
+  if (image === null && added.length === 1 && only !== undefined) {
+    return { kind: "bin", name: only.name, offset: only.offset, data: only.data };
+  }
+  const chip = image?.kind === "build" ? image.chip : null;
+  const sorted = [...all].sort((a, b) => a.offset - b.offset);
+  const label =
+    sorted.length <= LABELLED_PARTS
+      ? sorted.map((part) => `${part.name} at ${hex(part.offset)}`).join(", ")
+      : `${sorted.length} files`;
+  return { ...syntheticBuild(all, chip, image === null ? {} : buildArgs(image)), label };
+}
+
 /** What the image writes, region by region. */
 export function imageParts(image: LocalImage): ImagePart[] {
   return image.kind === "bin" ? [{ offset: image.offset, name: image.name, data: image.data }] : image.parts;
@@ -199,9 +300,8 @@ export function imageForm(image: LocalImage, fields: Record<string, string>): Fo
 
 /** A short description of the image for progress notes, e.g. `app.bin at 0x10000` or `3 files of flasher_args.json`. */
 export function describeImage(image: LocalImage): string {
-  return image.kind === "bin"
-    ? `${image.name} at ${hex(image.offset)}`
-    : `${image.parts.length} files of ${FLASHER_ARGS}`;
+  if (image.kind === "bin") return `${image.name} at ${hex(image.offset)}`;
+  return image.label ?? `${image.parts.length} files of ${FLASHER_ARGS}`;
 }
 
 /** Reads an ESP-IDF partition table: its entries up to the MD5 entry or the first empty one. */
@@ -227,20 +327,31 @@ export function parsePartitionTable(data: Uint8Array): Partition[] {
   return partitions;
 }
 
+/** The bytes a part writes from 0x8000 on, when it covers 0x8000. */
+function bytesAt0x8000(part: ImagePart): Uint8Array | undefined {
+  const start = DEFAULT_PARTITION_TABLE_OFFSET - part.offset;
+  if (start < 0 || start + PARTITION_ENTRY_BYTES > part.data.length) return undefined;
+  return part.data.subarray(start, start + PARTITION_TABLE_BYTES);
+}
+
+/** True when `data` starts with a partition table entry. */
+const startsWithPartitionTable = (data: Uint8Array) =>
+  data.length >= PARTITION_ENTRY_BYTES && data[0] === (PARTITION_MAGIC & 0xff) && data[1] === PARTITION_MAGIC >> 8;
+
 /**
- * The partition table `image` writes: the build's partition table file, or, in a `.bin` that covers 0x8000, the
- * bytes there. Null when the image holds none.
+ * The partition table `image` writes: the build's partition table file, else a part that starts with a partition
+ * table entry (a table given with `--part`, at whatever offset), else the bytes at 0x8000 of a part that covers it
+ * (a merged image). Null when the image holds none.
  */
 export function partitionTableOf(image: LocalImage): Partition[] | null {
   let bytes: Uint8Array | undefined;
-  if (image.kind === "build") {
-    if (image.partitionTable === null) return null;
+  if (image.kind === "build" && image.partitionTable !== null) {
     bytes = image.files.get(image.partitionTable.file);
   } else {
-    const start = DEFAULT_PARTITION_TABLE_OFFSET - image.offset;
-    if (start >= 0 && start + PARTITION_ENTRY_BYTES <= image.data.length) {
-      bytes = image.data.subarray(start, start + PARTITION_TABLE_BYTES);
-    }
+    const parts = imageParts(image);
+    bytes =
+      parts.find((part) => startsWithPartitionTable(part.data))?.data ??
+      parts.map(bytesAt0x8000).find((found) => found !== undefined);
   }
   if (bytes === undefined) return null;
   const partitions = parsePartitionTable(bytes);
@@ -276,7 +387,11 @@ function freshContents(partition: Partition, parts: readonly ImagePart[]): Uint8
  * `flash_files` (its `write_flash_args`, the `encrypted` flags of its entries), so the server's checks see the
  * build as it is.
  */
-function syntheticBuild(entries: ImagePart[], chip: string | null, base: Record<string, unknown> = {}): LocalImage {
+function syntheticBuild(
+  entries: ImagePart[],
+  chip: string | null,
+  base: Record<string, unknown> = {},
+): Extract<LocalImage, { kind: "build" }> {
   const sorted = [...entries].sort((a, b) => a.offset - b.offset);
   const args = {
     ...base,

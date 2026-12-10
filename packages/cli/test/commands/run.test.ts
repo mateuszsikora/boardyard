@@ -267,6 +267,56 @@ describe("by run", () => {
     expect(result.stderr).toContain("--repeat takes 1 to 100, not 101.");
   });
 
+  it("flashes the files of --part without IMAGE, and --cold finds the partition table among them", async () => {
+    const farm = await startFarm();
+    const build = buildDir();
+    const result = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      "--part",
+      `0x1000=${join(build, "bootloader", "bootloader.bin")}`,
+      "--part",
+      `0x8000=${join(build, "partition_table", "partition-table.bin")}`,
+      "--part",
+      `0x10000=${join(build, "hello.bin")}`,
+      "--capture",
+      "5s",
+      "--repeat",
+      "2",
+      "--cold",
+      "--json",
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain(
+      "Round 1/2: flashing bootloader.bin at 0x1000, partition-table.bin at 0x8000, hello.bin at 0x10000…",
+    );
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    for (const round of run.rounds) {
+      expect(captureLines(round).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    }
+    expect(farm.driver.callsOf("flash")[0]?.image?.parts.map((part) => part.offset)).toEqual([
+      0x1000,
+      0x8000,
+      NVS_OFFSET,
+      0xf000,
+      0x10000,
+      0x110000,
+    ]);
+  });
+
+  it("refuses an image with neither IMAGE nor --part, and a malformed --part, before leasing", async () => {
+    const farm = await startFarm();
+    const none = await by(farm, ["run", "--chip", "esp32", "--capture", "5s"]);
+    expect(none.code).toBe(2);
+    expect(none.stderr).toContain("by run needs an image: a build directory, a .bin, or --part OFFSET=FILE.");
+    const malformed = await by(farm, ["run", "--chip", "esp32", "--part", "data.bin"]);
+    expect(malformed.code).toBe(2);
+    expect(malformed.stderr).toContain("--part takes OFFSET=FILE, e.g. --part 0x610000=data.bin, not data.bin.");
+    expect(none.requests).toEqual([]);
+    expect(malformed.requests).toEqual([]);
+  });
+
   it("refuses --cold for an image without a partition table before leasing anything", async () => {
     const farm = await startFarm();
     const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "5s", "--cold"]);

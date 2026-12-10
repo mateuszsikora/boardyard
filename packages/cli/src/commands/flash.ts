@@ -1,7 +1,6 @@
 // `by flash` (plan U17, R13): upload an image that the server flashes onto a leased board, optionally with a
 // capture of the board's output from the reset after flashing. Documented in docs/features/cli-user.md.
 
-import { resolve } from "node:path";
 import { type FlashResult, FlashResultSchema } from "@boardyard/shared";
 import {
   CAPTURE_HELP,
@@ -13,10 +12,10 @@ import {
   usage,
 } from "../args.ts";
 import type { Command, Context } from "../context.ts";
-import { describeImage, imageForm, type LocalImage, loadImage } from "../image.ts";
+import { describeImage, imageForm, type LocalImage, loadImageWithParts, parsePartSpec } from "../image.ts";
 import { captureText } from "../output.ts";
 
-const HELP = `Usage: by flash LEASE IMAGE [--offset OFFSET] [--board BOARD_ID] [capture] [--json]
+const HELP = `Usage: by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE]... [--board BOARD_ID] [capture] [--json]
 
 Upload IMAGE and have the server flash it onto the leased board, then reset it. IMAGE is an ESP-IDF build
 directory (or its flasher_args.json), or a single .bin. A .bin goes to --offset; without it, an application
@@ -24,6 +23,9 @@ image goes to 0x10000 and a merged image (bootloader first) to 0x0. With --captu
 the reset on is printed (--json: the flash result with the capture).
 
   --offset OFFSET     Flash offset of a single .bin, e.g. 0x10000.
+  --part OFFSET=FILE  Also write the .bin FILE at OFFSET; repeat for each file. With --part alone, IMAGE may be
+                      left out: --part 0x0=bootloader.bin --part 0x8000=partition-table.bin --part 0x10000=app.bin.
+                      Only the files are uploaded, never the erased flash between them.
   --board BOARD_ID    The board of a lease that holds several.
 
 ${CAPTURE_HELP}`;
@@ -31,6 +33,7 @@ ${CAPTURE_HELP}`;
 export const FLASH_OPTIONS = {
   ...CAPTURE_OPTIONS,
   offset: { type: "string" },
+  part: { type: "string", multiple: true },
   board: { type: "string" },
 } as const;
 
@@ -63,13 +66,16 @@ export const flashCommand: Command = {
   parse(args) {
     const parsed = parseCommand(args, FLASH_OPTIONS);
     const [leaseId, path, ...rest] = parsed.positionals;
-    if (leaseId === undefined || path === undefined) throw usage("by flash needs a lease ID and an image.");
+    const parts = (parsed.values.part ?? []).map(parsePartSpec);
+    if (leaseId === undefined || (path === undefined && parts.length === 0)) {
+      throw usage("by flash needs a lease ID and an image: a build directory, a .bin, or --part OFFSET=FILE.");
+    }
     if (rest.length > 0) throw usage(`by flash takes a lease ID and an image, not also ${rest[0]}.`);
     const capture = captureRequest(parsed.values);
     return {
       globals: parsed.values,
       run: async (ctx) => {
-        const image = await loadImage(resolve(ctx.cwd, path), parsed.values.offset);
+        const image = await loadImageWithParts(ctx.cwd, path, parsed.values.offset, parts);
         ctx.out.note(`Flashing ${describeImage(image)} onto lease ${leaseId}…`);
         const result = await flashImage(ctx, leaseId, image, capture, parsed.values.board);
         ctx.out.note(describeFlash(result));

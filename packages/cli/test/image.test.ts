@@ -6,8 +6,11 @@ import {
   coldPartitions,
   DEFAULT_APP_OFFSET,
   defaultOffset,
+  describeImage,
   loadImage,
+  loadImageWithParts,
   parsePartitionTable,
+  parsePartSpec,
   partitionTableOf,
 } from "../src/image.ts";
 import { NVS_OFFSET, tempDir } from "./helpers.ts";
@@ -62,6 +65,101 @@ describe("loadImage", () => {
     expect(image.chip).toBe("esp32");
     expect(await loadImage(join(dir, "flasher_args.json"), undefined)).toMatchObject({ kind: "build" });
     await expect(loadImage(dir, "0x0")).rejects.toThrow("--offset applies to a single .bin");
+  });
+});
+
+describe("--part", () => {
+  /** Writes `data` to `name` in a new directory and returns the directory. */
+  const fileIn = (name: string, data: Uint8Array | string) => {
+    const dir = tempDir("by-part-");
+    writeFileSync(join(dir, name), data);
+    return dir;
+  };
+
+  it("reads OFFSET=FILE, and refuses anything else", () => {
+    expect(parsePartSpec("0x610000=data.bin")).toEqual({ offset: 0x610000, path: "data.bin" });
+    expect(parsePartSpec("4096=a=b.bin")).toEqual({ offset: 4096, path: "a=b.bin" });
+    expect(() => parsePartSpec("data.bin")).toThrow("--part takes OFFSET=FILE");
+    expect(() => parsePartSpec("0x10000=")).toThrow("--part takes OFFSET=FILE");
+    expect(() => parsePartSpec("ten=data.bin")).toThrow("Not a flash offset: ten.");
+  });
+
+  it("makes one part alone a .bin at its offset", async () => {
+    const dir = fileIn("data.bin", "storage");
+    const image = await loadImageWithParts(dir, undefined, undefined, [{ offset: 0x610000, path: "data.bin" }]);
+    expect(image).toMatchObject({ kind: "bin", name: "data.bin", offset: 0x610000 });
+  });
+
+  it("puts several parts into one build directory, the partition table found by its magic", async () => {
+    const dir = tempDir("by-parts-");
+    writeFileSync(join(dir, "bootloader.bin"), Buffer.alloc(0x2000, 0x11));
+    writeFileSync(join(dir, "ptable.bin"), partitionTable());
+    writeFileSync(join(dir, "app.bin"), appImage());
+    const image = await loadImageWithParts(dir, undefined, undefined, [
+      { offset: 0x10000, path: "app.bin" },
+      { offset: 0x1000, path: "bootloader.bin" },
+      { offset: 0x8000, path: "ptable.bin" },
+    ]);
+    if (image.kind !== "build") throw new Error("expected a build");
+    expect(image.parts.map((part) => [part.offset, part.name])).toEqual([
+      [0x1000, "bootloader.bin"],
+      [0x8000, "ptable.bin"],
+      [0x10000, "app.bin"],
+    ]);
+    const args = JSON.parse(Buffer.from(image.files.get("flasher_args.json") ?? []).toString());
+    expect(args.flash_files).toEqual({ "0x1000": "bootloader.bin", "0x8000": "ptable.bin", "0x10000": "app.bin" });
+    expect(describeImage(image)).toBe("bootloader.bin at 0x1000, ptable.bin at 0x8000, app.bin at 0x10000");
+    expect(partitionTableOf(image)).toEqual(PARTITIONS);
+  });
+
+  it("adds parts to a build directory, keeping its flasher_args.json and its partition table", async () => {
+    const build = buildDir();
+    const extra = fileIn("hello.bin", "storage image");
+    const image = await loadImageWithParts(build, ".", undefined, [
+      { offset: 0x110000, path: join(extra, "hello.bin") },
+    ]);
+    if (image.kind !== "build") throw new Error("expected a build");
+    // The build already uploads a hello.bin, so the part's file is named after its offset.
+    expect(image.parts.map((part) => [part.offset, part.name])).toEqual([
+      [0x1000, "bootloader/bootloader.bin"],
+      [0x8000, "partition_table/partition-table.bin"],
+      [0x10000, "hello.bin"],
+      [0x110000, "0x110000-hello.bin"],
+    ]);
+    const args = JSON.parse(Buffer.from(image.files.get("flasher_args.json") ?? []).toString());
+    expect(args.write_flash_args).toContain("--flash_mode");
+    expect(args.extra_esptool_args.chip).toBe("esp32");
+    expect(image.chip).toBe("esp32");
+    expect(partitionTableOf(image)).toEqual(PARTITIONS);
+  });
+
+  it("refuses parts that share an erase sector, naming the files as given", async () => {
+    const dir = tempDir("by-parts-");
+    writeFileSync(join(dir, "a.bin"), Buffer.alloc(0x1800, 1));
+    writeFileSync(join(dir, "b.bin"), Buffer.alloc(0x100, 2));
+    await expect(
+      loadImageWithParts(dir, undefined, undefined, [
+        { offset: 0x0, path: "a.bin" },
+        { offset: 0x1c00, path: "b.bin" },
+      ]),
+    ).rejects.toThrow("a.bin at 0x0 ends at 0x1800 and shares a 4 KB flash erase sector with b.bin at 0x1c00");
+    await expect(
+      loadImageWithParts(buildDir(), ".", undefined, [{ offset: 0x10000, path: join(dir, "b.bin") }]),
+    ).rejects.toThrow("hello.bin at 0x10000 ends at 0x13000 and shares a 4 KB flash erase sector with");
+  });
+
+  it("refuses no image at all, an offset without IMAGE, and a file that is missing or empty", async () => {
+    const dir = fileIn("empty.bin", "");
+    await expect(loadImageWithParts(dir, undefined, undefined, [])).rejects.toThrow("Give an image");
+    await expect(
+      loadImageWithParts(dir, undefined, "0x10000", [{ offset: 0x10000, path: "empty.bin" }]),
+    ).rejects.toThrow("The offset applies to a single .bin image");
+    await expect(
+      loadImageWithParts(dir, undefined, undefined, [{ offset: 0x10000, path: "missing.bin" }]),
+    ).rejects.toThrow("The part 0x10000=missing.bin cannot be read");
+    await expect(
+      loadImageWithParts(dir, undefined, undefined, [{ offset: 0x10000, path: "empty.bin" }]),
+    ).rejects.toThrow("The part 0x10000=empty.bin is an empty file.");
   });
 });
 

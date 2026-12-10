@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { InterfaceType } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { boardIdFor } from "../../../src/boards/identity.ts";
-import { FakeClock } from "../../../src/clock.ts";
+import { FakeClock, systemClock } from "../../../src/clock.ts";
 import type { SerialDevice } from "../../../src/devices/topology.ts";
 import { DriverError, type DriverTarget, withDeadline } from "../../../src/drivers/contract.ts";
 import { EspDriver } from "../../../src/drivers/esp/driver.ts";
@@ -18,6 +18,7 @@ import {
   parseEfuseSummary,
   parseHardware,
   parseVersion,
+  TOOL_DEADLINE_MARGIN_MS,
 } from "../../../src/drivers/esp/esptool.ts";
 import { openLines, resetInvocation, resetLines, resetStrategy } from "../../../src/drivers/esp/reset.ts";
 import { TOUCH_BAUD, touchThrough } from "../../../src/drivers/esp/touch.ts";
@@ -33,6 +34,7 @@ type Answer = {
   versionExit?: number;
   print?: string;
   stderr?: string;
+  stdoutLater?: string;
   exit?: number;
   efuse?: string;
   hang?: boolean;
@@ -633,7 +635,7 @@ describe("EspDriver", () => {
   it("kills an esptool that hangs past the timeout and returns a driver timeout error", async () => {
     const clock = new FakeClock();
     const tool = fakeTool({ hang: true });
-    const driver = new EspDriver({ esptool: tool.command });
+    const driver = new EspDriver({ esptool: tool.command, clock });
     const probe = withDeadline(clock, "probe", 30_000, (c) => driver.probe(target("uart"), c));
     const outcome = probe.catch((error: unknown) => error);
     await until(() => tool.pid() !== undefined);
@@ -650,7 +652,7 @@ describe("EspDriver", () => {
     const tool = fakeTool({ hang: true, ignoreTerm: true });
     const esptool = new Esptool({ esptool: tool.command, killGraceMs: 100 });
     const controller = new AbortController();
-    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", controller.signal);
+    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", call(controller.signal));
     const outcome = run.catch((error: unknown) => error);
     await until(() => tool.pid() !== undefined);
     const pid = tool.pid() ?? 0;
@@ -658,6 +660,69 @@ describe("EspDriver", () => {
     controller.abort(reason);
     expect(await outcome).toBe(reason);
     expect(alive(pid)).toBe(false);
+  });
+
+  it("stops an esptool that hangs before the call's deadline and quotes its last lines", async () => {
+    const lines = ["Connecting...", "Chip is ESP32-S3", "Writing at 0x00010000...", "", "Writing at 0x00014000..."];
+    const tool = fakeTool({ hang: true, stderr: `${lines.join("\r\n")}\r\n` });
+    // The tool is stopped KILL_GRACE_MS (100 ms here) + TOOL_DEADLINE_MARGIN_MS before the call's deadline, so the
+    // driver's error, with the output, comes before withDeadline's own.
+    const driver = new EspDriver({ esptool: tool.command, killGraceMs: 100 });
+    const image = { parts: [{ offset: 0, data: new Uint8Array(16) }] };
+    const timeoutMs = 100 + TOOL_DEADLINE_MARGIN_MS + 500;
+    const flash = withDeadline(systemClock, "idleFlash", timeoutMs, (c) => driver.flash(target("uart"), image, c));
+    const error = await flash.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DriverError);
+    expect(error).toMatchObject({
+      kind: "timeout",
+      operation: "flash",
+      message:
+        "esptool write-flash did not finish before the deadline of flash and was stopped; its last output: " +
+        "Connecting... | Chip is ESP32-S3 | Writing at 0x00010000... | Writing at 0x00014000...",
+    });
+    expect(alive(tool.pid() ?? 0)).toBe(false);
+  });
+
+  it("quotes the last lines in the order esptool printed them on stdout and stderr", async () => {
+    const warnings = ["warning 1", "warning 2", "warning 3", "warning 4", "warning 5"];
+    const tool = fakeTool({
+      hang: true,
+      stderr: `${warnings.join("\n")}\n`,
+      stdoutLater: "Writing at 0x00010000...\n",
+    });
+    const esptool = new Esptool({ esptool: tool.command, killGraceMs: 100 });
+    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", {
+      deadline: performance.now() + 100 + TOOL_DEADLINE_MARGIN_MS + 500,
+      signal: new AbortController().signal,
+    });
+    await expect(run).rejects.toMatchObject({
+      kind: "timeout",
+      message:
+        "esptool chip-id did not finish before the deadline of reset and was stopped; its last output: " +
+        "warning 2 | warning 3 | warning 4 | warning 5 | Writing at 0x00010000...",
+    });
+  });
+
+  it("leaves a run started too close to the deadline to withDeadline, without its output", async () => {
+    const tool = fakeTool({ hang: true, stderr: "Connecting...\n" });
+    const driver = new EspDriver({ esptool: tool.command, killGraceMs: 100 });
+    const reset = withDeadline(systemClock, "reset", 500, (c) => driver.reset(target("uart"), c));
+    await expect(reset).rejects.toMatchObject({ kind: "timeout", message: "reset did not finish within 0.5 s" });
+    await until(() => tool.pid() !== undefined && !alive(tool.pid() ?? 0));
+  });
+
+  it("says a stopped esptool printed nothing when it did not", async () => {
+    const tool = fakeTool({ hang: true });
+    const esptool = new Esptool({ esptool: tool.command, killGraceMs: 100 });
+    const signal = new AbortController().signal;
+    const run = esptool.run(resetInvocation("run", "/dev/ttyUSB0", "uart"), "reset", {
+      deadline: performance.now() + 100 + TOOL_DEADLINE_MARGIN_MS + 200,
+      signal,
+    });
+    await expect(run).rejects.toMatchObject({
+      kind: "timeout",
+      message: "esptool chip-id did not finish before the deadline of reset and was stopped; it printed nothing",
+    });
   });
 });
 

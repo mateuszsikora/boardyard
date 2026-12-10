@@ -164,7 +164,7 @@ export class EspDriver implements Driver {
    */
   async probe(target: DriverTarget, call: DriverCall): Promise<ProbeResult> {
     const output = await this.#connect(target, call, true, (port, before, after) =>
-      this.#esptool.run({ port, before, after, command: "flash-id" }, "probe", call.signal),
+      this.#esptool.run({ port, before, after, command: "flash-id" }, "probe", call),
     );
     const info = parseChipInfo(output);
     if (info.chip === null) throw new DriverError("failed", "probe", "esptool flash-id named no chip");
@@ -187,13 +187,13 @@ export class EspDriver implements Driver {
 
   async reset(target: DriverTarget, call: DriverCall): Promise<void> {
     await this.#connect(target, call, true, (port, before, after, type) =>
-      this.#esptool.run({ ...resetInvocation("run", port, type), before, after }, "reset", call.signal),
+      this.#esptool.run({ ...resetInvocation("run", port, type), before, after }, "reset", call),
     );
   }
 
   async enterBootloader(target: DriverTarget, call: DriverCall): Promise<void> {
     await this.#connect(target, call, false, (port, before, _after, type) =>
-      this.#esptool.run({ ...resetInvocation("bootloader", port, type), before }, "enterBootloader", call.signal),
+      this.#esptool.run({ ...resetInvocation("bootloader", port, type), before }, "enterBootloader", call),
     );
   }
 
@@ -233,7 +233,7 @@ export class EspDriver implements Driver {
             args,
           },
           "flash",
-          call.signal,
+          call,
         ),
       );
     });
@@ -245,7 +245,7 @@ export class EspDriver implements Driver {
       this.#esptool.run(
         { port, before, after, command: "erase-region", args: [hex(offset), hex(size)] },
         "eraseRegion",
-        call.signal,
+        call,
       ),
     );
   }
@@ -258,7 +258,7 @@ export class EspDriver implements Driver {
         this.#esptool.run(
           { port, before, after, command: "read-flash", args: [hex(offset), hex(size), file] },
           "readFlash",
-          call.signal,
+          call,
         ),
       );
       const data = await readFile(file);
@@ -272,7 +272,7 @@ export class EspDriver implements Driver {
   /** `esptool erase-flash`: the whole flash. Cleanup erases only the flash in use unless it must (plan U15). */
   async erase(target: DriverTarget, call: DriverCall): Promise<void> {
     await this.#connect(target, call, true, (port, before, after) =>
-      this.#esptool.run({ port, before, after, command: "erase-flash" }, "erase", call.signal),
+      this.#esptool.run({ port, before, after, command: "erase-flash" }, "erase", call),
     );
   }
 
@@ -285,9 +285,9 @@ export class EspDriver implements Driver {
    */
   async readEfuse(target: DriverTarget, call: DriverCall): Promise<Record<string, string>> {
     return this.#connect(target, call, true, async (port, before, after, type) => {
-      if (after !== "watchdog-reset") return this.#esptool.readEfuse(port, before, after, "readEfuse", call.signal);
-      const dump = await this.#esptool.readEfuse(port, before, "no-reset", "readEfuse", call.signal);
-      await this.#esptool.run(resetInvocation("run", port, type), "readEfuse", call.signal);
+      if (after !== "watchdog-reset") return this.#esptool.readEfuse(port, before, after, "readEfuse", call);
+      const dump = await this.#esptool.readEfuse(port, before, "no-reset", "readEfuse", call);
+      await this.#esptool.run(resetInvocation("run", port, type), "readEfuse", call);
       return dump;
     });
   }
@@ -359,7 +359,7 @@ export class EspDriver implements Driver {
         await this.#esptool.run(
           { port: successor.tty, before: "no-reset", after: "watchdog-reset", stub: false, command: "chip-id" },
           error.operation,
-          call.signal,
+          call,
         );
         await this.#successor(successor, current, call.signal, call.deadline - DEADLINE_MARGIN_MS);
       }

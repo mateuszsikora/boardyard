@@ -140,6 +140,27 @@ describe("the Authorize page", () => {
     expect(server.sent[1]?.body).toEqual({ userCode: "WDJB-MJHT", expiresAt });
   });
 
+  it("says when the expiry the new token would keep is near", async () => {
+    const server = fakeServer({
+      status: 200,
+      body: {
+        ...REQUEST,
+        replaces: {
+          name: "by-laptop",
+          activeLeases: [],
+          expiresAt: new Date(Date.now() + 2 * 86_400_000 + 60_000).toISOString(),
+          lastUsedAt: null,
+          lastIp: null,
+        },
+      },
+    });
+    const container = await render(server);
+    await enter(container, "WDJB-MJHT");
+    expect(container.querySelector("[data-testid=device-auth-expiry-soon]")?.textContent).toContain(
+      "The replaced token expires in 2 d",
+    );
+  });
+
   it("sends no expiry for a replaced token that had none", async () => {
     const server = fakeServer({
       status: 200,

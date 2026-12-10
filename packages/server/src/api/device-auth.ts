@@ -54,7 +54,13 @@ export function registerDeviceAuthRoutes(app: OpenAPIHono<AppEnv>, services: () 
     // invalid token, starts a sign-in of a new token.
     const replaces =
       principal?.kind === "token" && principal.credential !== undefined
-        ? { id: principal.credential.id, name: principal.owner.name }
+        ? {
+            id: principal.credential.id,
+            name: principal.owner.name,
+            // Its use before this request, which stamped it.
+            lastUsedAt: principal.previousUse?.at ?? null,
+            lastIp: principal.previousUse?.ip ?? null,
+          }
         : null;
     const started = deviceAuth.start({
       client: c.req.valid("json").client,

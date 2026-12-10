@@ -52,7 +52,9 @@ export type DeviceAuthReplaced = z.infer<typeof DeviceAuthReplacedSchema>;
  */
 export const DeviceAuthReplacesSchema = DeviceAuthReplacedSchema.extend({
   expiresAt: TimestampSchema.nullable().describe("When the token stops working; null: never."),
-  lastUsedAt: TimestampSchema.nullable().describe("The token's last accepted request; null before its first."),
+  lastUsedAt: TimestampSchema.nullable().describe(
+    "The token's last accepted request before the one that started this sign-in; null when there was none.",
+  ),
   lastIp: z.string().nullable().describe("The address of that request, as the server saw it."),
 }).meta({ id: "DeviceAuthReplaces" });
 export type DeviceAuthReplaces = z.infer<typeof DeviceAuthReplacesSchema>;

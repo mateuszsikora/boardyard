@@ -540,7 +540,7 @@
                   "null"
                 ],
                 "format": "date-time",
-                "description": "The token's last accepted request; null before its first."
+                "description": "The token's last accepted request before the one that started this sign-in; null when there was none."
               },
               "lastIp": {
                 "type": [
@@ -858,7 +858,7 @@
                   "null"
                 ],
                 "format": "date-time",
-                "description": "The token's last accepted request; null before its first."
+                "description": "The token's last accepted request before the one that started this sign-in; null when there was none."
               },
               "lastIp": {
                 "type": [

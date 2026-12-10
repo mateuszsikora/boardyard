@@ -56,6 +56,12 @@ type State =
   | { kind: "denied" }
   | { kind: "expired" };
 
+/**
+ * The token a request replaces, with its use before the request that started the sign-in, which that request's own
+ * verification stamped over: so the owner sees where the token was used before, not the start itself.
+ */
+export type Replacing = { id: string; name: string; lastUsedAt: Date | null; lastIp: string | null };
+
 type Entry = {
   userCode: string;
   client: DeviceAuthClient;
@@ -70,9 +76,9 @@ type Entry = {
   forgetAtMs: number;
   interval: number;
   lastPollMs: number | null;
-  replaces: { id: string; name: string } | null;
-  /** The name the owner approved, kept through the hand-over, so a repeated approval is told apart. */
-  approvedName: string | null;
+  replaces: Replacing | null;
+  /** The decision the owner approved, kept through the hand-over, so a repeated approval is told apart. */
+  approved: { name: string; expiresAt: number | null } | null;
   state: State;
 };
 
@@ -160,7 +166,7 @@ export class DeviceAuthService {
     client: DeviceAuthClient;
     ip: string | null;
     forwardedIgnored: boolean;
-    replaces: { id: string; name: string } | null;
+    replaces: Replacing | null;
   }): DeviceAuthStarted {
     const now = this.#clock.monotonic();
     this.#sweep(now);
@@ -201,7 +207,7 @@ export class DeviceAuthService {
       interval: DEVICE_AUTH_INTERVAL_S,
       lastPollMs: null,
       replaces: input.replaces,
-      approvedName: null,
+      approved: null,
       state: { kind: "pending" },
     });
     this.#byUserCode.set(userCode, hash);
@@ -256,6 +262,15 @@ export class DeviceAuthService {
       }
       case "approved": {
         entry.lastPollMs = now;
+        if (state.expiresAt !== null && state.expiresAt <= this.#clock.now()) {
+          // The expiry approved (the replaced token's, kept) passed before the poll: make nothing, once, and say so.
+          entry.state = { kind: "expired" };
+          throw new BoardyardError("invalid_request", {
+            message: `The token was to stop working at ${state.expiresAt.toISOString()}, which has passed, so no token was made.`,
+            hint: "Run by login again; the owner can set a later expiry on the Authorize page.",
+            reason: "expired",
+          });
+        }
         const done = this.#issue(entry, state);
         entry.state = { kind: "issuing", done };
         try {
@@ -315,8 +330,9 @@ export class DeviceAuthService {
    * Approves the request of `userCode`: its next poll creates the token `name`, or, for a request that replaces a
    * token, gives the new key that token's name, which `name` must be when given. `expiresAt` undefined keeps the
    * replaced token's expiry, and is no expiry for a new token; null is no expiry. Checks the name and the expiry now,
-   * so the web UI shows a refusal before the owner leaves. Approving an approved request again under the same name
-   * answers it as it is, so a repeat after a lost answer is not an error.
+   * so the web UI shows a refusal before the owner leaves. Approving an approved request again under the same name,
+   * with the same expiry or none given, answers it as it is, so a repeat after a lost answer is not an error; another
+   * name or expiry is refused like the other decision.
    */
   approve(
     userCode: string,
@@ -337,7 +353,10 @@ export class DeviceAuthService {
       });
     }
     if (entry.state.kind !== "pending") {
-      if (entry.approvedName === name) return this.#view(entry);
+      // The same decision again (a repeat after a lost answer): the same name, and the same expiry or none given.
+      const sameExpiry =
+        input.expiresAt === undefined || (input.expiresAt?.getTime() ?? null) === entry.approved?.expiresAt;
+      if (entry.approved?.name === name && sameExpiry) return this.#view(entry);
       throw decided(entry.state.kind);
     }
     if (entry.replaces === null) this.#tokens.checkName(name);
@@ -349,7 +368,7 @@ export class DeviceAuthService {
           : (this.#tokens.find(entry.replaces.id)?.expiresAt ?? null);
     const expiry = typeof expiresAt === "string" ? new Date(expiresAt) : expiresAt;
     if (expiry !== null) this.#tokens.checkExpiry(expiry);
-    entry.approvedName = name;
+    entry.approved = { name, expiresAt: expiry?.getTime() ?? null };
     entry.state = { kind: "approved", name, expiresAt: expiry };
     return this.#view(entry);
   }
@@ -410,15 +429,15 @@ export class DeviceAuthService {
    * The token a request replaces as the owner sees it: its leases, its expiry, and where and when it was last used,
    * which the server recorded itself, so a sign-in from another address than the token's usual one stands out.
    */
-  #replacesView(replaces: { id: string; name: string } | null): DeviceAuthReplaces | null {
+  #replacesView(replaces: Replacing | null): DeviceAuthReplaces | null {
     if (replaces === null) return null;
     const token = this.#tokens.find(replaces.id);
     return {
       name: replaces.name,
       activeLeases: this.#tokens.activeLeases(replaces.name),
       expiresAt: token?.expiresAt ?? null,
-      lastUsedAt: token?.lastUsedAt ?? null,
-      lastIp: token?.lastIp ?? null,
+      lastUsedAt: replaces.lastUsedAt?.toISOString() ?? null,
+      lastIp: replaces.lastIp,
     };
   }
 

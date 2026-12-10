@@ -14,7 +14,7 @@ import { Button } from "../components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
-import { formatAge, formatRemaining, formatTime, useNow } from "../lib/format.ts";
+import { formatAge, formatDuration, formatRemaining, formatTime, useNow } from "../lib/format.ts";
 import { expiryFrom } from "./tokens.tsx";
 
 /** `1 active lease`, `2 active leases`. */
@@ -23,6 +23,11 @@ const leases = (n: number) => `${n} active ${n === 1 ? "lease" : "leases"}`;
 /** The last use of a replaced token stands out when it came from another address than the sign-in. */
 const lastUseClass = (lastIp: string | null, ip: string | null) =>
   lastIp !== null && lastIp !== ip ? "font-medium text-destructive" : "text-muted-foreground";
+
+/** How close an inherited expiry may come before the page says so: a sign-in to renew a token would keep it. */
+export const EXPIRY_SOON_MS = 7 * 86_400_000;
+
+const soon = (at: string, now: number) => new Date(at).getTime() - now < EXPIRY_SOON_MS;
 
 /** What the page shows for a request that can no longer be decided. */
 export const CLOSED: Record<Exclude<DeviceAuthRequest["state"], "pending">, string> = {
@@ -195,6 +200,12 @@ function Decide({
             aria-label="Expires at"
             defaultValue={replaces?.expiresAt == null ? undefined : localInputValue(replaces.expiresAt)}
           />
+        ) : null}
+        {replaces?.expiresAt != null && expires && soon(replaces.expiresAt, now) ? (
+          <p className="text-xs font-medium text-destructive" data-testid="device-auth-expiry-soon">
+            The replaced token expires in {formatDuration((new Date(replaces.expiresAt).getTime() - now) / 1000)}, and
+            the new one keeps that date: set a later one to renew it.
+          </p>
         ) : null}
         <p className="text-xs text-muted-foreground">
           {replaces?.expiresAt == null

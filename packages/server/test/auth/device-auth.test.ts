@@ -345,6 +345,66 @@ describe("sign-in of by through the browser: edges", () => {
     expect(await polled(server, dropped.deviceCode)).toMatchObject({ status: "approved", expiresAt: null });
   });
 
+  it("shows where the replaced token was used before the sign-in, not the sign-in's own start", async () => {
+    // Behind a trusted proxy, so each request can come from another address.
+    const { server } = await authServer({ env: { BOARDYARD_TRUSTED_PROXY: "127.0.0.1" } });
+    const cookie = await firstRun(server);
+    const old = await createToken(server, cookie, "by-laptop");
+    const used = await call(server, "/api/v1/boards", { token: old, headers: { "x-forwarded-for": "192.168.1.20" } });
+    expect(used.status).toBe(200);
+    const before = TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens[0];
+    expect(before).toMatchObject({ lastIp: "192.168.1.20" });
+
+    const started = await start(server, { token: old, headers: { "x-forwarded-for": "192.168.1.30" } });
+    expect(started.replaces).toMatchObject({ lastIp: "192.168.1.20", lastUsedAt: before?.lastUsedAt });
+    const request = await decided(server, cookie, "lookup", { userCode: started.userCode });
+    expect(request).toMatchObject({
+      ip: "192.168.1.30",
+      replaces: { lastIp: "192.168.1.20", lastUsedAt: before?.lastUsedAt },
+    });
+    // The start itself was stamped on the token, as every use is.
+    const after = TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens[0];
+    expect(after).toMatchObject({ lastIp: "192.168.1.30" });
+  });
+
+  it("makes no token once the approved expiry has passed, and says so once", async () => {
+    const clock = new FakeClock(new Date());
+    const { server } = await authServer({ clock });
+    const cookie = await firstRun(server);
+    const expiresAt = new Date(clock.now().getTime() + 5 * 60_000).toISOString();
+    const created = await call(server, "/api/v1/tokens", {
+      method: "POST",
+      origin: "same",
+      cookie,
+      body: { name: "by-laptop", expiresAt },
+    });
+    const started = await start(server, { token: (created.body as { key: string }).key });
+    await decided(server, cookie, "approve", { userCode: started.userCode });
+    clock.advance(6 * 60_000);
+    expect(errorOf(await poll(server, started.deviceCode))).toMatchObject({
+      code: "invalid_request",
+      reason: "expired",
+      message: `The token was to stop working at ${new Date(expiresAt).toISOString()}, which has passed, so no token was made.`,
+    });
+    expect(await polled(server, started.deviceCode)).toEqual({ status: "expired" });
+    expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toEqual([]);
+  });
+
+  it("refuses a repeated approval with another expiry", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const { userCode } = await start(server);
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop", expiresAt });
+    expect((await decided(server, cookie, "approve", { userCode, name: "by-laptop", expiresAt })).state).toBe(
+      "approved",
+    );
+    expect((await decided(server, cookie, "approve", { userCode, name: "by-laptop" })).state).toBe("approved");
+    expect(
+      errorOf(await owner(server, cookie, "approve", { userCode, name: "by-laptop", expiresAt: null })),
+    ).toMatchObject({ reason: "decided" });
+  });
+
   it("needs a name for a new token", async () => {
     const { server } = await authServer();
     const cookie = await firstRun(server);

@@ -376,9 +376,11 @@ describe("sign-in of by through the browser: edges", () => {
       new Request(`http://127.0.0.1${path}`, { method, headers: { authorization: `Bearer ${key}` } });
     const resolve = authResolver(server.auth, server.repo.db);
     expect(await resolve(request("/api/v1/boards"))).not.toHaveProperty("previousUse");
-    expect(await resolve(request("/api/v1/device-auth", "POST"))).toMatchObject({
-      previousUse: { at: expect.any(Date), ip: null },
-    });
+    for (const path of ["/api/v1/device-auth", "/api/v1/device-auth/"]) {
+      expect(await resolve(request(path, "POST")), path).toMatchObject({
+        previousUse: { at: expect.any(Date), ip: null },
+      });
+    }
   });
 
   it("makes no token once the approved expiry has passed, and says so once", async () => {
@@ -434,6 +436,16 @@ describe("sign-in of by through the browser: edges", () => {
     const { userCode } = await start(server, { token: (created.body as { key: string }).key });
     await decided(server, cookie, "approve", { userCode });
     expect((await decided(server, cookie, "approve", { userCode })).state).toBe("approved");
+    // The old token's expiry, kept, is another decision than the same date given.
+    expect(errorOf(await owner(server, cookie, "approve", { userCode, expiresAt }))).toMatchObject({
+      reason: "decided",
+    });
+
+    const other = await start(server, { token: (created.body as { key: string }).key });
+    await decided(server, cookie, "approve", { userCode: other.userCode, expiresAt });
+    expect(errorOf(await owner(server, cookie, "approve", { userCode: other.userCode }))).toMatchObject({
+      reason: "decided",
+    });
   });
 
   it("needs a name for a new token", async () => {

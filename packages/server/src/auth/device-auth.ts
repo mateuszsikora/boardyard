@@ -78,7 +78,7 @@ type Entry = {
   lastPollMs: number | null;
   replaces: Replacing | null;
   /** The decision the owner approved, kept through the hand-over, so a repeated approval is told apart. */
-  approved: { name: string; expiresAt: number | null } | null;
+  approved: { name: string; expiresAt: number | null | "kept" } | null;
   state: State;
 };
 
@@ -110,6 +110,12 @@ export function suggestedName(hostname: string): string {
     .replace(/^[-._]+|[-._]+$/g, "");
   const name = `by-${label === "" ? "client" : label}`.slice(0, TOKEN_NAME_MAX_LENGTH);
   return name.replace(/[-._]+$/, "");
+}
+
+/** An approval's expiry as given, for telling a repeat apart: a time, null for none, `kept` for the replaced token's. */
+function givenExpiry(entry: Entry, expiresAt: Date | null | undefined): number | null | "kept" {
+  if (expiresAt === undefined) return entry.replaces === null ? null : "kept";
+  return expiresAt?.getTime() ?? null;
 }
 
 function decided(kind: State["kind"]): BoardyardError {
@@ -354,11 +360,8 @@ export class DeviceAuthService {
     }
     if (entry.state.kind !== "pending") {
       // The same decision again (a repeat after a lost answer): the same name, and the same expiry or none given.
-      // Left out, the expiry means what it meant at the approval: the replaced token's (what was recorded), or none.
-      const sameExpiry =
-        input.expiresAt === undefined
-          ? entry.replaces !== null || entry.approved?.expiresAt === null
-          : (input.expiresAt?.getTime() ?? null) === entry.approved?.expiresAt;
+      // The expiry as it was given: left out is the replaced token's (`kept`), or none for a new token.
+      const sameExpiry = givenExpiry(entry, input.expiresAt) === entry.approved?.expiresAt;
       if (entry.approved?.name === name && sameExpiry) return this.#view(entry);
       throw decided(entry.state.kind);
     }
@@ -371,7 +374,7 @@ export class DeviceAuthService {
           : (this.#tokens.find(entry.replaces.id)?.expiresAt ?? null);
     const expiry = typeof expiresAt === "string" ? new Date(expiresAt) : expiresAt;
     if (expiry !== null) this.#tokens.checkExpiry(expiry);
-    entry.approved = { name, expiresAt: expiry?.getTime() ?? null };
+    entry.approved = { name, expiresAt: givenExpiry(entry, input.expiresAt) };
     entry.state = { kind: "approved", name, expiresAt: expiry };
     return this.#view(entry);
   }

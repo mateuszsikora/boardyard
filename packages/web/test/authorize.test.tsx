@@ -167,6 +167,11 @@ describe("the Authorize page", () => {
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(container.querySelector("[data-testid=device-auth-expiry-soon]")).toBeNull();
+    // Unticked and ticked again, the field holds the inherited date again, and so does the warning.
+    const box = container.querySelector("input[type=checkbox]") as HTMLInputElement;
+    await act(async () => box.click());
+    await act(async () => box.click());
+    expect(container.querySelector("[data-testid=device-auth-expiry-soon]")).not.toBeNull();
   });
 
   it("sends no expiry for a replaced token that had none", async () => {

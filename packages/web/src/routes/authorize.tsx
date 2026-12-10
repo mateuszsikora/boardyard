@@ -193,7 +193,15 @@ function Decide({
       )}
       <div className="grid gap-2">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={expires} onChange={(event) => setExpires(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={expires}
+            onChange={(event) => {
+              setExpires(event.target.checked);
+              // The date field mounts again with the inherited date.
+              setExpiryValue(inherited ?? "");
+            }}
+          />
           The token expires
         </label>
         {expires ? (

@@ -124,13 +124,13 @@ export function bearerKey(header: string): string | null {
   return /^Bearer +([^\s]+) *$/i.exec(header)?.[1] ?? null;
 }
 
+/** The path of `startDeviceAuth`, whose requests get the token's earlier use (`Principal.previousUse`). */
+const START_DEVICE_AUTH_PATH = getOperation("startDeviceAuth").path;
+
 /**
  * The resolver of the TCP port: an `Authorization` header is an agent token and nothing else (a bad one is no
  * credential, whatever cookie comes with it); otherwise the owner's session cookie, if any.
  */
-/** The path of `startDeviceAuth`, whose requests get the token's earlier use (`Principal.previousUse`). */
-const START_DEVICE_AUTH_PATH = getOperation("startDeviceAuth").path;
-
 export function authResolver(auth: Auth, db: Database): PrincipalResolver {
   const cookieName = `${COOKIE_PREFIX}.session_token`;
   return async (request, client) => {
@@ -139,7 +139,9 @@ export function authResolver(auth: Auth, db: Database): PrincipalResolver {
     if (authorization !== null) {
       const key = bearerKey(authorization);
       // Only the start of a sign-in through the browser needs the token's use from before the request.
-      const previousUse = request.method === "POST" && new URL(request.url).pathname === START_DEVICE_AUTH_PATH;
+      // Trailing slashes aside, so the check never matches less than the route does.
+      const path = new URL(request.url).pathname.replace(/\/+$/, "");
+      const previousUse = request.method === "POST" && path === START_DEVICE_AUTH_PATH;
       return key === null ? null : verifyBearer(auth, db, key, client?.ip ?? null, { previousUse });
     }
     if (!headers.get("cookie")?.includes(cookieName)) return null;

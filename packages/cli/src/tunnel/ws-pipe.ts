@@ -37,8 +37,9 @@ export type PipeOptions = {
   /** Called on every open WebSocket before anything else is sent, with a way to send on it. */
   onOpen?: (send: (bytes: Uint8Array) => void) => void;
   /**
-   * Reads the token again after the server refused it (Client.refreshToken): true when another token was found, and
-   * the pipe then reconnects with it instead of ending. Only `by mcp` finds one (docs/decisions/cli.md).
+   * After the server refused the token of the last `open()` (Client.refreshToken with the generation noted then):
+   * true when the client has another token, and the pipe then reconnects with it instead of ending. Only `by mcp`
+   * finds one (docs/decisions/cli.md).
    */
   refreshToken?: () => Promise<boolean>;
   /** Answer the local client while disconnected (true for a TCP client; `by monitor` has no client to answer). */

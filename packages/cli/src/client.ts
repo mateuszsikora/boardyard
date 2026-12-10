@@ -77,6 +77,8 @@ export type CallOptions = {
   headers?: Record<string, string>;
   /** Replaces the client's signal, e.g. for a release that must run after Ctrl+C. */
   signal?: AbortSignal;
+  /** Counts the times the request was sent, resends included, so a caller can tell an answer to a resend. */
+  tries?: { count: number };
 };
 
 /** True when `error` is the abort of `signal`, which callers rethrow as it is. */
@@ -106,6 +108,9 @@ export class Client {
   readonly #fetch: FetchLike;
   readonly #tokenSource: ClientOptions["tokenSource"];
   readonly #reloadToken: (() => Promise<string | null>) | undefined;
+  #generation = 0;
+  /** The read of `reloadToken` in flight, which refusals at the same time wait for together. */
+  #reading: Promise<void> | undefined;
 
   constructor(options: ClientOptions) {
     this.server = options.server;
@@ -118,20 +123,38 @@ export class Client {
   }
 
   /**
-   * Reads the token again when the client was given a way to (`reloadToken`); true when it changed, and the client
-   * then uses the new one. False without a way, when the token is the same, or when reading it failed.
+   * Counts the tokens this client has used: it goes up each time `refreshToken` takes another one. A request or a
+   * WebSocket notes it when it is sent, so a refusal can tell whether the token changed since.
    */
-  async refreshToken(): Promise<boolean> {
+  get tokenGeneration(): number {
+    return this.#generation;
+  }
+
+  /**
+   * After a refusal of what was sent at generation `sentAt` (the current one unless given): true when the client
+   * now has another token, because an earlier refusal already took it or because reading the token again
+   * (`reloadToken`) found one, which the client then uses. False without a way to read it, when the token is the
+   * same, or when reading it failed. Refusals at the same time share one read.
+   */
+  async refreshToken(sentAt: number = this.#generation): Promise<boolean> {
     if (this.#reloadToken === undefined) return false;
-    let token: string | null;
-    try {
-      token = await this.#reloadToken();
-    } catch {
-      return false;
-    }
-    if (token === null || token === this.#token) return false;
-    this.#token = token;
-    return true;
+    if (this.#generation !== sentAt) return true;
+    const reload = this.#reloadToken;
+    this.#reading ??= (async () => {
+      try {
+        const token = await reload();
+        if (token !== null && token !== this.#token) {
+          this.#token = token;
+          this.#generation++;
+        }
+      } catch {
+        // Unreadable: the token stays, and the refusal stands.
+      } finally {
+        this.#reading = undefined;
+      }
+    })();
+    await this.#reading;
+    return this.#generation !== sentAt;
   }
 
   /** The URL of a registry path such as `/api/v1/leases/:id`, under the server's base URL. */
@@ -200,6 +223,8 @@ export class Client {
     const delays = resend ? RESEND_DELAYS_MS : [];
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
+      const sentAt = this.#generation;
+      if (options.tries !== undefined) options.tries.count++;
       const init: RequestInit = {
         method: operation.method,
         headers: this.#headers({
@@ -221,7 +246,7 @@ export class Client {
         if (error.code === "unauthorized" && operation.scope !== "public") {
           if (!refreshed) {
             refreshed = true;
-            if (await this.refreshToken()) {
+            if (await this.refreshToken(sentAt)) {
               attempt--;
               continue;
             }
@@ -324,6 +349,7 @@ export class Client {
     });
     const connect = () => {
       if (closed) return;
+      const sentAt = this.#generation;
       const current = this.webSocket("subscribeEvents");
       socket = current;
       let opened = false;
@@ -355,7 +381,7 @@ export class Client {
         const refresh = code === AUTH_ENDED_CODE || !opened;
         timer = setTimeout(() => {
           if (!refresh) return connect();
-          void this.refreshToken().then(connect);
+          void this.refreshToken(sentAt).then(connect);
         }, delay);
       });
     };

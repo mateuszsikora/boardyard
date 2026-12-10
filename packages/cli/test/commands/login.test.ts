@@ -279,6 +279,16 @@ describe("by login", () => {
     expect(fileOf(dir)).toMatchObject({ server: address });
   });
 
+  it("writes a good server over a file whose server is not an address, sending its token nowhere", async () => {
+    const { server, cookie, address } = await farm();
+    const dir = home('server = "ftp://old-farm"\ntoken = "old-token"\n');
+    const result = await login(server, cookie, [server.url], { home: dir, decision: approve("by-laptop") });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.requests.every((request) => request.headers.authorization === undefined)).toBe(true);
+    expect(result.stderr).toContain("Replaced the server ftp://old-farm in ~/.config/boardyard/config.toml.");
+    expect(fileOf(dir)).toMatchObject({ server: address });
+  });
+
   it("names an old server without the browser sign-in", async () => {
     const { server, cookie } = await farm();
     const result = await login(server, cookie, [server.url], {

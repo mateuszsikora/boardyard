@@ -157,6 +157,40 @@ describe("by logout", () => {
     expect((await call(server, "/api/v1/boards", { token: key })).status).toBe(200);
   });
 
+  it("says that a lost answer may have revoked the token when the resend is refused", async () => {
+    const { server, cookie, key, address } = await farm();
+    insertBoard(server.repo, { id: "c6-aaaaaa", port: 1 });
+    await lease(server, key);
+    // The first try reaches the farm and revokes the token; its answer is lost, so the client sends it again.
+    let lost = false;
+    const loseFirst: ByOptions["intercept"] = async (request) => {
+      if (lost || request.method !== "DELETE" || !request.path.startsWith("/api/v1/token")) return undefined;
+      lost = true;
+      await fetch(`${server.url}${request.path}`, { method: "DELETE", headers: request.headers });
+      throw new TypeError("fetch failed", { cause: new Error("socket hang up") });
+    };
+    const dir = home(`server = "${server.url}"\ntoken = "${key}"\n`);
+    const fromFile = await logout(server, ["--force"], { home: dir, intercept: loseFirst });
+    expect(fromFile.code, fromFile.stderr).toBe(0);
+    expect(fromFile.stdout).toBe(
+      `The token in ~/.config/boardyard/config.toml is no longer valid on ${address}; an earlier try whose answer was lost may have revoked it, and by cannot list what that ended. Removed it from the file.\n`,
+    );
+    expect(fileText(dir)).toBe(`server = "${server.url}"\n`);
+
+    lost = false;
+    const other = await createToken(server, cookie, "by-other");
+    const fromEnv = await logout(server, [], {
+      home: tempDir(),
+      env: { BOARDYARD_TOKEN: other, BOARDYARD_SERVER: server.url },
+      intercept: loseFirst,
+    });
+    expect(fromEnv.code).toBe(1);
+    expect(fromEnv.stderr).toBe(
+      `by: The token from BOARDYARD_TOKEN is not valid on ${address}; an earlier try whose answer was lost may have revoked it.\n`,
+    );
+    expect((await call(server, "/api/v1/boards", { token: other })).status).toBe(401);
+  });
+
   it("sends the file's token to no other server, and exits 2", async () => {
     const { server, key, address } = await farm();
     const text = `server = "${server.url}"\ntoken = "${key}"\n`;

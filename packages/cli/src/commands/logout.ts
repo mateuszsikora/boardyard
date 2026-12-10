@@ -91,16 +91,22 @@ async function logout(
   const client = ctx.client(server, token);
   await client.checkVersion();
   let revoked: TokenRevoked;
+  const tries = { count: 0 };
   try {
     revoked = await client.call("revokeOwnToken", TokenRevokedSchema, {
       query: { force: flags.force ? "true" : undefined },
+      tries,
     });
   } catch (error) {
     if (!(error instanceof BoardyardError)) throw error;
     if (error.code === "unauthorized") {
+      // Refused on a resend: an earlier try whose answer was lost may have revoked the token, and what it ended.
+      const resent = tries.count > 1;
       if (!fromFile) {
         throw new BoardyardError("unauthorized", {
-          message: `The token from ${TOKEN_SOURCE_NAMES[sources.token]} is not valid on ${server.href}; nothing was revoked.`,
+          message: resent
+            ? `The token from ${TOKEN_SOURCE_NAMES[sources.token]} is not valid on ${server.href}; an earlier try whose answer was lost may have revoked it.`
+            : `The token from ${TOKEN_SOURCE_NAMES[sources.token]} is not valid on ${server.href}; nothing was revoked.`,
           hint: "",
         });
       }
@@ -109,7 +115,9 @@ async function logout(
         ctx,
         server,
         { name: null, file: "removed" },
-        `The token in ${CONFIG_SHOWN} was no longer valid on ${server.href}; removed it from the file.`,
+        resent
+          ? `The token in ${CONFIG_SHOWN} is no longer valid on ${server.href}; an earlier try whose answer was lost may have revoked it${flags.force ? ", and by cannot list what that ended" : ""}. Removed it from the file.`
+          : `The token in ${CONFIG_SHOWN} was no longer valid on ${server.href}; removed it from the file.`,
       );
     }
     if (error.code === "token_in_use") {

@@ -84,6 +84,18 @@ async function chooseServer(
   return serverUrl(DEFAULT_SERVER, "the default");
 }
 
+/**
+ * The farm of the file's token, or null when the file's `server` is not an address: then it is another farm's, its
+ * token is not sent, and the sign-in writes a good `server` over it.
+ */
+function farmOfFile(file: FileValues): URL | null {
+  try {
+    return fileFarm(file);
+  } catch {
+    return null;
+  }
+}
+
 /** Throws `not_found` when the farm has no owner account yet, who would have to approve the sign-in. */
 async function needOwner(client: Client): Promise<void> {
   const status = await client.call("getFirstRun", FirstRunStatusSchema);
@@ -198,9 +210,10 @@ function warn(ctx: AccountContext, server: URL, file: FileValues, replaced: bool
       ctx.out.note(`BOARDYARD_SERVER is set in this shell (${envServer}) and overrides the server saved here.`);
     }
   }
-  if (file.token !== undefined && !sameFarm(fileFarm(file), server)) {
+  const farm = farmOfFile(file);
+  if (file.token !== undefined && (farm === null || !sameFarm(farm, server))) {
     ctx.out.note(
-      `Replaced the server ${fileFarm(file).href} in ${CONFIG_SHOWN}. If it was another farm, its token is still valid there: revoke it in that farm's web UI (Tokens).`,
+      `Replaced the server ${farm?.href ?? file.server} in ${CONFIG_SHOWN}. If it was another farm, its token is still valid there: revoke it in that farm's web UI (Tokens).`,
     );
   }
 }
@@ -218,7 +231,8 @@ async function login(
   await needOwner(plain);
 
   // The file's token goes along, and is replaced, only to the farm it belongs to (docs/decisions/cli.md).
-  const same = sameFarm(fileFarm(file), server);
+  const farm = farmOfFile(file);
+  const same = farm !== null && sameFarm(farm, server);
   const bearer = same ? (file.token ?? null) : null;
   let started: ReturnType<typeof DeviceAuthStartedSchema.parse>;
   try {

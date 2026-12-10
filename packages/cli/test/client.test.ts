@@ -72,10 +72,44 @@ describe("Client and a refused token", () => {
     await refusal(worse.client.call("listBoards", BoardListSchema));
     expect(worse.sent).toEqual(["Bearer old", "Bearer new-1"]);
 
+    const tries = { count: 0 };
+    const counted = client("old", { reloadToken: async () => "good" });
+    await counted.client.call("listBoards", BoardListSchema, { tries });
+    expect(tries.count).toBe(2);
+
     const failing = client("old", {
       reloadToken: () => Promise.reject(new Error("config.toml has mode 0644")),
     });
     expect((await refusal(failing.client.call("listBoards", BoardListSchema))).code).toBe("unauthorized");
     expect(await failing.client.refreshToken()).toBe(false);
+  });
+
+  it("sends every request refused at once again, after one read of the token", async () => {
+    let reads = 0;
+    const both = client("old", {
+      reloadToken: async () => {
+        reads++;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return "good";
+      },
+    });
+    const results = await Promise.allSettled([
+      both.client.call("listBoards", BoardListSchema),
+      both.client.call("listBoards", BoardListSchema),
+      both.client.call("listBoards", BoardListSchema),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+    expect(reads).toBe(1);
+    expect(both.sent.filter((each) => each === "Bearer good")).toHaveLength(3);
+  });
+
+  it("counts a token another refusal took since, as a tunnel's reconnect needs", async () => {
+    const { client: made } = client("old", { reloadToken: async () => "good" });
+    // The tunnel opened with the old token; the event stream's refusal took the new one first.
+    const tunnelOpenedAt = made.tokenGeneration;
+    expect(await made.refreshToken()).toBe(true);
+    expect(await made.refreshToken(tunnelOpenedAt)).toBe(true);
+    // Refused with the new token too: nothing else to try.
+    expect(await made.refreshToken()).toBe(false);
   });
 });

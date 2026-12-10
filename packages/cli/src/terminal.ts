@@ -9,8 +9,9 @@ import type { Terminal } from "./context.ts";
 /** The command that opens a URL in the default browser on `platform`. */
 export function browserCommand(platform: NodeJS.Platform, url: string): { file: string; args: string[] } {
   if (platform === "darwin") return { file: "open", args: [url] };
-  // `start` takes its first quoted argument as a window title, so an empty one comes first.
-  if (platform === "win32") return { file: "cmd", args: ["/c", "start", '""', url] };
+  // `start` takes its first quoted argument as a window title, so an empty one comes first: an empty string, which
+  // libuv quotes as `""`, where a literal `""` would reach cmd as `"\"\""` and leave the URL inside an open quote.
+  if (platform === "win32") return { file: "cmd", args: ["/c", "start", "", url] };
   return { file: "xdg-open", args: [url] };
 }
 

@@ -96,6 +96,7 @@ The answer of every tool is its output schema's object as `structuredContent`, a
 | `A tunnel to <board> is open at <url> already, not on port <port>; close_tunnel it first to move it.` | `invalid_request` | `open_tunnel` with another `port` for a board whose tunnel is open |
 | `Lease <id> holds several boards (<boards>); name one with board.`, `Board <id> is not part of lease <lease>, which holds <boards>.` | `board_required`, `board_not_in_lease` | `leaseBoard` in `write_serial` and `open_tunnel` |
 | `Lease <id> was released long ago; it is not among your newest 1000 leases.` | `lease_ended` | `release` of a lease released earlier that the lease list no longer has |
+| `by has no token for the farm at <origin>, and the farm answers only with one.` (hint `NO_TOKEN_HINT` of `src/client.ts`) | `unauthorized` | any tool that needs the farm when `by mcp` has no token; nothing is sent |
 | `by mcp is shutting down.` | `internal_error` | a call still running when the server closed |
 | `by mcp failed: <message>` | `internal_error` | anything thrown that is not a `BoardyardError` |
 | `Could not cancel ticket <id>: …` | none | a note on stderr when closing |

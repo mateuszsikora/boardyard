@@ -87,7 +87,7 @@ A failed tool call is an MCP tool result with `isError: true` whose text is the 
 {"error": {"code": "lease_ended", "message": "The lease has ended: revoked_by_user.", "reason": "revoked_by_user", "retryable": false, "hint": "A lease never comes back; request a new one. reason says why it ended.", "details": {"end": {…}}}}
 ```
 
-Do not repeat a call whose error has `retryable: false`: `lease_ended` with reason `revoked_by_user` (the owner took the board back) or `tainted` will fail again. `no_matching_board` carries in `details` the chips, families, tags and interfaces that exist and the closest boards with why each does not match. Arguments that do not fit the tool's schema answer `invalid_request` with the fields named in `message` and `details.issues`, and so does an unknown tool. The codes are listed in [the API technical document](api-technical.md#failure-modes).
+Do not repeat a call whose error has `retryable: false`: `lease_ended` with reason `revoked_by_user` (the owner took the board back) or `tainted` will fail again. `no_matching_board` carries in `details` the chips, families, tags and interfaces that exist and the closest boards with why each does not match. Arguments that do not fit the tool's schema answer `invalid_request` with the fields named in `message` and `details.issues`, and so does an unknown tool. Without a token, every tool that needs the farm answers `unauthorized` with `by has no token for the farm at <origin>, and the farm answers only with one.`, before anything is sent; the user has to save a token for `by` ([point `by` at the farm](cli-user.md#point-by-at-the-farm)). The codes are listed in [the API technical document](api-technical.md#failure-modes).
 
 ## See also
 

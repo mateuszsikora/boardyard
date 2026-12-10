@@ -31,7 +31,7 @@ Without Node.js, take the standalone binary for your system from the same GitHub
 
 ## 4. Point `by` at the farm
 
-In the web UI, open **Tokens** and click **New token**. Enter a name for the machine or agent, for example `laptop-claude`, and click **Create token**. The dialog shows the token once and, under it, a command; click **Copy the command** and run it in a shell on the machine from step 3. It writes the farm's address and the token to `~/.config/boardyard/config.toml`, readable only by you, where every later `by` command finds them ([agent tokens](../features/auth-user.md#agent-tokens)). Tick **I have saved the token** and close the dialog.
+In the web UI, open **Tokens** and click **New token**. Enter a name for the machine or agent, for example `laptop-claude`, and click **Create token**. The dialog shows the token once and, under it, a command; click **Copy the command** and run it in a shell on the machine from step 3. It writes the farm's address and the token to `~/.config/boardyard/config.toml`, readable only by you, where every later `by` command finds them ([agent tokens](../features/auth-user.md#agent-tokens)). The command is for a POSIX shell (Linux, macOS, WSL); on Windows, write its two lines, `server = "…"` and `token = "…"`, to `%USERPROFILE%\.config\boardyard\config.toml` yourself, or set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN`. Tick **I have saved the token** and close the dialog.
 
 Until this is done, every `by` command that needs the farm stops with:
 
@@ -39,7 +39,7 @@ Until this is done, every `by` command that needs the farm stops with:
 by: by has no token for the farm at http://boardyard.local, and the farm answers only with one.
 ```
 
-The command saves the address you opened the web UI by. If this machine reaches the farm by another one (for example its IP address, when `.local` names do not resolve here), change `server` in the file ([point `by` at the farm](../features/cli-user.md#point-by-at-the-farm)).
+The command saves the address you opened the web UI by, or, when that was `localhost` or `127.0.0.1` (through an SSH tunnel, for example), the farm's `.local` name. If this machine reaches the farm by another one (for example its IP address, when `.local` names do not resolve here), change `server` in the file ([point `by` at the farm](../features/cli-user.md#point-by-at-the-farm)).
 
 ## 5. Check
 

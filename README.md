@@ -46,7 +46,7 @@ The [install guide](docs/guides/install.md) has the details, including two host 
 
 ### Use it from an agent or a script
 
-Install `by` of the farm's version with `npm install -g boardyard@<version>` (Node.js 24), or take the standalone binary for Linux, macOS or Windows from the release. Point `by` at the farm: in the web UI, **Tokens**, **New token** creates a token and shows a command that saves it, with the farm's address, in `~/.config/boardyard/config.toml`; run that command on your machine. Then:
+Install `by` of the farm's version with `npm install -g boardyard@<version>` (Node.js 24), or take the standalone binary for Linux, macOS or Windows from the release. Point `by` at the farm: in the web UI, **Tokens**, **New token** creates a token and shows a command that saves it, with the farm's address, in `~/.config/boardyard/config.toml`; run that command on your machine (on Windows, set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN` instead). Then:
 
 ```bash
 by boards                                              # what is plugged in, and what is free

@@ -40,7 +40,13 @@ export function limitKey(raw: string | null): string {
     .join(":")}::/64`;
 }
 
-export type LoginLimitOptions = { attempts: number; windowMs: number; failureDelayMs: number };
+export type LoginLimitOptions = {
+  attempts: number;
+  windowMs: number;
+  failureDelayMs: number;
+  /** What the refusal says was tried too often; `sign-in attempts` by default. */
+  what?: string;
+};
 
 /** One attempt that holds a slot until it ends. */
 export type LoginAttempt = {
@@ -80,7 +86,7 @@ export class LoginLimiter {
       const oldest = recent[0] ?? now;
       const retryAfter = Math.max(1, Math.ceil((oldest + this.#options.windowMs - now) / 1000));
       throw new BoardyardError("rate_limited", {
-        message: `Too many sign-in attempts from ${key}; try again in ${retryAfter} s.`,
+        message: `Too many ${this.#options.what ?? "sign-in attempts"} from ${key}; try again in ${retryAfter} s.`,
         details: { retryAfter },
       });
     }
@@ -105,5 +111,47 @@ export class LoginLimiter {
   /** Forgets every address whose attempts are all older than the window. */
   #prune(now: number): void {
     for (const address of [...this.#attempts.keys()]) this.#recent(address, now);
+  }
+}
+
+/**
+ * A plain limit of `limit` uses per client address (counted by `limitKey`) in a sliding window of `windowMs`, for
+ * routes whose every use counts, such as starting a sign-in of `by` (src/auth/device-auth.ts). Unlike LoginLimiter
+ * it frees no slot on success and delays nothing.
+ */
+export class WindowLimiter {
+  readonly #clock: Clock;
+  readonly #limit: number;
+  readonly #windowMs: number;
+  readonly #what: string;
+  readonly #uses = new Map<string, number[]>();
+
+  /** `what` names the action in the refusal, e.g. `sign-in requests`. */
+  constructor(clock: Clock, options: { limit: number; windowMs: number; what: string }) {
+    this.#clock = clock;
+    this.#limit = options.limit;
+    this.#windowMs = options.windowMs;
+    this.#what = options.what;
+  }
+
+  /** Counts one use by `address`; throws `rate_limited`, with `details.retryAfter` in seconds, over the limit. */
+  take(address: string | null): void {
+    const key = limitKey(address);
+    const now = this.#clock.monotonic();
+    const recent = (this.#uses.get(key) ?? []).filter((at) => now - at < this.#windowMs);
+    if (recent.length >= this.#limit) {
+      const retryAfter = Math.max(1, Math.ceil(((recent[0] ?? now) + this.#windowMs - now) / 1000));
+      this.#uses.set(key, recent);
+      throw new BoardyardError("rate_limited", {
+        message: `Too many ${this.#what} from ${key}; try again in ${retryAfter} s.`,
+        details: { retryAfter },
+      });
+    }
+    this.#uses.set(key, [...recent, now]);
+    if (this.#uses.size > 10_000) {
+      for (const [each, times] of [...this.#uses]) {
+        if (times.every((at) => now - at >= this.#windowMs)) this.#uses.delete(each);
+      }
+    }
   }
 }

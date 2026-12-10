@@ -33,6 +33,11 @@ export type ClientInfo = {
   readonly ip: string | null;
   /** True when a trusted proxy says the client reached it over TLS (`X-Forwarded-Proto: https`). */
   readonly tls: boolean;
+  /**
+   * True when the request carried proxy headers (`X-Forwarded-For` and the like) that were dropped because the
+   * socket is not a trusted proxy: `ip` is then the socket's, maybe a proxy BOARDYARD_TRUSTED_PROXY does not list.
+   */
+  readonly forwardedIgnored?: boolean;
   /** The request's headers without forged proxy headers and with CLIENT_IP_HEADER set: what Better Auth sees. */
   readonly headers: Headers;
 };
@@ -200,11 +205,12 @@ export function requestGuard(options: GuardOptions) {
     const headers = new Headers(c.req.raw.headers);
     const forwardedFor = headers.get("x-forwarded-for");
     const tls = fromProxy && headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https";
+    const forwardedIgnored = !fromProxy && FORWARDED_HEADERS.some((header) => headers.has(header));
     for (const header of FORWARDED_HEADERS) headers.delete(header);
     const ip = clientAddress(remote, forwardedFor, trusted);
     headers.delete(CLIENT_IP_HEADER);
     if (ip !== null) headers.set(CLIENT_IP_HEADER, ip);
-    c.set("client", { ip, tls, headers });
+    c.set("client", { ip, tls, headers, forwardedIgnored });
     await next();
   });
 }
@@ -220,9 +226,17 @@ export function withSecureCookies(cookies: readonly string[], tls: boolean): str
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
+ * The public POSTs `by login` sends, which carry no `Origin` because no browser sends them: they need none when they
+ * have none. They use no cookie, so a request without `Origin` gains nothing from the owner's session; one with a
+ * foreign `Origin` comes from another site's page in a browser and is still refused.
+ */
+const CLI_POSTS = new Set(["startDeviceAuth", "pollDeviceAuth"]);
+
+/**
  * CSRF protection (plan KTD13), after the scope check: a request needs an `Origin` naming this server's own origin
  * when it is a public POST (sign-in, first run), or when it comes with the owner's session cookie and is a mutation
- * or a WebSocket upgrade. Bearer tokens are not sent by browsers on their own, so token requests need none.
+ * or a WebSocket upgrade. Bearer tokens are not sent by browsers on their own, so token requests need none. The
+ * public POSTs of `by login` (CLI_POSTS) need none when they carry none.
  */
 export function originGuard() {
   return createMiddleware<AppEnv>(async (c, next) => {
@@ -230,7 +244,9 @@ export function originGuard() {
     const principal = c.var.principal;
     const upgrade = c.req.header("upgrade")?.toLowerCase() === "websocket";
     const unsafe = !SAFE_METHODS.has(c.req.method);
-    const needed = (operation?.scope === "public" && unsafe) || (principal?.kind === "session" && (unsafe || upgrade));
+    const exempt = operation !== undefined && CLI_POSTS.has(operation.id) && c.req.header("origin") === undefined;
+    const needed =
+      !exempt && ((operation?.scope === "public" && unsafe) || (principal?.kind === "session" && (unsafe || upgrade)));
     if (needed) {
       const origin = c.req.header("origin");
       if (!sameOrigin(origin, c.req.header("host"))) {

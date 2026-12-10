@@ -20,6 +20,7 @@ import { openApiText } from "./api/openapi.ts";
 import { SERVER_VERSION } from "./api/version.ts";
 import { createApp, type Services } from "./app.ts";
 import { type Auth, authResolver, createAuth, credentialCheck, loadAuthSecret } from "./auth/better-auth.ts";
+import { DeviceAuthService } from "./auth/device-auth.ts";
 import { adminSocketResolver, nobodyResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { LoginLimiter, type LoginLimitOptions } from "./auth/rate-limit.ts";
 import { AllowedHosts } from "./auth/request-guard.ts";
@@ -81,6 +82,8 @@ export type StartOptions = {
   resolve?: PrincipalResolver;
   /** Replaces the sign-in limit's defaults (LOGIN_LIMIT); tests shorten the delay after a failure. */
   loginLimit?: Partial<LoginLimitOptions>;
+  /** Replaces the limit of wrong sign-in codes the owner may enter (LOOKUP_LIMIT of src/auth/device-auth.ts). */
+  lookupLimit?: Partial<LoginLimitOptions>;
   /** Where USB devices come from; `boardyard serve` passes the Linux source. Without one, no device is seen. */
   devices?: DeviceSource;
   /**
@@ -742,6 +745,11 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         sockets: credentials,
         clock,
         tokens: tokenService,
+        deviceAuth: new DeviceAuthService({
+          clock,
+          tokens: tokenService,
+          ...(options.lookupLimit === undefined ? {} : { lookupLimit: options.lookupLimit }),
+        }),
         port: () => boundPort,
       },
     };

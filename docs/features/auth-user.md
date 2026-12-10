@@ -73,6 +73,38 @@ The answer (`201`) is the only one that ever holds the token:
 
 `key` is the token. Paste `configCommand` into a shell on the agent's machine: it writes the server address and the token to `~/.config/boardyard/config.toml`, readable only by you, where `by` finds them. `servers` lists the addresses the server found for itself, the one the command uses first: the address you reached it by (unless it is `localhost` or `127.0.0.1`), then `http://<host name>.local` and its LAN IPv4 addresses, each with the port unless it is 80. If the agent reaches the farm another way, edit `server` in the file.
 
+### Signing in a client through the browser
+
+A client can also get its token without anyone copying it: the client asks the farm for a sign-in, shows a short code, and the owner approves it in the web UI. This is the device authorization flow of RFC 8628, as `gh auth login` uses it.
+
+1. The client sends `POST /api/v1/device-auth` with what it says about itself, and gets a `userCode` such as `WDJB-MJHT` and a secret `deviceCode`:
+
+   ```bash
+   curl http://boardyard.local/api/v1/device-auth \
+     -H 'content-type: application/json' \
+     -d '{"client":{"hostname":"laptop","version":"0.3.0","platform":"darwin"}}'
+   ```
+
+   ```json
+   { "deviceCode": "…", "userCode": "WDJB-MJHT", "verificationPath": "/authorize", "expiresIn": 600, "interval": 5, "replaces": null }
+   ```
+
+2. The client shows the code and the page `http://boardyard.local/authorize`. The link never carries the code, so a link someone sends you approves nothing on its own.
+3. The owner opens the page, signs in if needed, and types the code. The page shows who asks ([the web UI](web-ui-user.md#signing-in-by)):
+   - checked by the farm: the address the request came from, when it was made, how long the code stays valid, and the token it replaces, if any;
+   - said by the client, which the farm cannot check: the machine's name, its platform and the client's version.
+
+   The owner compares the code with the one in the terminal, names the token (by default `by-` and the machine's name), may set an expiry, and clicks **Authorize** or **Deny**.
+4. The client polls `POST /api/v1/device-auth/token` with `{"deviceCode": "…"}` every `interval` seconds. The answer is `{"status": "pending"}` until the owner decides, then:
+   - `{"status": "approved", "key": "by_…", "name": "by-laptop", "expiresAt": null, "replaced": null}`: the token is created by this poll, not before, so an approval the client never collects creates nothing;
+   - `{"status": "denied"}` or, ten minutes after the start, `{"status": "expired"}`.
+
+   A poll that comes more than a second before its interval gets `{"status": "slow_down", "interval": 10}`, and the client waits five seconds more from then on. A lost answer can be fetched again: the same `deviceCode` gets the same token for a minute, and after that `404`.
+
+The code is valid for ten minutes and used once. The farm keeps requests in memory only: a restart of the server, a password reset or a backup import drops them, and their polls answer `404` `The farm does not know this sign-in request: it expired, was already used, or the server restarted.`, hint `Run by login again.` One address may have five requests waiting and start ten a minute; the farm holds at most a hundred. A sixth code that does not match, entered from one address within a minute, gets `429` until the minute is over.
+
+**A new sign-in from a machine that has a token.** When the start request carries a valid token (`Authorization: Bearer by_…`), the sign-in replaces that token: its answer and the page name it with its active leases, and the new token keeps its name. When the client collects the new token, the old one stops working at once (`401`), its open event streams and tunnels close with `4401`, and its leases and queued tickets stay: they belong to the name, now the new token's. A `by run` or `by exec` still running with the old token loses its tunnel and cannot release its lease; release it with the new token (`by release`) or let its idle timeout end it. Revoking the old token's ID afterwards answers `404` `Token <id> was replaced by a new sign-in of by; its leases belong to the new token.`
+
 ### Listing tokens
 
 `GET /api/v1/tokens` (with the session cookie) lists every token, oldest first: `name`, `start` (the first characters of the token, to tell them apart), `createdAt`, `lastUsedAt` and `lastIp` (the last accepted request and the address it came from), `expiresAt`, and `activeLeases` (the IDs of its leases that have not ended). The token itself is never shown again; a lost token is replaced by revoking it and creating a new one.
@@ -116,7 +148,7 @@ BOARDYARD_EXTRA_HOSTS=boardyard.lan,farm.home
 
 ## Behind a reverse proxy
 
-The server counts sign-in attempts by the address that connects to it. Behind a reverse proxy (for example Caddy serving HTTPS; the farm itself serves plain HTTP) that would be the proxy's, so list the proxy's IP address in `BOARDYARD_TRUSTED_PROXY`; the server then believes its `X-Forwarded-For` and `X-Forwarded-Proto`, and marks the session cookie `Secure` when the proxy says the browser used HTTPS. From anyone else those headers are ignored.
+The server counts sign-in attempts, and shows the address of a sign-in of a client through the browser, by the address that connects to it. Behind a reverse proxy (for example Caddy serving HTTPS; the farm itself serves plain HTTP) that would be the proxy's, so list the proxy's IP address in `BOARDYARD_TRUSTED_PROXY`; the server then believes its `X-Forwarded-For` and `X-Forwarded-Proto`, and marks the session cookie `Secure` when the proxy says the browser used HTTPS. From anyone else those headers are ignored; the Authorize page then shows the address that connected and says that proxy headers from it were ignored, which behind an unlisted proxy is the proxy's address.
 
 ## The owner's commands
 

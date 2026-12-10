@@ -12,6 +12,7 @@ import { registerBackupRoutes } from "./api/backup.ts";
 import { registerBoardActionRoutes } from "./api/board-actions.ts";
 import { registerBoardSettingsRoutes } from "./api/board-settings.ts";
 import { registerBoardRoutes } from "./api/boards.ts";
+import { registerDeviceAuthRoutes } from "./api/device-auth.ts";
 import { errorHandler, notFoundHandler, validationHook } from "./api/errors.ts";
 import { registerEventRoutes } from "./api/events.ts";
 import { registerFlashRoute } from "./api/flash.ts";
@@ -164,6 +165,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   registerFirstRunRoutes(app, services);
   registerAuthRoutes(app, services);
   registerTokenRoutes(app, services);
+  registerDeviceAuthRoutes(app, services);
   registerBoardRoutes(app, services);
   registerLeaseRoutes(app, services);
   registerPowerRoute(app, services);

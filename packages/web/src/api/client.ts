@@ -20,6 +20,9 @@ import {
   type BoardSettingsUpdate,
   BoardyardError,
   type CleanMode,
+  type DeviceAuthApproveRequest,
+  type DeviceAuthRequest,
+  DeviceAuthRequestSchema,
   ErrorBodySchema,
   type FirstRunRequest,
   FirstRunResponseSchema,
@@ -259,6 +262,18 @@ export const api = {
 
   revokeToken(tokenId: string): Promise<TokenRevoked> {
     return request("DELETE", `${API_BASE_PATH}/tokens/${encodeURIComponent(tokenId)}`, TokenRevokedSchema);
+  },
+
+  lookupDeviceAuth(userCode: string): Promise<DeviceAuthRequest> {
+    return request("POST", `${API_BASE_PATH}/device-auth/lookup`, DeviceAuthRequestSchema, { body: { userCode } });
+  },
+
+  approveDeviceAuth(body: DeviceAuthApproveRequest): Promise<DeviceAuthRequest> {
+    return request("POST", `${API_BASE_PATH}/device-auth/approve`, DeviceAuthRequestSchema, { body });
+  },
+
+  denyDeviceAuth(userCode: string): Promise<DeviceAuthRequest> {
+    return request("POST", `${API_BASE_PATH}/device-auth/deny`, DeviceAuthRequestSchema, { body: { userCode } });
   },
 
   settings(options: CallOptions = {}): Promise<LeaseSettings> {

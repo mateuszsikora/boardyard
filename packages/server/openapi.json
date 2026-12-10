@@ -482,6 +482,403 @@
           "cancelledTickets"
         ]
       },
+      "DeviceAuthStarted": {
+        "type": "object",
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "description": "The secret the client polls with. Only the client knows it; never show it."
+          },
+          "userCode": {
+            "type": "string",
+            "description": "The code the owner enters in the web UI, e.g. WDJB-MJHT."
+          },
+          "verificationPath": {
+            "type": "string",
+            "description": "The web UI page where the owner enters the code, under the server's URL."
+          },
+          "expiresIn": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Seconds until the request expires."
+          },
+          "interval": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Seconds to wait between polls."
+          },
+          "replaces": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The token's name, which the new token takes over."
+              },
+              "activeLeases": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "description": "Lease ID, opaque."
+                },
+                "description": "Its leases that have not ended; they stay with the new token."
+              }
+            },
+            "required": [
+              "name",
+              "activeLeases"
+            ],
+            "description": "The token this sign-in replaces, when the request carried a valid one; null otherwise."
+          }
+        },
+        "required": [
+          "deviceCode",
+          "userCode",
+          "verificationPath",
+          "expiresIn",
+          "interval",
+          "replaces"
+        ]
+      },
+      "DeviceAuthStartRequest": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/DeviceAuthClient"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "additionalProperties": false
+      },
+      "DeviceAuthClient": {
+        "type": "object",
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The machine's host name, as the client reports it."
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The client's version, e.g. 0.3.0."
+          },
+          "platform": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The client's platform, e.g. linux or darwin."
+          }
+        },
+        "required": [
+          "hostname",
+          "version",
+          "platform"
+        ],
+        "additionalProperties": false
+      },
+      "DeviceAuthPoll": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending"
+                ],
+                "description": "The owner has not decided yet; poll again."
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "slow_down"
+                ],
+                "description": "The poll came too soon; wait `interval` seconds from now on."
+              },
+              "interval": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "status",
+              "interval"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "denied"
+                ],
+                "description": "The owner denied the request."
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "expired"
+                ],
+                "description": "The request expired before it was approved."
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "approved"
+                ]
+              },
+              "key": {
+                "type": "string",
+                "description": "The token. A repeat of this poll within a minute gets the same one, then no more."
+              },
+              "name": {
+                "type": "string",
+                "description": "The token's name."
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the token stops working; null: never."
+              },
+              "replaced": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "The token's name, which the new token takes over."
+                  },
+                  "activeLeases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                      "description": "Lease ID, opaque."
+                    },
+                    "description": "Its leases that have not ended; they stay with the new token."
+                  }
+                },
+                "required": [
+                  "name",
+                  "activeLeases"
+                ],
+                "description": "The token it replaced, with the leases it took over."
+              }
+            },
+            "required": [
+              "status",
+              "key",
+              "name",
+              "expiresAt",
+              "replaced"
+            ]
+          }
+        ]
+      },
+      "DeviceAuthPollRequest": {
+        "type": "object",
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceCode"
+        ],
+        "additionalProperties": false
+      },
+      "DeviceAuthRequest": {
+        "type": "object",
+        "properties": {
+          "userCode": {
+            "type": "string",
+            "description": "The code, e.g. WDJB-MJHT."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired"
+            ],
+            "description": "Where the request stands."
+          },
+          "client": {
+            "type": "object",
+            "properties": {
+              "hostname": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "The machine's host name, as the client reports it."
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32,
+                "description": "The client's version, e.g. 0.3.0."
+              },
+              "platform": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32,
+                "description": "The client's platform, e.g. linux or darwin."
+              }
+            },
+            "required": [
+              "hostname",
+              "version",
+              "platform"
+            ],
+            "additionalProperties": false,
+            "description": "What the client says about itself; the server cannot check it."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the request came from, as the server saw it."
+          },
+          "forwardedIgnored": {
+            "type": "boolean",
+            "description": "True when the request carried proxy headers from an address that is not a trusted proxy."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Absolute UTC time, ISO 8601 with Z."
+          },
+          "suggestedName": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
+            "description": "A name for the token, from the client's host name."
+          },
+          "replaces": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The token's name, which the new token takes over."
+              },
+              "activeLeases": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "description": "Lease ID, opaque."
+                },
+                "description": "Its leases that have not ended; they stay with the new token."
+              }
+            },
+            "required": [
+              "name",
+              "activeLeases"
+            ],
+            "description": "The token this sign-in replaces, checked by the server; its name is the new token's."
+          }
+        },
+        "required": [
+          "userCode",
+          "state",
+          "client",
+          "ip",
+          "forwardedIgnored",
+          "startedAt",
+          "expiresAt",
+          "suggestedName",
+          "replaces"
+        ]
+      },
+      "DeviceAuthCodeRequest": {
+        "type": "object",
+        "properties": {
+          "userCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "description": "The code the client shows; case and dashes do not matter."
+          }
+        },
+        "required": [
+          "userCode"
+        ],
+        "additionalProperties": false
+      },
+      "DeviceAuthApproveRequest": {
+        "type": "object",
+        "properties": {
+          "userCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
+            "description": "The new token's name; when the request replaces a token, that token's name."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the token stops working; it never does when absent."
+          }
+        },
+        "required": [
+          "userCode",
+          "name"
+        ],
+        "additionalProperties": false
+      },
       "BoardList": {
         "type": "object",
         "properties": {
@@ -6102,6 +6499,201 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TokenRevoked"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-auth": {
+      "post": {
+        "operationId": "startDeviceAuth",
+        "summary": "Start a sign-in of by through the browser: a code for the owner to enter and a secret to poll with",
+        "x-boardyard-scope": "public",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The request: the code for the owner and the secret to poll it with.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthStarted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-auth/token": {
+      "post": {
+        "operationId": "pollDeviceAuth",
+        "summary": "Poll a sign-in: pending, denied, expired, or approved with the new token",
+        "x-boardyard-scope": "public",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthPollRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Where the request stands; once approved, the token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthPoll"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-auth/lookup": {
+      "post": {
+        "operationId": "lookupDeviceAuth",
+        "summary": "The sign-in request of a code: who asks, from where, and the token it replaces",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthCodeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The request of the code, for the owner to decide on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-auth/approve": {
+      "post": {
+        "operationId": "approveDeviceAuth",
+        "summary": "Approve a sign-in request; its next poll creates the token",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The request, approved; its next poll creates the token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/device-auth/deny": {
+      "post": {
+        "operationId": "denyDeviceAuth",
+        "summary": "Deny a sign-in request",
+        "x-boardyard-scope": "owner",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthCodeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The request, denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthRequest"
                 }
               }
             }

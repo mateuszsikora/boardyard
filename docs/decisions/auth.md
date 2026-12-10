@@ -114,7 +114,7 @@ Status: decided (#24)
 
 Status: decided (#24)
 
-Revocation deletes the `apikey` row and ends what the token's name holds in one lease engine command (`endOwner`), so a failure leaves both as they were and the owner can send the revocation again: queued tickets are cancelled first (`ticket.cancelled` by `token_revoked`), so a board its leases free never goes to its own ticket, and active leases end `revoked_by_user` with detail `token_revoked`. The token's WebSockets are closed last with 4401, after the tunnels got `lease.ended` from the lease end, so `by attach` reports the end reason rather than a lost connection. Deleting frees the name: the agent's new token can have the old name, and holds nothing of the old token's, because its leases have ended. A request authenticated before the revocation and handled after it (its body still arriving) is refused by an owner check inside `requestLease`'s command, and a WebSocket opened in that window is closed when it is tracked. A repeated revocation answers `not_found` with reason `token_revoked` for a token the server saw revoked (it remembers the last 1000), which is the registry's done answer.
+Revocation deletes the `apikey` row and ends what the token's name holds in one lease engine command (`endOwner`), so a failure leaves both as they were and the owner can send the revocation again: queued tickets are cancelled first (`ticket.cancelled` by `token_revoked`), so a board its leases free never goes to its own ticket, and active leases end `revoked_by_user` with detail `token_revoked`. The token's WebSockets are closed last with 4401, after the tunnels got `lease.ended` from the lease end, so `by attach` reports the end reason rather than a lost connection. Deleting frees the name: the agent's new token can have the old name, and holds nothing of the old token's, because its leases have ended. A sign-in through the browser from the machine that holds a token is the one exception: it replaces the key and keeps the name with its leases ([the decision](#a-sign-in-from-a-machine-with-a-valid-token-replaces-its-key-and-keeps-its-name)). A request authenticated before the revocation and handled after it (its body still arriving) is refused by an owner check inside `requestLease`'s command, and a WebSocket opened in that window is closed when it is tracked. A repeated revocation answers `not_found` with reason `token_revoked` for a token the server saw revoked (it remembers the last 1000), which is the registry's done answer.
 
 **Rejected:** disabling the key (`enabled = 0`) and keeping the row, because the name would stay taken and the list would fill with dead tokens; the leases the token held keep its name in their history anyway. **Rejected:** letting the credential sweep close the sockets, because it takes up to a minute and revocation is the owner's answer to a leaked token. **Rejected:** `resend: "never"` for the revocation, because a repeat is harmless; the done answer lets a client report the success it missed.
 
@@ -151,3 +151,43 @@ Restoring a backup in place of the first run (plan U31) creates the backup's acc
 A token in the file is added only when the farm has no token with its name, because the name owns the token's leases: a second token of the same name would take over the leases of the farm's own, and replacing the farm's token would break the agent that uses it. An expired token is left out, since the expiry schedule would end it at once.
 
 **Rejected:** signing the browser in after a restore through Better Auth's internal adapter, for the reason above. **Rejected:** renaming a token whose name is taken (`laptop-claude-2`), because the agent's configuration and the owner's notes use the old name, and a token owner the owner never chose would appear in the lease lists.
+
+## A client signs in through the browser, with the device authorization flow
+
+Status: decided (#141)
+
+`by` on a machine gets a token without anyone copying it: it starts a request (`POST /api/v1/device-auth`, public), shows an 8-letter code, and polls with a secret of 32 bytes; the owner types the code on the web UI's `/authorize` page, sees who asks, and approves or denies it. This is the flow of RFC 8628, which `gh auth login` uses, and it works when the browser is on another device than the terminal (`by` over SSH on another machine, a phone). The page shows apart what the server checked (the address, the time, the token it replaces) and what the client only says (its host name, platform and version). The link never carries the code, so a link someone sends approves nothing; the owner compares the code with the terminal. A code lives 10 minutes and is used once. Requests live in memory, at most 100, 5 waiting per address and 10 started per address a minute, so one machine cannot fill the list; a restart, a password reset or a backup import drops them, and the client starts again. A wrong code counts against a limit of 5 a minute per address, though a code of about 2.6 × 10¹⁰ is out of reach of guessing anyway and the lookup needs the owner's session.
+
+**Rejected:** a redirect to a port on localhost (the flow of `gcloud` and `vercel`), because the CLI often runs on another machine than the browser. **Rejected:** opening the Tokens page and pasting the token into the terminal, because the token would still pass through the clipboard and chat, which is how it leaked in the agent feedback this answers. **Rejected:** keeping requests in the database, because a request lives 10 minutes and a restart costing one `by login` is cheaper than a migration and a table for secrets.
+
+## A sign-in through the browser answers every poll with its status
+
+Status: decided (#141)
+
+`POST /api/v1/device-auth/token` answers `200` with `status` `pending`, `slow_down` (with the raised `interval`), `denied`, `expired` or `approved` (with the token), not RFC 8628's `400` with `error: authorization_pending`. None of these is an error of the request, and the shared error codes (each with an exit code and a `retryable` flag) would need four new codes that no other route uses. A decided or expired request stays known for 10 minutes after its expiry, so a late poll learns what happened; after that, and after a restart, the poll is `not_found`. A failure to create the token (a name taken since the approval) is a normal error answer. `slow_down` allows a poll a second early, so a client that sleeps the interval exactly is not slowed by a late answer, and the request keeps the raised interval.
+
+**Rejected:** RFC 8628's wire format, because no third-party client will speak it to a farm, and `by` is the only client.
+
+## The token of an approved sign-in is made by the poll that collects it
+
+Status: decided (#141)
+
+Approving records the name and expiry only; the first poll after it creates the token, or replaces the key. An approval whose client gave up (Ctrl+C, a lost network) thus leaves no token that nobody holds and whose name a new sign-in would collide with, and the key never waits in the server's memory before the client asks for it. The approval still checks the name and the expiry, so the owner sees a refusal on the page. The answer that carries the token may get lost on the way; a repeat of the poll with the same secret within a minute gets the same token, so the poll's resend rule is `safe`, and after that minute the key is dropped from memory.
+
+**Rejected:** creating the token on approval, because it orphans the token of an abandoned sign-in and makes the replacing sign-in work differently. **Rejected:** handing the token over exactly once, because a lost answer after a key replacement would leave the machine with no working key while its leases wait on the name.
+
+## A sign-in from a machine with a valid token replaces its key and keeps its name
+
+Status: decided (#141)
+
+When the start request carries a valid token, the sign-in replaces it: the page says so with the token's active leases, the new token must have the same name, and when the client collects it, one transaction deletes the old key and gives the new key its name (it is created first under a temporary `~replacing-` name, which no token name can have, and the server deletes such leftovers at startup). Leases and tickets belong to the name, so they stay; the old key is refused at once and its WebSockets close with `4401` at once, like a revocation's. Signing in again on a machine thus never ends the work running there and never fails on the name `by-<host>` the first sign-in took. A `by run` still running with the old key loses its tunnel and its release is refused; the lease is the new token's to release, or ends at its idle timeout. Revoking the old ID afterwards answers `not_found` saying it was replaced, without the revocation's done reason.
+
+**Rejected:** revoking the old token on a new sign-in, because it ends its leases under a running agent. **Rejected:** moving the old key's WebSockets to the new key, because the process that holds them keeps the old key for every other request and cannot release its lease with it anyway. **Rejected:** a new token beside the old one, because the name is taken and two tokens of one machine would hold leases apart.
+
+## The public POSTs of a sign-in need no Origin when they carry none
+
+Status: decided (#141)
+
+`originGuard` requires a same-origin `Origin` on every public POST, against CSRF on sign-in and first run. `by` sends the start and the poll of a sign-in through the browser without one, as a CLI does, so these two routes need none when the request has none: they read no cookie and act on nobody's session. A request with a foreign `Origin` comes from another site's page in a browser and is still refused, so such a page cannot start sign-ins from the owner's machine and fill its address's five waiting requests.
+
+**Rejected:** exempting the two routes from the check altogether, because a foreign `Origin` is never `by`'s. **Rejected:** a custom header for `by` to send, because a missing `Origin` already tells a non-browser client apart, and browsers send `Origin` on every POST.

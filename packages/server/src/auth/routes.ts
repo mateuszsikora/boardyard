@@ -20,6 +20,7 @@ import type { AppEnv, Services } from "../app.ts";
 import type { Clock } from "../clock.ts";
 import type { Auth } from "./better-auth.ts";
 import { resetOwnerPassword } from "./better-auth.ts";
+import type { DeviceAuthService } from "./device-auth.ts";
 import type { LoginAttempt, LoginLimiter } from "./rate-limit.ts";
 import { withSecureCookies } from "./request-guard.ts";
 import type { TokenService } from "./tokens.ts";
@@ -35,6 +36,8 @@ export type AuthServices = {
   clock: Clock;
   /** The owner's agent tokens (plan U23). */
   tokens: TokenService;
+  /** The sign-ins of `by` through the browser waiting for the owner. */
+  deviceAuth: DeviceAuthService;
   /** The port the server listens on, for the addresses a new token's command names; known once it listens. */
   port: () => number;
 };
@@ -171,9 +174,11 @@ export function registerAuthRoutes(app: OpenAPIHono<AppEnv>, services: () => Ser
     }
     const { password } = c.req.valid("json");
     const { repo } = services();
-    const { sockets, clock } = authOf(services);
+    const { sockets, clock, deviceAuth } = authOf(services);
     const result = await resetOwnerPassword(repo.db, password, clock.now());
     sockets.closeKind("session");
+    // An approval given before the reset, by whoever held the old password, creates no token.
+    deviceAuth.clear();
     return c.json(result, 200);
   });
 }

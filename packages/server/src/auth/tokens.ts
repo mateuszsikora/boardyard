@@ -4,9 +4,10 @@
 // so expiry is driven by this service's own schedule of expiry times, not by the rows. Documented in
 // docs/features/auth-technical.md.
 
+import { randomBytes } from "node:crypto";
 import { networkInterfaces, hostname as osHostname } from "node:os";
 import { BoardyardError, type Owner, type Token, type TokenCreated, type TokenRevoked } from "@boardyard/shared";
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, like } from "drizzle-orm";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { Database } from "../db/client.ts";
 import type { Queryable } from "../db/repository.ts";
@@ -28,6 +29,13 @@ const VIRTUAL_INTERFACE = /^(docker|br-|veth|virbr|cni|flannel|podman)/;
 
 /** How many revoked or expired token IDs `revoke` still recognizes, for the answer to a repeated revocation. */
 export const REMEMBERED_ENDS = 1000;
+
+/**
+ * The name prefix of a key `replace` has created and not yet given the replaced token's name. A token name starts
+ * with a letter or digit (TokenNameSchema), so no token the owner names can have it; `start()` deletes keys left with
+ * it by a crash.
+ */
+export const REPLACING_PREFIX = "~replacing-";
 
 /** Why a token ended: the detail of its leases' end and the `by` of its tickets' cancellation. */
 export type TokenEnd = "token_revoked" | "token_expired";
@@ -146,6 +154,8 @@ export class TokenService {
   readonly #expiries = new Map<string, { name: string; at: Date; due: number }>();
   /** The last REMEMBERED_ENDS tokens that ended, by ID, so a repeated revocation is told apart from an unknown ID. */
   readonly #ended = new Map<string, TokenEnd>();
+  /** The last REMEMBERED_ENDS tokens a sign-in replaced (`replace`), by ID, for the answer to their revocation. */
+  readonly #replaced = new Set<string>();
   #timer: TimeoutHandle | undefined;
   #running = false;
 
@@ -157,6 +167,9 @@ export class TokenService {
   start(): void {
     const { db } = this.#options;
     this.#running = true;
+    db.delete(apikey)
+      .where(like(apikey.name, `${REPLACING_PREFIX}%`))
+      .run();
     for (const row of db.select().from(apikey).where(isNotNull(apikey.expiresAt)).all()) {
       if (row.expiresAt !== null) this.#schedule(row.id, row.name ?? row.id, row.expiresAt);
     }
@@ -210,47 +223,129 @@ export class TokenService {
     input: { name: string; expiresAt?: string | undefined },
     servers: readonly string[],
   ): Promise<TokenCreated> {
-    const { db, auth, clock } = this.#options;
-    const owner = db.select({ id: user.id }).from(user).get();
+    const issued = await this.issue({
+      name: input.name,
+      expiresAt: input.expiresAt === undefined ? null : new Date(input.expiresAt),
+    });
+    const server = servers[0] ?? `http://${DEFAULT_HOST_NAME}`;
+    return { ...issued, servers: [...servers], configCommand: configCommand(server, issued.key) };
+  }
+
+  /**
+   * Creates the token `name`, what `create` does without the command: for `create` and for a sign-in of `by`
+   * through the browser (src/auth/device-auth.ts). Throws like `create`.
+   */
+  async issue(input: { name: string; expiresAt: Date | null }): Promise<{ token: Token; key: string }> {
+    this.checkName(input.name);
+    if (input.expiresAt !== null) checkExpiry(input.expiresAt, this.#options.clock.now());
+    let created: { id: string; key: string };
+    try {
+      created = await this.#createKey(input.name, input.expiresAt);
+    } catch (error) {
+      // Another request created the name first: the unique index refused this one.
+      if (this.#named(input.name) !== undefined) throw nameTaken(input.name);
+      throw error;
+    }
+    this.#scheduleNew(created.id, input.name, input.expiresAt);
+    return { token: this.#view(this.#row(created.id), []), key: created.key };
+  }
+
+  /**
+   * Throws what `issue` would for `name` before it creates anything: `not_found` without an owner account,
+   * `invalid_request` for a name another token has. For an approval in the web UI, which creates the token later.
+   */
+  checkName(name: string): void {
+    this.#ownerId();
+    if (this.#named(name) !== undefined) throw nameTaken(name);
+  }
+
+  /** Throws `invalid_request` for an expiry that `issue` and `replace` would refuse. */
+  checkExpiry(expiresAt: Date): void {
+    checkExpiry(expiresAt, this.#options.clock.now());
+  }
+
+  /**
+   * Replaces token `id` with a new key of the same name, for a sign-in of `by` from the machine that holds it: one
+   * transaction deletes the old key and gives the new one its name, so the leases and tickets of the name stay, and
+   * the old key's WebSockets close at once. Null when token `id` no longer exists; nothing was created then.
+   */
+  async replace(
+    id: string,
+    expiresAt: Date | null,
+  ): Promise<{ token: Token; key: string; replaced: { name: string; activeLeases: string[] } } | null> {
+    const { db, sockets } = this.#options;
+    if (expiresAt !== null) checkExpiry(expiresAt, this.#options.clock.now());
+    if (db.select({ id: apikey.id }).from(apikey).where(eq(apikey.id, id)).get() === undefined) return null;
+    const created = await this.#createKey(`${REPLACING_PREFIX}${randomBytes(6).toString("hex")}`, expiresAt);
+    const name = db.transaction((tx) => {
+      const old = tx.select({ name: apikey.name }).from(apikey).where(eq(apikey.id, id)).get();
+      if (old === undefined) {
+        tx.delete(apikey).where(eq(apikey.id, created.id)).run();
+        return null;
+      }
+      tx.delete(apikey).where(eq(apikey.id, id)).run();
+      tx.update(apikey).set({ name: old.name }).where(eq(apikey.id, created.id)).run();
+      return old.name ?? id;
+    });
+    if (name === null) return null;
+    sockets.close({ kind: "token", id });
+    this.#expiries.delete(id);
+    this.#replaced.add(id);
+    if (this.#replaced.size > REMEMBERED_ENDS) this.#replaced.delete(this.#replaced.values().next().value as string);
+    this.#scheduleNew(created.id, name, expiresAt);
+    const activeLeases = this.activeLeases(name);
+    return {
+      token: this.#view(this.#row(created.id), activeLeases),
+      key: created.key,
+      replaced: { name, activeLeases },
+    };
+  }
+
+  /** The owner account's ID; `not_found` while there is none. */
+  #ownerId(): string {
+    const owner = this.#options.db.select({ id: user.id }).from(user).get();
     if (owner === undefined) {
       throw new BoardyardError("not_found", {
         message: "No owner account exists yet.",
         hint: "Create it with POST /api/v1/first-run (docs/features/auth-user.md, First run); tokens belong to it.",
       });
     }
-    if (this.#named(input.name) !== undefined) throw nameTaken(input.name);
+    return owner.id;
+  }
+
+  /** Creates the key `name` with the plugin, expiring at `expiresAt` as asked rather than by the plugin's clock. */
+  async #createKey(name: string, expiresAt: Date | null): Promise<{ id: string; key: string }> {
+    const { db, auth, clock } = this.#options;
+    const userId = this.#ownerId();
     const now = clock.now();
-    const expiresAt = input.expiresAt === undefined ? null : new Date(input.expiresAt);
-    if (expiresAt !== null) checkExpiry(expiresAt, now);
     let created: { id: string; key: string };
     try {
       created = await auth.api.createApiKey({
         body: {
-          name: input.name,
-          userId: owner.id,
+          name,
+          userId,
           ...(expiresAt === null ? {} : { expiresIn: Math.ceil((expiresAt.getTime() - now.getTime()) / 1000) }),
         },
       });
     } catch (error) {
-      // Another request created the name first: the unique index refused this one.
-      if (this.#named(input.name) !== undefined) throw nameTaken(input.name);
       throw authError(error);
     }
-    if (expiresAt !== null) {
-      // The plugin counts its expiry from its own clock; the answer and the schedule use the time asked for.
-      db.update(apikey).set({ expiresAt }).where(eq(apikey.id, created.id)).run();
-      this.#schedule(created.id, input.name, expiresAt);
-      this.#arm();
-    }
-    const row = db.select().from(apikey).where(eq(apikey.id, created.id)).get();
+    // The plugin counts its expiry from its own clock; the answer and the schedule use the time asked for.
+    if (expiresAt !== null) db.update(apikey).set({ expiresAt }).where(eq(apikey.id, created.id)).run();
+    return created;
+  }
+
+  /** Puts a new key on the expiry schedule when it has an expiry. */
+  #scheduleNew(id: string, name: string, expiresAt: Date | null): void {
+    if (expiresAt === null) return;
+    this.#schedule(id, name, expiresAt);
+    this.#arm();
+  }
+
+  #row(id: string): ApiKeyRow {
+    const row = this.#options.db.select().from(apikey).where(eq(apikey.id, id)).get();
     if (row === undefined) throw new BoardyardError("internal_error", { message: "The new token was not stored." });
-    const server = servers[0] ?? `http://${DEFAULT_HOST_NAME}`;
-    return {
-      token: this.#view(row, []),
-      key: created.key,
-      servers: [...servers],
-      configCommand: configCommand(server, created.key),
-    };
+    return row;
   }
 
   /**
@@ -261,6 +356,12 @@ export class TokenService {
   revoke(id: string): TokenRevoked {
     const row = this.#options.db.select().from(apikey).where(eq(apikey.id, id)).get();
     if (row === undefined) {
+      if (this.#replaced.has(id)) {
+        throw new BoardyardError("not_found", {
+          message: `Token ${id} was replaced by a new sign-in of by; its leases belong to the new token.`,
+          hint: "GET /api/v1/tokens lists the tokens; revoke the new one to end its leases.",
+        });
+      }
       const ended = this.#ended.get(id);
       if (ended !== undefined) {
         throw new BoardyardError("not_found", {
@@ -274,7 +375,7 @@ export class TokenService {
         hint: "GET /api/v1/tokens lists the tokens; a revoked token no longer exists.",
       });
     }
-    const token = this.#view(row, this.#activeLeases(row.name ?? row.id));
+    const token = this.#view(row, this.activeLeases(row.name ?? row.id));
     const ended = this.#end(row.id, row.name ?? row.id, "token_revoked");
     return { token, endedLeases: ended.leaseIds, cancelledTickets: ended.ticketIds };
   }
@@ -285,7 +386,7 @@ export class TokenService {
   }
 
   /** The IDs of the active leases of token name `name`, oldest first. */
-  #activeLeases(name: string): string[] {
+  activeLeases(name: string): string[] {
     return this.#options.db
       .select({ id: lease.id })
       .from(lease)

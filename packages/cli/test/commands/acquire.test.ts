@@ -156,6 +156,7 @@ describe("the version check", () => {
     expect(result.code).toBe(7);
     expect(ErrorBodySchema.parse(JSON.parse(result.stdout)).error.code).toBe("client_outdated");
     expect(result.stderr).toContain("the server 9.0.0 supports clients from 9.0.0");
+    expect(result.stderr).toContain("hint: Install the by of the server's version: npm install -g boardyard@9.0.0,");
     expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
   });
 
@@ -168,6 +169,21 @@ describe("the version check", () => {
           : undefined,
     });
     expect(result.code).toBe(7);
+  });
+});
+
+describe("the token", () => {
+  it("is asked for before any request that needs one when by has none", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["boards"], { env: { BOARDYARD_TOKEN: "" } });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      `by: by has no token for the farm at ${new URL(farm.server.url).origin}, and the farm answers only with one.`,
+    );
+    expect(result.stderr).toContain("hint: The farm's owner creates a token in the farm's web UI (Tokens, New token)");
+    expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
+    const json = await by(farm, ["acquire", "--chip", "esp32", "--json"], { env: { BOARDYARD_TOKEN: "" } });
+    expect(ErrorBodySchema.parse(JSON.parse(json.stdout)).error).toMatchObject({ code: "unauthorized" });
   });
 });
 

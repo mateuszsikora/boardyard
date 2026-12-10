@@ -27,9 +27,20 @@ by: /home/me/.config/boardyard/config.toml has mode 0644, so other users may rea
 hint: Run: chmod 600 /home/me/.config/boardyard/config.toml
 ```
 
-Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all. The server needs a token for every command: without one, or with one it does not accept, `by` prints the server's `unauthorized` message and exits 1 ([authentication](auth-user.md#agent-tokens)).
+Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all.
 
-Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions; install a `by` inside that range.
+The easiest way to get both into the file is the command the farm's web UI shows with a new token (**Tokens**, **New token**, [authentication](auth-user.md#creating-a-token)): run it on this machine, and it writes the file with mode `0600`. [Getting started](../guides/getting-started.md) walks through it.
+
+The server needs a token for every command. Without one, `by` sends nothing after the version check, prints the following and exits 1 (`unauthorized`); `by mcp` answers every tool call that needs the farm with the same error:
+
+```text
+by: by has no token for the farm at http://boardyard.local, and the farm answers only with one.
+hint: The farm's owner creates a token in the farm's web UI (Tokens, New token), which shows a command that saves it on this machine; run that command here. An agent asks its user for this.
+```
+
+A token the server does not accept (revoked, expired or mistyped) gets the server's `unauthorized` message, `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, and exits 1; the owner then creates a new one ([authentication](auth-user.md#agent-tokens)).
+
+Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions, with the hint `Install the by of the server's version: npm install -g boardyard@<server version>, or the by binary of the boardyard <server version> release.`
 
 ## Commands
 

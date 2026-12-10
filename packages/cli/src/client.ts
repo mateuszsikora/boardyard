@@ -20,6 +20,10 @@ import {
 import { WebSocket } from "ws";
 import type { z } from "zod";
 
+/** What to do without a token: step 4 of docs/guides/getting-started.md. */
+export const NO_TOKEN_HINT =
+  "The farm's owner creates a token in the farm's web UI (Tokens, New token), which shows a command that saves it on this machine; run that command here. An agent asks its user for this.";
+
 /** How often a request that may be resent is tried in all, and the pause before each repeat. */
 export const RESEND_DELAYS_MS = [250, 1000] as const;
 
@@ -121,6 +125,7 @@ export class Client {
       const { min, below } = version.clients;
       throw new BoardyardError("client_outdated", {
         message: `This by is ${this.#version}; the server ${version.server} supports clients from ${min} up to, not including, ${below}, and the APIs ${version.apis.join(", ")} (by uses ${API_BASE_PATH}).`,
+        hint: `Install the by of the server's version: npm install -g boardyard@${version.server}, or the by binary of the boardyard ${version.server} release.`,
         details: { client: this.#version, server: version.server, clients: version.clients, apis: version.apis },
       });
     }
@@ -145,6 +150,7 @@ export class Client {
     options: CallOptions = {},
   ): Promise<{ status: number; body: z.output<S> }> {
     const operation = getOperation(id);
+    if (operation.scope !== "public") this.#needToken();
     const signal = options.signal ?? this.#signal;
     const url = this.url(operation.path, options.params);
     for (const [name, value] of Object.entries(options.query ?? {})) {
@@ -214,8 +220,22 @@ export class Client {
     return url;
   }
 
+  /**
+   * Throws `unauthorized` before a request or WebSocket that needs a token is sent when no token was found
+   * (`--token`, `BOARDYARD_TOKEN`, the configuration file): the server would refuse it anyway, and this says how to
+   * get a token.
+   */
+  #needToken(): void {
+    if (this.#token !== null) return;
+    throw new BoardyardError("unauthorized", {
+      message: `by has no token for the farm at ${this.server.origin}, and the farm answers only with one.`,
+      hint: NO_TOKEN_HINT,
+    });
+  }
+
   /** Opens the WebSocket route `id` with this client's user agent and bearer token. */
   webSocket(id: RouteId, options: Pick<CallOptions, "params" | "query"> = {}): WebSocket {
+    this.#needToken();
     return new WebSocket(this.webSocketUrl(id, options), { headers: this.#headers() });
   }
 

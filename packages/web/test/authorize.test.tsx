@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthorizePage, CLOSED } from "../src/routes/authorize.tsx";
+import { AuthorizePage, CLOSED, localInputValue } from "../src/routes/authorize.tsx";
 
 const REQUEST: DeviceAuthRequest = {
   userCode: "WDJB-MJHT",
@@ -106,10 +106,21 @@ describe("the Authorize page", () => {
     expect(container.querySelector("[role=status]")?.textContent).toContain("Go back to the terminal");
   });
 
-  it("keeps the replaced token's name, with no field for it", async () => {
+  it("keeps the replaced token's name and expiry, and flags a last use from another address", async () => {
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString().replace(/:\d\d\.\d{3}Z$/, ":00.000Z");
     const server = fakeServer({
       status: 200,
-      body: { ...REQUEST, forwardedIgnored: false, replaces: { name: "by-laptop", activeLeases: ["l1"] } },
+      body: {
+        ...REQUEST,
+        forwardedIgnored: false,
+        replaces: {
+          name: "by-laptop",
+          activeLeases: ["l1"],
+          expiresAt,
+          lastUsedAt: new Date(Date.now() - 180_000).toISOString(),
+          lastIp: "192.168.1.20",
+        },
+      },
     });
     const container = await render(server);
     await enter(container, "WDJB-MJHT");
@@ -117,9 +128,34 @@ describe("the Authorize page", () => {
     expect(container.querySelector("[data-testid=device-auth-replaces]")?.textContent).toContain(
       "Replaces the token by-laptop, with 1 active lease",
     );
+    expect(container.querySelector("[data-testid=device-auth-last-use]")?.textContent).toContain(
+      "The farm last saw it used from 192.168.1.20, 3 min ago, not the address this sign-in comes from",
+    );
+    expect((container.querySelector("input[name=expiresAt]") as HTMLInputElement).value).toBe(
+      localInputValue(expiresAt),
+    );
     await act(async () => button(container, "Authorize").click());
     await settle();
-    expect(server.sent[1]?.body).toEqual({ userCode: "WDJB-MJHT", name: "by-laptop" });
+    // No name, the expiry the form holds.
+    expect(server.sent[1]?.body).toEqual({ userCode: "WDJB-MJHT", expiresAt });
+  });
+
+  it("sends no expiry for a replaced token that had none", async () => {
+    const server = fakeServer({
+      status: 200,
+      body: {
+        ...REQUEST,
+        replaces: { name: "by-laptop", activeLeases: [], expiresAt: null, lastUsedAt: null, lastIp: null },
+      },
+    });
+    const container = await render(server);
+    await enter(container, "WDJB-MJHT");
+    expect(container.querySelector("[data-testid=device-auth-last-use]")?.textContent).toBe(
+      "The farm has not seen this token used yet.",
+    );
+    await act(async () => button(container, "Authorize").click());
+    await settle();
+    expect(server.sent[1]?.body).toEqual({ userCode: "WDJB-MJHT", expiresAt: null });
   });
 
   it("denies", async () => {

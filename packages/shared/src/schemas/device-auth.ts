@@ -36,13 +36,25 @@ export const DeviceAuthStartRequestSchema = z
   .meta({ id: "DeviceAuthStartRequest" });
 export type DeviceAuthStartRequest = z.infer<typeof DeviceAuthStartRequestSchema>;
 
-/** The token a sign-in replaces: the valid token the request was sent with. */
-export const DeviceAuthReplacesSchema = z
+/** The token a sign-in replaced, in the poll's answer: the name the new token took over, with its leases. */
+export const DeviceAuthReplacedSchema = z
   .object({
     name: z.string().describe("The token's name, which the new token takes over."),
     activeLeases: z.array(LeaseIdSchema).describe("Its leases that have not ended; they stay with the new token."),
   })
-  .meta({ id: "DeviceAuthReplaces" });
+  .meta({ id: "DeviceAuthReplaced" });
+export type DeviceAuthReplaced = z.infer<typeof DeviceAuthReplacedSchema>;
+
+/**
+ * The token a sign-in replaces, the valid token the request was sent with, as the owner sees it before deciding:
+ * besides its name and leases, its expiry, which the new token keeps unless the owner sets another, and where and
+ * when the server last saw it used, so a sign-in from another address stands out.
+ */
+export const DeviceAuthReplacesSchema = DeviceAuthReplacedSchema.extend({
+  expiresAt: TimestampSchema.nullable().describe("When the token stops working; null: never."),
+  lastUsedAt: TimestampSchema.nullable().describe("The token's last accepted request; null before its first."),
+  lastIp: z.string().nullable().describe("The address of that request, as the server saw it."),
+}).meta({ id: "DeviceAuthReplaces" });
 export type DeviceAuthReplaces = z.infer<typeof DeviceAuthReplacesSchema>;
 
 /** Response of `POST /api/v1/device-auth`. */
@@ -81,7 +93,7 @@ export const DeviceAuthPollSchema = z
       key: z.string().describe("The token. A repeat of this poll within a minute gets the same one, then no more."),
       name: z.string().describe("The token's name."),
       expiresAt: TimestampSchema.nullable().describe("When the token stops working; null: never."),
-      replaced: DeviceAuthReplacesSchema.nullable().describe("The token it replaced, with the leases it took over."),
+      replaced: DeviceAuthReplacedSchema.nullable().describe("The token it replaced, with the leases it took over."),
     }),
   ])
   .meta({ id: "DeviceAuthPoll" });
@@ -99,8 +111,14 @@ export type DeviceAuthCodeRequest = z.infer<typeof DeviceAuthCodeRequestSchema>;
 export const DeviceAuthApproveRequestSchema = z
   .strictObject({
     userCode: z.string().min(1).max(16),
-    name: TokenNameSchema.describe("The new token's name; when the request replaces a token, that token's name."),
-    expiresAt: TimestampSchema.optional().describe("When the token stops working; it never does when absent."),
+    name: TokenNameSchema.optional().describe(
+      "The new token's name, required for a new token. A replacing sign-in keeps the replaced token's name, so leave it out or give that name.",
+    ),
+    expiresAt: TimestampSchema.nullable()
+      .optional()
+      .describe(
+        "When the token stops working; null: never. Absent: never for a new token, the replaced token's expiry for a replacing sign-in.",
+      ),
   })
   .meta({ id: "DeviceAuthApproveRequest" });
 export type DeviceAuthApproveRequest = z.infer<typeof DeviceAuthApproveRequestSchema>;
@@ -117,7 +135,11 @@ export const DeviceAuthRequestSchema = z
       .describe("True when the request carried proxy headers from an address that is not a trusted proxy."),
     startedAt: TimestampSchema,
     expiresAt: TimestampSchema,
-    suggestedName: TokenNameSchema.describe("A name for the token, from the client's host name."),
+    suggestedName: z
+      .string()
+      .describe(
+        "A name for a new token, from the client's host name; for a replacing sign-in, the replaced token's name, which may predate the rules of TokenNameSchema.",
+      ),
     replaces: DeviceAuthReplacesSchema.nullable().describe(
       "The token this sign-in replaces, checked by the server; its name is the new token's.",
     ),

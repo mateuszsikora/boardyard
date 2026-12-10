@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LoginLimiter, limitKey } from "../../src/auth/rate-limit.ts";
+import { LoginLimiter, limitKey, WindowLimiter } from "../../src/auth/rate-limit.ts";
 import { FakeClock } from "../../src/clock.ts";
 
 describe("the sign-in limit", () => {
@@ -27,5 +27,23 @@ describe("the sign-in limit", () => {
     expect(() => limiter.begin("2001:db8:1:3::1")).not.toThrow();
     clock.advance(60_000);
     expect(() => limiter.begin("2001:db8:1:2::1")).not.toThrow();
+  });
+});
+
+describe("the window limit", () => {
+  it("counts every use of an address in the window, delays nothing, and frees uses as the window moves", () => {
+    const clock = new FakeClock();
+    const limiter = new WindowLimiter(clock, { limit: 3, windowMs: 60_000, what: "tries" });
+    for (let i = 0; i < 3; i++) limiter.take("192.168.1.7");
+    expect(() => limiter.take("192.168.1.7")).toThrow(
+      expect.objectContaining({
+        code: "rate_limited",
+        message: "Too many tries from 192.168.1.7; try again in 60 s.",
+        details: { retryAfter: 60 },
+      }),
+    );
+    expect(() => limiter.take("192.168.1.8")).not.toThrow();
+    clock.advance(60_000);
+    expect(() => limiter.take("192.168.1.7")).not.toThrow();
   });
 });

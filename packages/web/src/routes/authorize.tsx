@@ -14,11 +14,15 @@ import { Button } from "../components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Label } from "../components/ui/label.tsx";
-import { formatRemaining, formatTime, useNow } from "../lib/format.ts";
+import { formatAge, formatRemaining, formatTime, useNow } from "../lib/format.ts";
 import { expiryFrom } from "./tokens.tsx";
 
 /** `1 active lease`, `2 active leases`. */
 const leases = (n: number) => `${n} active ${n === 1 ? "lease" : "leases"}`;
+
+/** The last use of a replaced token stands out when it came from another address than the sign-in. */
+const lastUseClass = (lastIp: string | null, ip: string | null) =>
+  lastIp !== null && lastIp !== ip ? "font-medium text-destructive" : "text-muted-foreground";
 
 /** What the page shows for a request that can no longer be decided. */
 export const CLOSED: Record<Exclude<DeviceAuthRequest["state"], "pending">, string> = {
@@ -60,6 +64,13 @@ function CodeForm({ onFound }: { onFound: (request: DeviceAuthRequest) => void }
   );
 }
 
+/** An ISO time as the value of a `datetime-local` input, in local time: `2027-06-30T14:05`. */
+export function localInputValue(at: string): string {
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <>
@@ -78,24 +89,31 @@ function Decide({
 }) {
   const now = useNow();
   const [problem, setProblem] = useState<string | null>(null);
-  const [expires, setExpires] = useState(false);
+  const replaces = request.replaces;
+  // A replacing sign-in keeps the replaced token's expiry unless the owner changes it here.
+  const [expires, setExpires] = useState(replaces?.expiresAt != null);
   const approve = useMutation({ mutationFn: api.approveDeviceAuth, meta: { toast: false }, onSuccess: onDecided });
   const deny = useMutation({
     mutationFn: () => api.denyDeviceAuth(request.userCode),
     meta: { toast: false },
     onSuccess: onDecided,
   });
-  const replacing = request.replaces !== null;
   const expired = new Date(request.expiresAt).getTime() <= now;
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const name = TokenNameSchema.safeParse(replacing ? request.suggestedName : String(form.get("name") ?? "").trim());
-    if (!name.success) {
-      setProblem(name.error.issues[0]?.message ?? "Not a token name.");
-      return;
+    // A replacing sign-in keeps its token's name, which the server knows: no name is sent.
+    let name: string | undefined;
+    if (replaces === null) {
+      const parsed = TokenNameSchema.safeParse(String(form.get("name") ?? "").trim());
+      if (!parsed.success) {
+        setProblem(parsed.error.issues[0]?.message ?? "Not a token name.");
+        return;
+      }
+      name = parsed.data;
     }
-    let expiresAt: string | undefined;
+    // Without an expiry: none for a new token; null, so the replaced token's expiry is dropped as the form says.
+    let expiresAt: string | null | undefined = replaces === null ? undefined : null;
     if (expires) {
       const expiry = expiryFrom(String(form.get("expiresAt") ?? ""), Date.now());
       if ("error" in expiry) {
@@ -105,7 +123,11 @@ function Decide({
       expiresAt = expiry.at;
     }
     setProblem(null);
-    approve.mutate({ userCode: request.userCode, name: name.data, ...(expiresAt === undefined ? {} : { expiresAt }) });
+    approve.mutate({
+      userCode: request.userCode,
+      ...(name === undefined ? {} : { name }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
   };
   return (
     <form className="grid gap-5" onSubmit={submit} noValidate>
@@ -135,7 +157,7 @@ function Decide({
           <Fact label="by version">{request.client.version}</Fact>
         </dl>
       </div>
-      {request.replaces === null ? (
+      {replaces === null ? (
         <div className="grid gap-2">
           <Label htmlFor="device-auth-name">Token name</Label>
           <Input id="device-auth-name" name="name" defaultValue={request.suggestedName} autoComplete="off" required />
@@ -144,20 +166,41 @@ function Decide({
           </p>
         </div>
       ) : (
-        <p className="rounded-md border p-3 text-sm" data-testid="device-auth-replaces">
-          Replaces the token <strong>{request.replaces.name}</strong>, with{" "}
-          {leases(request.replaces.activeLeases.length)}, which{" "}
-          {request.replaces.activeLeases.length === 1 ? "stays" : "stay"} with the new token. The new token keeps the
-          name; the old one stops working once the terminal has the new one.
-        </p>
+        <div className="grid gap-2 rounded-md border p-3 text-sm" data-testid="device-auth-replaces">
+          <p>
+            Replaces the token <strong>{replaces.name}</strong>, with {leases(replaces.activeLeases.length)}, which{" "}
+            {replaces.activeLeases.length === 1 ? "stays" : "stay"} with the new token. The new token keeps the name;
+            the old one stops working once the terminal has the new one.
+          </p>
+          <p data-testid="device-auth-last-use" className={lastUseClass(replaces.lastIp, request.ip)}>
+            {replaces.lastUsedAt === null
+              ? "The farm has not seen this token used yet."
+              : `The farm last saw it used from ${replaces.lastIp ?? "an unknown address"}, ${formatAge(replaces.lastUsedAt, now)} ago${
+                  replaces.lastIp !== null && replaces.lastIp !== request.ip
+                    ? ", not the address this sign-in comes from: approve only if you know why."
+                    : "."
+                }`}
+          </p>
+        </div>
       )}
       <div className="grid gap-2">
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={expires} onChange={(event) => setExpires(event.target.checked)} />
           The token expires
         </label>
-        {expires ? <Input type="datetime-local" name="expiresAt" aria-label="Expires at" /> : null}
-        <p className="text-xs text-muted-foreground">Without an expiry the token works until it is revoked.</p>
+        {expires ? (
+          <Input
+            type="datetime-local"
+            name="expiresAt"
+            aria-label="Expires at"
+            defaultValue={replaces?.expiresAt == null ? undefined : localInputValue(replaces.expiresAt)}
+          />
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          {replaces?.expiresAt == null
+            ? "Without an expiry the token works until it is revoked."
+            : "Filled with the replaced token's expiry. Without an expiry the token works until it is revoked."}
+        </p>
       </div>
       {problem === null ? null : (
         <p role="alert" className="text-sm text-destructive">

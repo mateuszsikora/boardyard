@@ -134,7 +134,10 @@ export type TokenServiceOptions = {
   engine: LeaseEngine;
   sockets: WsRegistry;
   clock: Clock;
-  /** Reports failures of the expiry schedule, which has no caller to throw to. */
+  /**
+   * Reports failures that have no caller to throw to: of the expiry schedule, and of the housekeeping after `replace`
+   * has handed the new key over.
+   */
   onError: (error: unknown) => void;
 };
 
@@ -195,7 +198,7 @@ export class TokenService {
     if (scheduled) this.#arm();
   }
 
-  /** Every token, oldest first, with its active leases. */
+  /** Every token, oldest first, with its active leases; not a key `replace` is still renaming. */
   list(): Token[] {
     const { db } = this.#options;
     const leases = new Map<string, string[]>();
@@ -212,7 +215,14 @@ export class TokenService {
       .from(apikey)
       .orderBy(asc(apikey.createdAt), asc(apikey.id))
       .all()
+      .filter((row) => !row.name?.startsWith(REPLACING_PREFIX))
       .map((row) => this.#view(row, leases.get(row.name ?? row.id) ?? []));
+  }
+
+  /** Token `id` with its active leases, or undefined when it does not exist. */
+  find(id: string): Token | undefined {
+    const row = this.#options.db.select().from(apikey).where(eq(apikey.id, id)).get();
+    return row === undefined ? undefined : this.#view(row, this.activeLeases(row.name ?? row.id));
   }
 
   /**
@@ -277,28 +287,47 @@ export class TokenService {
     if (expiresAt !== null) checkExpiry(expiresAt, this.#options.clock.now());
     if (db.select({ id: apikey.id }).from(apikey).where(eq(apikey.id, id)).get() === undefined) return null;
     const created = await this.#createKey(`${REPLACING_PREFIX}${randomBytes(6).toString("hex")}`, expiresAt);
-    const name = db.transaction((tx) => {
-      const old = tx.select({ name: apikey.name }).from(apikey).where(eq(apikey.id, id)).get();
-      if (old === undefined) {
-        tx.delete(apikey).where(eq(apikey.id, created.id)).run();
-        return null;
-      }
-      tx.delete(apikey).where(eq(apikey.id, id)).run();
-      tx.update(apikey).set({ name: old.name }).where(eq(apikey.id, created.id)).run();
-      return old.name ?? id;
-    });
-    if (name === null) return null;
-    sockets.close({ kind: "token", id });
-    this.#expiries.delete(id);
-    this.#replaced.add(id);
-    if (this.#replaced.size > REMEMBERED_ENDS) this.#replaced.delete(this.#replaced.values().next().value as string);
-    this.#scheduleNew(created.id, name, expiresAt);
-    const activeLeases = this.activeLeases(name);
-    return {
-      token: this.#view(this.#row(created.id), activeLeases),
-      key: created.key,
-      replaced: { name, activeLeases },
+    let name: string | null;
+    try {
+      name = db.transaction((tx) => {
+        const old = tx.select({ name: apikey.name }).from(apikey).where(eq(apikey.id, id)).get();
+        if (old === undefined) return null;
+        tx.delete(apikey).where(eq(apikey.id, id)).run();
+        tx.update(apikey).set({ name: old.name }).where(eq(apikey.id, created.id)).run();
+        return old.name ?? id;
+      });
+    } catch (error) {
+      db.delete(apikey).where(eq(apikey.id, created.id)).run();
+      throw error;
+    }
+    if (name === null) {
+      db.delete(apikey).where(eq(apikey.id, created.id)).run();
+      return null;
+    }
+    // The new key holds the name from here on, so nothing may keep it from the caller: what is left to do is
+    // housekeeping, and its failures are reported rather than thrown.
+    const createdAt = this.#options.clock.now();
+    let token: Token = {
+      id: created.id,
+      name,
+      start: created.key.slice(0, 6),
+      createdAt: createdAt.toISOString(),
+      lastUsedAt: null,
+      lastIp: null,
+      expiresAt: iso(expiresAt),
+      activeLeases: [],
     };
+    try {
+      sockets.close({ kind: "token", id });
+      this.#expiries.delete(id);
+      this.#replaced.add(id);
+      if (this.#replaced.size > REMEMBERED_ENDS) this.#replaced.delete(this.#replaced.values().next().value as string);
+      this.#scheduleNew(created.id, name, expiresAt);
+      token = this.find(created.id) ?? token;
+    } catch (error) {
+      this.#options.onError(error);
+    }
+    return { token, key: created.key, replaced: { name, activeLeases: token.activeLeases } };
   }
 
   /** The owner account's ID; `not_found` while there is none. */

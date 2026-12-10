@@ -71,6 +71,8 @@ type Entry = {
   interval: number;
   lastPollMs: number | null;
   replaces: { id: string; name: string } | null;
+  /** The name the owner approved, kept through the hand-over, so a repeated approval is told apart. */
+  approvedName: string | null;
   state: State;
 };
 
@@ -102,6 +104,18 @@ export function suggestedName(hostname: string): string {
     .replace(/^[-._]+|[-._]+$/g, "");
   const name = `by-${label === "" ? "client" : label}`.slice(0, TOKEN_NAME_MAX_LENGTH);
   return name.replace(/[-._]+$/, "");
+}
+
+function decided(kind: State["kind"]): BoardyardError {
+  return new BoardyardError("invalid_request", {
+    message:
+      kind === "expired"
+        ? "This sign-in request has expired; run by login again."
+        : kind === "denied"
+          ? "This sign-in request was denied already."
+          : "This sign-in request was approved already.",
+    reason: kind === "expired" ? "expired" : "decided",
+  });
 }
 
 function unknownCode(): BoardyardError {
@@ -155,7 +169,7 @@ export class DeviceAuthService {
     if (waiting.filter((entry) => entry.address === address).length >= DEVICE_AUTH_LIMITS.pendingPerAddress) {
       throw new BoardyardError("rate_limited", {
         message: `${DEVICE_AUTH_LIMITS.pendingPerAddress} sign-in requests from ${address} are already waiting for the owner.`,
-        hint: "Finish or cancel one of them, or wait until they expire (10 minutes).",
+        hint: "Approve or deny them in the farm's web UI (/authorize), or wait until they expire (10 minutes).",
         details: { retryAfter: 60 },
       });
     }
@@ -187,6 +201,7 @@ export class DeviceAuthService {
       interval: DEVICE_AUTH_INTERVAL_S,
       lastPollMs: null,
       replaces: input.replaces,
+      approvedName: null,
       state: { kind: "pending" },
     });
     this.#byUserCode.set(userCode, hash);
@@ -298,48 +313,67 @@ export class DeviceAuthService {
 
   /**
    * Approves the request of `userCode`: its next poll creates the token `name`, or, for a request that replaces a
-   * token, gives the new key that token's name, which `name` must be. Checks the name and the expiry now, so the web
-   * UI shows a refusal before the owner leaves.
+   * token, gives the new key that token's name, which `name` must be when given. `expiresAt` undefined keeps the
+   * replaced token's expiry, and is no expiry for a new token; null is no expiry. Checks the name and the expiry now,
+   * so the web UI shows a refusal before the owner leaves. Approving an approved request again under the same name
+   * answers it as it is, so a repeat after a lost answer is not an error.
    */
-  approve(userCode: string, input: { name: string; expiresAt: Date | null }): DeviceAuthRequest {
-    const entry = this.#decidable(userCode);
-    if (entry.replaces !== null) {
-      if (input.name !== entry.replaces.name) {
-        throw new BoardyardError("invalid_request", {
-          message: `This sign-in replaces the token ${entry.replaces.name}, so the new token keeps that name.`,
-          details: { field: "name" },
-        });
-      }
-    } else {
-      this.#tokens.checkName(input.name);
+  approve(
+    userCode: string,
+    input: { name?: string | undefined; expiresAt?: Date | null | undefined },
+  ): DeviceAuthRequest {
+    const entry = this.#decision(userCode, "approved");
+    const name = entry.replaces?.name ?? input.name;
+    if (entry.replaces !== null && input.name !== undefined && input.name !== entry.replaces.name) {
+      throw new BoardyardError("invalid_request", {
+        message: `This sign-in replaces the token ${entry.replaces.name}, so the new token keeps that name.`,
+        details: { field: "name" },
+      });
     }
-    if (input.expiresAt !== null) this.#tokens.checkExpiry(input.expiresAt);
-    entry.state = { kind: "approved", name: input.name, expiresAt: input.expiresAt };
+    if (name === undefined) {
+      throw new BoardyardError("invalid_request", {
+        message: "Give the new token a name.",
+        details: { field: "name" },
+      });
+    }
+    if (entry.state.kind !== "pending") {
+      if (entry.approvedName === name) return this.#view(entry);
+      throw decided(entry.state.kind);
+    }
+    if (entry.replaces === null) this.#tokens.checkName(name);
+    const expiresAt =
+      input.expiresAt !== undefined
+        ? input.expiresAt
+        : entry.replaces === null
+          ? null
+          : (this.#tokens.find(entry.replaces.id)?.expiresAt ?? null);
+    const expiry = typeof expiresAt === "string" ? new Date(expiresAt) : expiresAt;
+    if (expiry !== null) this.#tokens.checkExpiry(expiry);
+    entry.approvedName = name;
+    entry.state = { kind: "approved", name, expiresAt: expiry };
     return this.#view(entry);
   }
 
-  /** Denies the request of `userCode`; its next poll answers `denied`. */
+  /** Denies the request of `userCode`; its next poll answers `denied`. Denying it again answers it as it is. */
   deny(userCode: string): DeviceAuthRequest {
-    const entry = this.#decidable(userCode);
+    const entry = this.#decision(userCode, "denied");
+    if (entry.state.kind === "denied") return this.#view(entry);
+    if (entry.state.kind !== "pending") throw decided(entry.state.kind);
     entry.state = { kind: "denied" };
     return this.#view(entry);
   }
 
-  /** The request of `userCode`, still waiting for a decision; `invalid_request` once it has one. */
-  #decidable(userCode: string): Entry {
+  /**
+   * The request of `userCode` for a decision: `not_found` without one, `invalid_request` (reason `expired`) once it
+   * expired, and `invalid_request` (reason `decided`) when it has the other decision already.
+   */
+  #decision(userCode: string, wanted: "approved" | "denied"): Entry {
     const entry = this.#find(userCode);
     if (entry === undefined) throw unknownCode();
-    if (entry.state.kind !== "pending") {
-      throw new BoardyardError("invalid_request", {
-        message:
-          entry.state.kind === "expired"
-            ? "This sign-in request has expired; run by login again."
-            : entry.state.kind === "denied"
-              ? "This sign-in request was denied already."
-              : "This sign-in request was approved already.",
-        reason: entry.state.kind === "expired" ? "expired" : "decided",
-      });
-    }
+    const kind = entry.state.kind;
+    if (kind === "expired") throw decided(kind);
+    const has = kind === "pending" ? null : kind === "denied" ? "denied" : "approved";
+    if (has !== null && has !== wanted) throw decided(kind);
     return entry;
   }
 
@@ -362,13 +396,30 @@ export class DeviceAuthService {
         this.#byUserCode.delete(entry.userCode);
         continue;
       }
-      if (now >= entry.expiresAtMs && this.#open(entry)) entry.state = { kind: "expired" };
+      // An approval given in the last seconds still reaches the poll that follows it.
+      const deadline =
+        entry.state.kind === "approved"
+          ? entry.expiresAtMs + entry.interval * 1000 + DEVICE_AUTH_LIMITS.pollLeewayMs
+          : entry.expiresAtMs;
+      if (now >= deadline && this.#open(entry)) entry.state = { kind: "expired" };
       if (entry.state.kind === "issued" && now >= entry.state.until) entry.state.answer = null;
     }
   }
 
+  /**
+   * The token a request replaces as the owner sees it: its leases, its expiry, and where and when it was last used,
+   * which the server recorded itself, so a sign-in from another address than the token's usual one stands out.
+   */
   #replacesView(replaces: { id: string; name: string } | null): DeviceAuthReplaces | null {
-    return replaces === null ? null : { name: replaces.name, activeLeases: this.#tokens.activeLeases(replaces.name) };
+    if (replaces === null) return null;
+    const token = this.#tokens.find(replaces.id);
+    return {
+      name: replaces.name,
+      activeLeases: this.#tokens.activeLeases(replaces.name),
+      expiresAt: token?.expiresAt ?? null,
+      lastUsedAt: token?.lastUsedAt ?? null,
+      lastIp: token?.lastIp ?? null,
+    };
   }
 
   #view(entry: Entry): DeviceAuthRequest {

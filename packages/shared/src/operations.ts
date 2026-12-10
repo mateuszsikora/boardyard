@@ -632,9 +632,10 @@ export const OPERATIONS = [
     method: "POST",
     path: api("/device-auth/approve"),
     scope: "owner",
-    resend: "never",
+    resend: "safe",
     perBoard: false,
-    summary: "Approve a sign-in request; its next poll creates the token",
+    summary:
+      "Approve a sign-in request; its next poll creates the token. A repeat under the same name answers it again",
   },
   {
     id: "denyDeviceAuth",
@@ -644,7 +645,7 @@ export const OPERATIONS = [
     scope: "owner",
     resend: "safe",
     perBoard: false,
-    summary: "Deny a sign-in request",
+    summary: "Deny a sign-in request; a repeat answers it again",
   },
   {
     id: "listTokens",

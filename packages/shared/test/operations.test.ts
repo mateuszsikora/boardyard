@@ -66,13 +66,12 @@ describe("operation registry", () => {
       "cleanBoard",
       "flashTestBoard",
       "startDeviceAuth",
-      "approveDeviceAuth",
       "createToken",
       "verifySlotPower",
       "resetPassword",
     ]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
-    expect(by("safe")).toHaveLength(OPERATIONS.length - 17);
+    expect(by("safe")).toHaveLength(OPERATIONS.length - 16);
   });
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {

@@ -525,11 +525,37 @@
                   "description": "Lease ID, opaque."
                 },
                 "description": "Its leases that have not ended; they stay with the new token."
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the token stops working; null: never."
+              },
+              "lastUsedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "The token's last accepted request; null before its first."
+              },
+              "lastIp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The address of that request, as the server saw it."
               }
             },
             "required": [
               "name",
-              "activeLeases"
+              "activeLeases",
+              "expiresAt",
+              "lastUsedAt",
+              "lastIp"
             ],
             "description": "The token this sign-in replaces, when the request carried a valid one; null otherwise."
           }
@@ -797,8 +823,7 @@
           },
           "suggestedName": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
-            "description": "A name for the token, from the client's host name."
+            "description": "A name for a new token, from the client's host name; for a replacing sign-in, the replaced token's name, which may predate the rules of TokenNameSchema."
           },
           "replaces": {
             "type": [
@@ -818,11 +843,37 @@
                   "description": "Lease ID, opaque."
                 },
                 "description": "Its leases that have not ended; they stay with the new token."
+              },
+              "expiresAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the token stops working; null: never."
+              },
+              "lastUsedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "The token's last accepted request; null before its first."
+              },
+              "lastIp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The address of that request, as the server saw it."
               }
             },
             "required": [
               "name",
-              "activeLeases"
+              "activeLeases",
+              "expiresAt",
+              "lastUsedAt",
+              "lastIp"
             ],
             "description": "The token this sign-in replaces, checked by the server; its name is the new token's."
           }
@@ -865,17 +916,19 @@
           "name": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$",
-            "description": "The new token's name; when the request replaces a token, that token's name."
+            "description": "The new token's name, required for a new token. A replacing sign-in keeps the replaced token's name, so leave it out or give that name."
           },
           "expiresAt": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time",
-            "description": "When the token stops working; it never does when absent."
+            "description": "When the token stops working; null: never. Absent: never for a new token, the replaced token's expiry for a replacing sign-in."
           }
         },
         "required": [
-          "userCode",
-          "name"
+          "userCode"
         ],
         "additionalProperties": false
       },
@@ -6636,7 +6689,7 @@
     "/api/v1/device-auth/approve": {
       "post": {
         "operationId": "approveDeviceAuth",
-        "summary": "Approve a sign-in request; its next poll creates the token",
+        "summary": "Approve a sign-in request; its next poll creates the token. A repeat under the same name answers it again",
         "x-boardyard-scope": "owner",
         "requestBody": {
           "required": true,
@@ -6675,7 +6728,7 @@
     "/api/v1/device-auth/deny": {
       "post": {
         "operationId": "denyDeviceAuth",
-        "summary": "Deny a sign-in request",
+        "summary": "Deny a sign-in request; a repeat answers it again",
         "x-boardyard-scope": "owner",
         "requestBody": {
           "required": true,

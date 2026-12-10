@@ -80,7 +80,8 @@ export function registerDeviceAuthRoutes(app: OpenAPIHono<AppEnv>, services: () 
     const { userCode, name, expiresAt } = c.req.valid("json");
     const approved = authOf(services).deviceAuth.approve(userCode, {
       name,
-      expiresAt: expiresAt === undefined ? null : new Date(expiresAt),
+      // Absent keeps the replaced token's expiry; null is none.
+      expiresAt: expiresAt === undefined || expiresAt === null ? expiresAt : new Date(expiresAt),
     });
     return c.json(approved, 200);
   });

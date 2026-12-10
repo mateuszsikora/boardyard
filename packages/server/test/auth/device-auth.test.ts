@@ -8,9 +8,11 @@ import {
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { adminRequest } from "../../src/admin/cli.ts";
-import { DEVICE_AUTH_LIMITS, normalizeUserCode, suggestedName } from "../../src/auth/device-auth.ts";
+import { DEVICE_AUTH_LIMITS, DeviceAuthService, normalizeUserCode, suggestedName } from "../../src/auth/device-auth.ts";
+import { REPLACING_PREFIX, type TokenService } from "../../src/auth/tokens.ts";
 import { AUTH_ENDED_CLOSE } from "../../src/auth/ws-registry.ts";
 import { FakeClock } from "../../src/clock.ts";
+import { apikey } from "../../src/db/schema.ts";
 import type { RunningServer } from "../../src/main.ts";
 import { insertBoard } from "../helpers.ts";
 import { authServer, type CallOptions, call, closed, createToken, errorOf, firstRun, openEvents } from "./helpers.ts";
@@ -125,6 +127,8 @@ describe("sign-in of by through the browser", () => {
     const denied = await start(server);
     const late = await start(server);
     expect((await decided(server, cookie, "deny", { userCode: denied.userCode })).state).toBe("denied");
+    // A repeated denial after a lost answer is answered again.
+    expect((await decided(server, cookie, "deny", { userCode: denied.userCode })).state).toBe("denied");
     expect(await polled(server, denied.deviceCode)).toEqual({ status: "denied" });
     expect(errorOf(await owner(server, cookie, "approve", { userCode: denied.userCode, name: "x" }))).toMatchObject({
       code: "invalid_request",
@@ -147,13 +151,14 @@ describe("sign-in of by through the browser", () => {
     expect(errorOf(await poll(server, "not-a-code"))).toMatchObject({ code: "not_found" });
   });
 
-  it("creates nothing for an approval whose request expired before its poll", async () => {
+  it("creates nothing for an approval that no poll collects before the request expires", async () => {
     const clock = new FakeClock(new Date());
     const { server } = await authServer({ clock });
     const cookie = await firstRun(server);
     const { deviceCode, userCode } = await start(server);
     await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
-    clock.advance(600_000);
+    // Past the expiry and the one interval an approval is given to reach its poll.
+    clock.advance(600_000 + 5000 + DEVICE_AUTH_LIMITS.pollLeewayMs);
     expect(await polled(server, deviceCode)).toEqual({ status: "expired" });
     expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toEqual([]);
   });
@@ -188,16 +193,27 @@ describe("sign-in of by through the browser", () => {
     const oldId = TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens[0]?.id;
 
     const started = await start(server, { token: old });
-    expect(started.replaces).toEqual({ name: "by-laptop", activeLeases: [leaseId] });
+    expect(started.replaces).toEqual({
+      name: "by-laptop",
+      activeLeases: [leaseId],
+      expiresAt: null,
+      lastUsedAt: expect.any(String),
+      lastIp: "127.0.0.1",
+    });
     const request = await decided(server, cookie, "lookup", { userCode: started.userCode });
-    expect(request).toMatchObject({ suggestedName: "by-laptop", replaces: { name: "by-laptop" } });
+    expect(request).toMatchObject({ suggestedName: "by-laptop", replaces: { name: "by-laptop", lastIp: "127.0.0.1" } });
     expect(
       errorOf(await owner(server, cookie, "approve", { userCode: started.userCode, name: "other" })),
     ).toMatchObject({
       code: "invalid_request",
       message: "This sign-in replaces the token by-laptop, so the new token keeps that name.",
     });
-    await decided(server, cookie, "approve", { userCode: started.userCode, name: "by-laptop" });
+    // No name: the replaced token's.
+    await decided(server, cookie, "approve", { userCode: started.userCode });
+    // A repeat under the same name is answered again.
+    expect((await decided(server, cookie, "approve", { userCode: started.userCode, name: "by-laptop" })).state).toBe(
+      "approved",
+    );
     // The old key works until the new one is handed over.
     expect((await call(server, "/api/v1/boards", { token: old })).status).toBe(200);
 
@@ -301,6 +317,141 @@ describe("sign-in of by through the browser", () => {
       password: "another good password",
     });
     expect(errorOf(await poll(server, deviceCode))).toMatchObject({ code: "not_found" });
+  });
+});
+
+describe("sign-in of by through the browser: edges", () => {
+  it("keeps the replaced token's expiry unless the approval sets another or none", async () => {
+    const clock = new FakeClock(new Date());
+    const { server } = await authServer({ clock });
+    const cookie = await firstRun(server);
+    const expiresAt = new Date(clock.now().getTime() + 30 * 86_400_000).toISOString();
+    const created = await call(server, "/api/v1/tokens", {
+      method: "POST",
+      origin: "same",
+      cookie,
+      body: { name: "by-laptop", expiresAt },
+    });
+    const old = (created.body as { key: string }).key;
+
+    const kept = await start(server, { token: old });
+    expect(kept.replaces?.expiresAt).toBe(expiresAt);
+    await decided(server, cookie, "approve", { userCode: kept.userCode });
+    const first = await polled(server, kept.deviceCode);
+    expect(first).toMatchObject({ status: "approved", expiresAt });
+
+    const dropped = await start(server, { token: (first as { key: string }).key });
+    await decided(server, cookie, "approve", { userCode: dropped.userCode, expiresAt: null });
+    expect(await polled(server, dropped.deviceCode)).toMatchObject({ status: "approved", expiresAt: null });
+  });
+
+  it("needs a name for a new token", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const { userCode } = await start(server);
+    expect(errorOf(await owner(server, cookie, "approve", { userCode }))).toMatchObject({
+      code: "invalid_request",
+      message: "Give the new token a name.",
+      details: { field: "name" },
+    });
+    // The other decision is refused once one is made.
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
+    expect(errorOf(await owner(server, cookie, "approve", { userCode, name: "other" }))).toMatchObject({
+      reason: "decided",
+      message: "This sign-in request was approved already.",
+    });
+    expect(errorOf(await owner(server, cookie, "deny", { userCode }))).toMatchObject({ reason: "decided" });
+  });
+
+  it("lets an approval given in the last seconds reach the poll after it", async () => {
+    const clock = new FakeClock(new Date());
+    const { server } = await authServer({ clock });
+    const cookie = await firstRun(server);
+    const { userCode, deviceCode } = await start(server);
+    expect(await polled(server, deviceCode)).toEqual({ status: "pending" });
+    clock.advance(598_000);
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
+    clock.advance(5000);
+    expect(await polled(server, deviceCode)).toMatchObject({ status: "approved", name: "by-laptop" });
+  });
+
+  it("makes one token for two polls that arrive together after the approval", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const { userCode, deviceCode } = await start(server);
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
+    const [a, b] = await Promise.all([polled(server, deviceCode), polled(server, deviceCode)]);
+    expect(a).toEqual(b);
+    expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toHaveLength(1);
+  });
+
+  it("forgets waiting requests when a backup is imported", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const { userCode, deviceCode } = await start(server);
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
+    const backup = (await call(server, "/api/v1/backup", { cookie })).body;
+    const imported = await call(server, "/api/v1/backup/import?mode=merge", {
+      method: "POST",
+      origin: "same",
+      cookie,
+      body: backup,
+    });
+    expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+    expect(errorOf(await poll(server, deviceCode))).toMatchObject({ code: "not_found" });
+  });
+
+  it("deletes keys a replacement left under the temporary name at startup, and never lists them", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    await createToken(server, cookie, "by-laptop");
+    server.repo.db
+      .update(apikey)
+      .set({ name: `${REPLACING_PREFIX}0123456789ab` })
+      .run();
+    expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toEqual([]);
+    server.tokens.stop();
+    server.tokens.start();
+    expect(server.repo.db.select().from(apikey).all()).toEqual([]);
+  });
+});
+
+describe("the limits of sign-in requests", () => {
+  /** A service on a fake clock whose token side is never reached. */
+  const service = () => {
+    const clock = new FakeClock();
+    const tokens = { activeLeases: () => [], find: () => undefined } as unknown as TokenService;
+    return { clock, auth: new DeviceAuthService({ clock, tokens }) };
+  };
+  const from = (ip: string) => ({ client: CLIENT, ip, forwardedIgnored: false, replaces: null });
+
+  it("lets one address start ten a minute", () => {
+    const { clock, auth } = service();
+    // Five wait at once from one address; the others are denied as they come, so the start limit is what stops them.
+    for (let i = 0; i < 10; i++) {
+      const { userCode } = auth.start(from("192.168.1.7"));
+      auth.deny(userCode);
+    }
+    expect(() => auth.start(from("192.168.1.7"))).toThrow(
+      expect.objectContaining({
+        code: "rate_limited",
+        message: expect.stringMatching(/^Too many sign-in requests from 192\.168\.1\.7/),
+      }),
+    );
+    expect(() => auth.start(from("192.168.1.8"))).not.toThrow();
+    clock.advance(60_000);
+    expect(() => auth.start(from("192.168.1.7"))).not.toThrow();
+  });
+
+  it("holds at most a hundred waiting requests from every address", () => {
+    const { auth } = service();
+    for (let i = 0; i < DEVICE_AUTH_LIMITS.pending; i++) auth.start(from(`10.0.${Math.floor(i / 5)}.${i % 5}`));
+    expect(() => auth.start(from("10.1.0.1"))).toThrow(
+      expect.objectContaining({
+        code: "rate_limited",
+        message: "100 sign-in requests are already waiting for the owner.",
+      }),
+    );
   });
 });
 

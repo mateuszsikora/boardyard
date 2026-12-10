@@ -125,7 +125,7 @@ export class Client {
       const { min, below } = version.clients;
       throw new BoardyardError("client_outdated", {
         message: `This by is ${this.#version}; the server ${version.server} supports clients from ${min} up to, not including, ${below}, and the APIs ${version.apis.join(", ")} (by uses ${API_BASE_PATH}).`,
-        hint: `Install the by of the server's version: npm install -g boardyard@${version.server}, or the by binary of the boardyard ${version.server} release.`,
+        hint: `Install the by of the server's version: npm install -g boardyard@${version.server} (on npm from 0.2.0), or the by binary of the boardyard ${version.server} release.`,
         details: { client: this.#version, server: version.server, clients: version.clients, apis: version.apis },
       });
     }
@@ -243,13 +243,15 @@ export class Client {
    * Subscribes to `WS /events`, reconnecting after EVENT_RECONNECT_DELAYS_MS while it stays open. `onEvent` gets
    * every event this version knows; `onDrop` is called once per lost connection with why, and `onOpen` on every
    * connection. `ready` settles when the first attempt has opened or failed, never rejecting: the caller polls
-   * anyway, so events only make it faster.
+   * anyway, so events only make it faster. Without a token it throws `unauthorized` at once, before the first
+   * attempt, so no reconnect can throw it later.
    */
   subscribe(handlers: {
     onEvent: (event: FarmEvent) => void;
     onOpen?: () => void;
     onDrop?: (reason: string) => void;
   }): { ready: Promise<void>; close: () => void } {
+    this.#needToken();
     let closed = false;
     let socket: WebSocket | undefined;
     let timer: NodeJS.Timeout | undefined;

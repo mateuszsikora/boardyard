@@ -1,5 +1,6 @@
 import { ErrorBodySchema, LeaseSchema, TicketSchema } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
+import { Client } from "../../src/client.ts";
 import { Interrupted } from "../../src/context.ts";
 import { by, eventually, jsonResponse, requestsTo, startFarm } from "../helpers.ts";
 
@@ -156,7 +157,9 @@ describe("the version check", () => {
     expect(result.code).toBe(7);
     expect(ErrorBodySchema.parse(JSON.parse(result.stdout)).error.code).toBe("client_outdated");
     expect(result.stderr).toContain("the server 9.0.0 supports clients from 9.0.0");
-    expect(result.stderr).toContain("hint: Install the by of the server's version: npm install -g boardyard@9.0.0,");
+    expect(result.stderr).toContain(
+      "hint: Install the by of the server's version: npm install -g boardyard@9.0.0 (on npm from 0.2.0),",
+    );
     expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
   });
 
@@ -184,6 +187,20 @@ describe("the token", () => {
     expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
     const json = await by(farm, ["acquire", "--chip", "esp32", "--json"], { env: { BOARDYARD_TOKEN: "" } });
     expect(ErrorBodySchema.parse(JSON.parse(json.stdout)).error).toMatchObject({ code: "unauthorized" });
+    expect(json.requests.map((request) => request.path)).toEqual(["/api/version"]);
+  });
+
+  it("is asked for before a WebSocket or an event subscription is opened", () => {
+    const client = new Client({
+      server: new URL("http://farm.test/"),
+      token: null,
+      version: "0.0.0",
+      signal: new AbortController().signal,
+    });
+    expect(() => client.webSocket("openTunnel", { params: { id: "lease1" } })).toThrow(
+      "by has no token for the farm at http://farm.test, and the farm answers only with one.",
+    );
+    expect(() => client.subscribe({ onEvent: () => {} })).toThrow("by has no token for the farm");
   });
 });
 

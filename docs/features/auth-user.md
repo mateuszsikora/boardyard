@@ -48,7 +48,7 @@ Agents authenticate with an API token sent as `Authorization: Bearer <token>`; `
 
 ### Creating a token
 
-The web UI has no token screen yet, so the owner creates a token with the session cookie, for example the one `curl -i` printed at first run:
+The owner creates a token in the web UI: **Tokens**, **New token** shows the token once, with the command that saves it for `by` on the agent's machine ([the web UI](web-ui-user.md#tokens)). The same route works with the session cookie, for example the one `curl -i` printed at first run:
 
 ```bash
 curl http://boardyard.local/api/v1/tokens \

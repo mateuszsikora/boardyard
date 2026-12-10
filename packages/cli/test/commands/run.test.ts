@@ -289,7 +289,7 @@ describe("by run", () => {
     ]);
     expect(result.code).toBe(0);
     expect(result.stderr).toContain(
-      "Round 1/2: flashing bootloader.bin at 0x1000, partition-table.bin at 0x8000, hello.bin at 0x10000…",
+      `Round 1/2: flashing ${join(build, "bootloader", "bootloader.bin")} at 0x1000, ${join(build, "partition_table", "partition-table.bin")} at 0x8000, ${join(build, "hello.bin")} at 0x10000…`,
     );
     const run = RunResultSchema.parse(JSON.parse(result.stdout));
     for (const round of run.rounds) {

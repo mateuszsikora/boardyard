@@ -6,8 +6,9 @@
 // docs/features/cli-technical.md.
 
 import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { FLASH_FILES_FIELD, FLASH_IMAGE_FIELD, parseFlashOffset } from "@boardyard/shared";
+import { FLASH_FILES_FIELD, FLASH_IMAGE_FIELD, FLASH_SECTOR_BYTES, parseFlashOffset } from "@boardyard/shared";
 import { usage } from "./args.ts";
 
 export const FLASHER_ARGS = "flasher_args.json";
@@ -182,16 +183,16 @@ export async function loadImage(path: string, offset: string | undefined): Promi
   return { kind: "bin", name: basename(path), offset: at, data };
 }
 
-/** The erase sector of ESP flash: the server refuses two parts that share one. */
-const FLASH_SECTOR_BYTES = 0x1000;
-
 /** At most this many parts are named one by one in progress notes. */
 const LABELLED_PARTS = 4;
 
 /** One extra file of an image: where to write which file (`--part OFFSET=FILE`, or `parts` of the MCP tool flash). */
 export type PartSpec = { offset: number; path: string };
 
-/** Reads `--part OFFSET=FILE`, e.g. `0x610000=data.bin`. Throws a usage error (exit 2) for anything else. */
+/**
+ * Reads `--part OFFSET=FILE`, e.g. `0x610000=data.bin`. A FILE that starts with `~/` is taken from the home directory,
+ * since shells leave a `~` after `=` as it is. Throws a usage error (exit 2) for anything else.
+ */
 export function parsePartSpec(spec: string): PartSpec {
   const at = spec.indexOf("=");
   const offset = at < 0 ? "" : spec.slice(0, at).trim();
@@ -199,7 +200,7 @@ export function parsePartSpec(spec: string): PartSpec {
   if (offset === "" || path === "") {
     throw usage(`--part takes OFFSET=FILE, e.g. --part 0x610000=data.bin, not ${spec}.`);
   }
-  return { offset: parseFlashOffset(offset), path };
+  return { offset: parseFlashOffset(offset), path: path.startsWith("~/") ? join(homedir(), path.slice(2)) : path };
 }
 
 /** A name for `wanted` that `taken` does not hold yet: the file name, else the file name after its offset. */
@@ -228,7 +229,8 @@ function checkOverlaps(parts: readonly ImagePart[], shown: ReadonlyMap<ImagePart
 /**
  * The image `by flash` and `by run` upload: IMAGE (`path`, read by `loadImage` with `offset`), the files of
  * `--part` (`parts`), or both. One part alone is a `.bin` at its offset; anything else with a part is a synthesized build
- * directory that keeps the keys of IMAGE's `flasher_args.json`. Throws a usage error (exit 2) without IMAGE or a part,
+ * directory that keeps the keys of IMAGE's `flasher_args.json` and its partition table entry. A part's file keeps its
+ * base name unless another file of the upload has it (`freeName`). Throws a usage error (exit 2) without IMAGE or a part,
  * for an offset without IMAGE, for a file that cannot be read, and for parts that share an erase sector.
  */
 export async function loadImageWithParts(
@@ -238,7 +240,9 @@ export async function loadImageWithParts(
   parsed: readonly PartSpec[],
 ): Promise<LocalImage> {
   if (path === undefined && parsed.length === 0) {
-    throw usage("Give an image: a build directory, a .bin, or a part (OFFSET=FILE) for each file.");
+    throw usage(
+      "Give an image: a build directory, a .bin, or .bin files each at its own offset (--part OFFSET=FILE in by, parts in by mcp).",
+    );
   }
   if (path === undefined && offset !== undefined) {
     throw usage("The offset applies to a single .bin image; give each part its own offset instead.");
@@ -256,9 +260,9 @@ export async function loadImageWithParts(
     try {
       data = await readFile(file);
     } catch (error) {
-      throw usage(`The part ${hex(spec.offset)}=${spec.path} cannot be read: ${(error as Error).message}`);
+      throw usage(`${spec.path}, the part at ${hex(spec.offset)}, cannot be read: ${(error as Error).message}`);
     }
-    if (data.length === 0) throw usage(`The part ${hex(spec.offset)}=${spec.path} is an empty file.`);
+    if (data.length === 0) throw usage(`${spec.path}, the part at ${hex(spec.offset)}, is an empty file.`);
     const name = freeName(basename(file), spec.offset, taken);
     taken.add(name);
     const part = { offset: spec.offset, name, data };
@@ -275,9 +279,11 @@ export async function loadImageWithParts(
   const sorted = [...all].sort((a, b) => a.offset - b.offset);
   const label =
     sorted.length <= LABELLED_PARTS
-      ? sorted.map((part) => `${part.name} at ${hex(part.offset)}`).join(", ")
+      ? sorted.map((part) => `${shown.get(part) ?? part.name} at ${hex(part.offset)}`).join(", ")
       : `${sorted.length} files`;
-  return { ...syntheticBuild(all, chip, image === null ? {} : buildArgs(image)), label };
+  // The build's own files keep their names, so its partition table entry still names the right file.
+  const partitionTable = image?.kind === "build" ? image.partitionTable : null;
+  return { ...syntheticBuild(all, chip, image === null ? {} : buildArgs(image)), partitionTable, label };
 }
 
 /** What the image writes, region by region. */

@@ -197,7 +197,13 @@ describe("by mcp: a lease from acquire to release", () => {
       FlashResultSchema,
     );
     expect(parted.written.map((region) => region.offset)).toEqual([0x10000, 0x200000]);
-    expect((await fail("flash", { leaseId: lease.id })).message).toContain("Give an image");
+    const both = await call(
+      "flash",
+      { leaseId: lease.id, image: app, offset: "0x20000", parts: [{ offset: "0x300000", file: app }] },
+      FlashResultSchema,
+    );
+    expect(both.written.map((region) => region.offset)).toEqual([0x20000, 0x300000]);
+    expect((await fail("flash", { leaseId: lease.id })).message).toContain("parts in by mcp");
 
     const booted = await call(
       "read_serial",

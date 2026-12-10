@@ -80,6 +80,22 @@ Status: decided (#18)
 
 **Rejected:** always requiring `--offset`, because the specification's examples have none. **Rejected:** `0x10000` for any file, because a merged image flashed there would leave the board unbootable. **Rejected:** `0x0` for any file starting with `0xE9`, because an ESP32 bootloader written there would too.
 
+## Separate .bin files are uploaded as a synthesized build directory
+
+Status: decided (#140)
+
+`--part OFFSET=FILE` of `by flash` and `by run`, and `parts` of the MCP tool `flash`, send the files as an ESP-IDF build directory that `by` puts together: a `flasher_args.json` whose `flash_files` lists each file at its offset, keeping the other keys of IMAGE's own when there is one. The server already takes build directories with any number of files and checks them (sectors, size, flash encryption, secure boot), so the API does not change and only the files' own bytes are uploaded. One part without IMAGE goes as a plain `.bin`. `by` checks that no two files share a 4 KB erase sector before it sends anything, with the server's constant, so the error names the paths the user typed and no lease is taken for an image the server would refuse.
+
+**Rejected:** merging the files in the client into one image padded with `0xFF`, because a data partition far into the flash (`0x610000`) would upload and write megabytes of erased flash. **Rejected:** a new upload form in the API for a list of offsets and files, because the build directory form already is one.
+
+## A partition table given as a part is found by its entry magic
+
+Status: decided (#140)
+
+`by run --cold` needs the image's partition table. In a build directory it is the `partition-table` entry of `flasher_args.json`; among `--part` files nothing names it, so `by` takes the first file that starts with a partition table entry (magic `0x50AA`), at whatever offset it is written, since a table can be moved from `0x8000` with `CONFIG_PARTITION_TABLE_OFFSET`. Bootloaders and application images start with `0xE9`, and NVS, SPIFFS, FAT and LittleFS images do not in practice start with `0xAA 0x50`, so another kind of file is unlikely to match. A merged image is still read at `0x8000`.
+
+**Rejected:** a flag that names the table (`--partition-table FILE`), because the content already says which file it is.
+
 ## The CLI is tested against the real server with the fake driver
 
 Status: decided (#18)

@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -79,6 +80,7 @@ describe("--part", () => {
   it("reads OFFSET=FILE, and refuses anything else", () => {
     expect(parsePartSpec("0x610000=data.bin")).toEqual({ offset: 0x610000, path: "data.bin" });
     expect(parsePartSpec("4096=a=b.bin")).toEqual({ offset: 4096, path: "a=b.bin" });
+    expect(parsePartSpec("0x0=~/fw/boot.bin")).toEqual({ offset: 0, path: join(homedir(), "fw", "boot.bin") });
     expect(() => parsePartSpec("data.bin")).toThrow("--part takes OFFSET=FILE");
     expect(() => parsePartSpec("0x10000=")).toThrow("--part takes OFFSET=FILE");
     expect(() => parsePartSpec("ten=data.bin")).toThrow("Not a flash offset: ten.");
@@ -130,7 +132,20 @@ describe("--part", () => {
     expect(args.write_flash_args).toContain("--flash_mode");
     expect(args.extra_esptool_args.chip).toBe("esp32");
     expect(image.chip).toBe("esp32");
+    expect(image.partitionTable).toEqual({ offset: 0x8000, file: "partition_table/partition-table.bin" });
     expect(partitionTableOf(image)).toEqual(PARTITIONS);
+  });
+
+  it("names parts of the same file name after their offsets, and shows them by the paths given", async () => {
+    const a = fileIn("app.bin", "first");
+    const b = fileIn("app.bin", "second");
+    const image = await loadImageWithParts(a, undefined, undefined, [
+      { offset: 0x10000, path: "app.bin" },
+      { offset: 0x200000, path: join(b, "app.bin") },
+    ]);
+    if (image.kind !== "build") throw new Error("expected a build");
+    expect(image.parts.map((part) => part.name)).toEqual(["app.bin", "0x200000-app.bin"]);
+    expect(describeImage(image)).toBe(`app.bin at 0x10000, ${join(b, "app.bin")} at 0x200000`);
   });
 
   it("refuses parts that share an erase sector, naming the files as given", async () => {
@@ -156,10 +171,10 @@ describe("--part", () => {
     ).rejects.toThrow("The offset applies to a single .bin image");
     await expect(
       loadImageWithParts(dir, undefined, undefined, [{ offset: 0x10000, path: "missing.bin" }]),
-    ).rejects.toThrow("The part 0x10000=missing.bin cannot be read");
+    ).rejects.toThrow("missing.bin, the part at 0x10000, cannot be read");
     await expect(
       loadImageWithParts(dir, undefined, undefined, [{ offset: 0x10000, path: "empty.bin" }]),
-    ).rejects.toThrow("The part 0x10000=empty.bin is an empty file.");
+    ).rejects.toThrow("empty.bin, the part at 0x10000, is an empty file.");
   });
 });
 

@@ -94,6 +94,8 @@ function runImport(services: Services, backup: Backup, mode: ImportMode): Import
     return planned;
   });
   auth?.tokens.adopt(plan.tokens);
+  // The import may have replaced the account and the tokens that waiting sign-ins replace: they start again.
+  auth?.deviceAuth.clear();
   return plan;
 }
 

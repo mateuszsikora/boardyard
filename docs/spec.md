@@ -368,6 +368,7 @@ Better Auth with email + password login, a single user. Agents use API tokens, n
 - The Better Auth API keys plugin; only the hash in the database.
 - In the UI: client name (e.g. `laptop-claude`), optional expiry date, the token shown once with a ready command to save it in the home directory.
 - Token list: name, created, last used, from which IP, active leases. Revoking a token ends its leases (`revoked_by_user`) and tickets.
+- Signing in through the browser (the device authorization flow of RFC 8628): a client asks the farm for a sign-in and shows a short code, the owner types it on the UI's Authorize page, sees who asks, and approves; the client then receives its token without anyone copying it. A sign-in from a machine whose token is still valid replaces that token's key and keeps its name and leases.
 - One permission scope in v1: full agent access (list, lease, flash, power). No access to token management.
 
 ### Client

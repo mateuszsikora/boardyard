@@ -1,7 +1,8 @@
 // The web UI's routes (plan U24, U25; docs/features/web-ui-technical.md), with TanStack Router: `/setup` and `/login`
-// outside the layout, and every other page (the views of the spec's UI table) inside the `_app` layout, which only a
-// signed-in owner reaches. A visit without a session goes to `/setup` while the owner account does not exist, and to
-// `/login` once it does.
+// outside the layout, and every other page (the views of the spec's UI table, and `/authorize`, where the owner
+// approves a sign-in of `by`) inside the `_app` layout, which only a signed-in owner reaches. A visit without a
+// session goes to `/setup` while the owner account does not exist, and to `/login` once it does, which returns to
+// the page afterwards.
 
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -20,6 +21,7 @@ import { RouteError } from "./components/route-error.tsx";
 import { Toaster } from "./components/toaster.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { safeRedirect } from "./lib/redirect.ts";
+import { AuthorizePage } from "./routes/authorize.tsx";
 import { BoardPage } from "./routes/board.tsx";
 import { BoardsPage } from "./routes/boards.tsx";
 import { LoginPage } from "./routes/login.tsx";
@@ -134,6 +136,13 @@ export const sessionsRoute = createRoute({
 
 export const tokensRoute = createRoute({ getParentRoute: () => appRoute, path: "/tokens", component: TokensPage });
 
+/** Where the owner approves a sign-in of `by` (`by login`) by the code it shows. */
+export const authorizeRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/authorize",
+  component: AuthorizePage,
+});
+
 export const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/settings",
@@ -150,7 +159,16 @@ const notFoundRoute = createRoute({
 export const routeTree = rootRoute.addChildren([
   setupRoute,
   loginRoute,
-  appRoute.addChildren([boardsRoute, boardRoute, queueRoute, sessionsRoute, tokensRoute, settingsRoute, notFoundRoute]),
+  appRoute.addChildren([
+    boardsRoute,
+    boardRoute,
+    queueRoute,
+    sessionsRoute,
+    tokensRoute,
+    authorizeRoute,
+    settingsRoute,
+    notFoundRoute,
+  ]),
 ]);
 
 export function createAppRouter(context: RouterContext, history?: RouterHistory) {

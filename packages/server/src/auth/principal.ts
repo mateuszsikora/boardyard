@@ -29,6 +29,11 @@ export interface Principal {
   readonly scopes: ReadonlySet<Scope>;
   /** The session or API key; absent for the admin socket. */
   readonly credential?: Credential;
+  /**
+   * For a `token`: the token's use before this request, read before the request stamped it, so a sign-in through the
+   * browser that replaces the token can show where the token was used last (src/auth/device-auth.ts).
+   */
+  readonly previousUse?: { readonly at: Date | null; readonly ip: string | null };
   /** `Set-Cookie` values of a session Better Auth extended while resolving it, added to the response. */
   readonly setCookies?: readonly string[];
 }

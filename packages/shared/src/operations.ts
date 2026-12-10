@@ -8,7 +8,8 @@ import { API_BASE_PATH } from "./schemas/version.ts";
 
 /**
  * `agent`: an agent token or an owner session. `owner`: an owner session or the admin socket.
- * `public`: no credentials at all (the health check, the version, first run and sign-in).
+ * `public`: no credentials at all (the health check, the version, first run, sign-in, and starting and polling a
+ * sign-in of `by` through the browser).
  */
 export type OperationScope = "public" | "agent" | "owner";
 
@@ -594,6 +595,57 @@ export const OPERATIONS = [
     resend: "safe",
     perBoard: false,
     summary: "Put a manual hold on a board: a lease of the owner with no deadline, released with DELETE /leases/:id",
+  },
+  {
+    id: "startDeviceAuth",
+    transport: "http",
+    method: "POST",
+    path: api("/device-auth"),
+    scope: "public",
+    resend: "never",
+    perBoard: false,
+    summary: "Start a sign-in of by through the browser: a code for the owner to enter and a secret to poll with",
+  },
+  {
+    id: "pollDeviceAuth",
+    transport: "http",
+    method: "POST",
+    path: api("/device-auth/token"),
+    scope: "public",
+    resend: "safe",
+    perBoard: false,
+    summary: "Poll a sign-in: pending, denied, expired, or approved with the new token",
+  },
+  {
+    id: "lookupDeviceAuth",
+    transport: "http",
+    method: "POST",
+    path: api("/device-auth/lookup"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "The sign-in request of a code: who asks, from where, and the token it replaces",
+  },
+  {
+    id: "approveDeviceAuth",
+    transport: "http",
+    method: "POST",
+    path: api("/device-auth/approve"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary:
+      "Approve a sign-in request; its next poll creates the token. A repeat under the same name answers it again",
+  },
+  {
+    id: "denyDeviceAuth",
+    transport: "http",
+    method: "POST",
+    path: api("/device-auth/deny"),
+    scope: "owner",
+    resend: "safe",
+    perBoard: false,
+    summary: "Deny a sign-in request; a repeat answers it again",
   },
   {
     id: "listTokens",

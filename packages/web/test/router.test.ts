@@ -62,10 +62,13 @@ describe("routes", () => {
     const url = new URL(away, "http://boardyard.local");
     expect(url.pathname).toBe("/login");
     expect(url.searchParams.get("redirect")).toBe("/boards/c6-a1b2c3?tab=log");
+    const authorize = new URL(await visit("/authorize", { owner: true, signedIn: false }), "http://boardyard.local");
+    expect(authorize.searchParams.get("redirect")).toBe("/authorize");
   });
 
   it("let a signed-in owner in, and send the login page on to the app", async () => {
     expect(await visit("/", { owner: true, signedIn: true })).toBe("/");
+    expect(await visit("/authorize", { owner: true, signedIn: true })).toBe("/authorize");
     expect(await visit("/login", { owner: true, signedIn: true })).toBe("/");
     expect(await visit("/setup", { owner: true, signedIn: true })).toBe("/");
   });

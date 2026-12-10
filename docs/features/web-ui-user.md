@@ -124,6 +124,19 @@ Long leases ([leases, tickets and the queue](leases-user.md), "Long leases") sta
 
 **Revoke** says what it will do, `It ends 2 active leases` (or `It has no active lease.`), and revokes only on its confirm button: the token stops working at once, its leases end `revoked_by_user`, its waiting tickets are cancelled, and a message says how many of each.
 
+## Signing in by
+
+`/authorize` is where you approve a client that signs in through the browser ([signing in a client through the browser](auth-user.md#signing-in-a-client-through-the-browser)). The page is not in the menu; the client names it. Without a session it sends you to sign in first and comes back.
+
+1. **Code from the terminal**: type the code the client shows, such as `WDJB-MJHT`; case and the dash do not matter. **Continue** looks it up. A code the farm does not know shows `No sign-in request has this code.`, and after five wrong codes in a minute the page refuses for the rest of the minute.
+2. The request: check that the terminal shows the same code. The page lists what the farm checked, the **Address** the request came from (with a note when it carried proxy headers that were ignored), when it was **Asked at**, and how long it **Expires in**, and, under "The client says, and the farm cannot check", the **Machine**, **Platform** and **by version**.
+   - A new client: **Token name**, filled with `by-` and the machine's name; the same rules as for **New token**.
+   - A client that already has a token on this farm: `Replaces the token by-laptop, with 1 active lease, which stays with the new token.` The new token keeps the name, so there is no name to enter. Below it, where the farm last saw that token used before this sign-in, for example `The farm last saw it used from 192.168.1.20, 3 min ago.`; in red, with `not the address this sign-in comes from: approve only if you know why.`, when the address differs, since someone with a stolen token could ask to replace it. It is a hint, not proof: whoever holds the token can use it once from their own address first.
+   - **The token expires** sets an expiry, as for **New token**. For a replacing sign-in it starts with the replaced token's expiry, ticked when it had one; untick it for none. When that date is less than a week away, the page says `The replaced token expires in 2 d, and the new one keeps that date: set a later one to renew it.` It goes once you pick another date.
+3. **Authorize** approves and **Deny** refuses. The page then says `Authorized. Go back to the terminal: by finishes signing in there.` or `Denied. The terminal says so and gets no token.` A taken name or an expiry the farm refuses shows its error, and you can correct it and try again.
+
+A code that has expired shows `This code expired. Run by login again for a new one.`, and one decided already says so; **Enter another code** starts over.
+
 ## Notifications
 
 The farm stores a notification when something needs the owner: a board in `error` or `tainted`, an `unreachable` board, with what to do for its interface (`hold BOOT and press reset on it` on native USB; on a UART bridge, release EN and GPIO0, then retry the board), a flash health warning or a worn-out flash, a lease that ended because its board was unplugged, replaced, failed or did not come back after a power cycle (one item for the lease, not a second one for the board's `error`), a long lease that expired or lost its board, a clock that did not synchronize, a full disk or a hot Raspberry Pi (the thresholds are in **Settings**, **Host health**), and a new boardyard release. For example `c6-a1b2c3: tainted, eFuse changed after a lease`.

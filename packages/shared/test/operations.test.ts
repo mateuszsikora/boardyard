@@ -65,12 +65,13 @@ describe("operation registry", () => {
       "rebaselineBoard",
       "cleanBoard",
       "flashTestBoard",
+      "startDeviceAuth",
       "createToken",
       "verifySlotPower",
       "resetPassword",
     ]);
     expect(by("with-idempotency-key")).toEqual(["createLease"]);
-    expect(by("safe")).toHaveLength(OPERATIONS.length - 15);
+    expect(by("safe")).toHaveLength(OPERATIONS.length - 16);
   });
 
   it("names the answer that means a resent release or cancel had already succeeded", () => {
@@ -104,7 +105,7 @@ describe("operation registry", () => {
     }
   });
 
-  it("has only the version, the health check, first run (with its restore) and sign-in as public routes (plan KTD13)", () => {
+  it("has only the version, the health check, first run (with its restore), sign-in and by login's start and poll as public routes (plan KTD13)", () => {
     expect(OPERATIONS.filter((o) => o.scope === "public").map((o) => o.path)).toEqual([
       "/api/version",
       "/healthz",
@@ -113,6 +114,8 @@ describe("operation registry", () => {
       `${API_BASE_PATH}/first-run/restore/preview`,
       `${API_BASE_PATH}/first-run/restore`,
       `${AUTH_BASE_PATH}/sign-in/email`,
+      `${API_BASE_PATH}/device-auth`,
+      `${API_BASE_PATH}/device-auth/token`,
     ]);
   });
 
@@ -147,6 +150,9 @@ describe("operation registry", () => {
       "getBoardSettings",
       "updateBoardSettings",
       "holdBoard",
+      "lookupDeviceAuth",
+      "approveDeviceAuth",
+      "denyDeviceAuth",
       "listTokens",
       "createToken",
       "revokeToken",

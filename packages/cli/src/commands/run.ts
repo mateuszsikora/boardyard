@@ -39,7 +39,9 @@ import {
   describePartition,
   imageBytes,
   type LocalImage,
-  loadImage,
+  loadImageWithParts,
+  type PartSpec,
+  parsePartSpec,
   partitionTableOf,
 } from "../image.ts";
 import { acquire, describeLease, releaseLease } from "../lease.ts";
@@ -47,13 +49,16 @@ import { captureText } from "../output.ts";
 import { describeFlash, flashImage } from "./flash.ts";
 import { resetBoard } from "./reset.ts";
 
-const HELP = `Usage: by run [selector] IMAGE [--capture DURATION] [--repeat N [--cold]] [--out DIR] [--json]
+const HELP = `Usage: by run [selector] [IMAGE] [--part OFFSET=FILE]... [--capture DURATION] [--repeat N [--cold]] [--out DIR] [--json]
 
 Lease a board, flash IMAGE onto it with a capture, print the capture, and release the lease. The lease is
 released however the command ends, also on Ctrl+C and SIGTERM. IMAGE is an ESP-IDF build directory (or its
 flasher_args.json) or a single .bin, as for by flash.
 
   --offset OFFSET     Flash offset of a single .bin (see by flash --help).
+  --part OFFSET=FILE  Also write the .bin FILE at OFFSET; repeat for each file. With --part alone, IMAGE may be
+                      left out: --part 0x0=bootloader.bin --part 0x8000=partition-table.bin --part 0x10000=app.bin.
+                      Only the files are uploaded, never the erased flash between them.
   --repeat N          Flash once, then reset and capture again, N captures in all, in the same lease (one
                       cleanup for all of them). Needs --capture. Only the first round is a first boot (NVS
                       initialised, PHY calibrated, file system formatted); later rounds are warm boots and
@@ -101,14 +106,16 @@ const RUN_OPTIONS = {
   ...SELECTOR_OPTIONS,
   ...CAPTURE_OPTIONS,
   offset: { type: "string" },
+  part: { type: "string", multiple: true },
   repeat: { type: "string" },
   cold: { type: "boolean" },
   out: { type: "string" },
 } as const;
 
 type Plan = {
-  path: string;
+  path: string | undefined;
   offset: string | undefined;
+  parts: PartSpec[];
   capture: CaptureRequest;
   repeat: number;
   cold: boolean;
@@ -132,12 +139,12 @@ type Images = {
  * an image without a partition table and cold uploads larger than the server accepts.
  */
 async function prepareImages(ctx: Context, plan: Plan): Promise<Images> {
-  const image = await loadImage(resolve(ctx.cwd, plan.path), plan.offset);
+  const image = await loadImageWithParts(ctx.cwd, plan.path, plan.offset, plan.parts);
   if (!plan.cold) return { image, first: image, erase: null, coldEnd: null };
   const table = partitionTableOf(image);
   if (table === null) {
     throw usage(
-      "--cold needs the image's partition table: pass the ESP-IDF build directory, or a merged image that contains the table at 0x8000.",
+      "--cold needs the image's partition table: pass the ESP-IDF build directory, a merged image that contains the table at 0x8000, or the table with --part.",
     );
   }
   const partitions = coldPartitions(table);
@@ -317,7 +324,10 @@ export const runCommand: Command = {
   parse(args) {
     const parsed = parseCommand(args, RUN_OPTIONS);
     const [path, ...rest] = parsed.positionals;
-    if (path === undefined) throw usage("by run needs an image: a build directory or a .bin.");
+    const parts = (parsed.values.part ?? []).map(parsePartSpec);
+    if (path === undefined && parts.length === 0) {
+      throw usage("by run needs an image: a build directory, a .bin, or --part OFFSET=FILE.");
+    }
     if (rest.length > 0) throw usage(`by run takes one image, not also ${rest[0]}.`);
     const wish = leaseWish(parsed.values);
     const capture = captureRequest(parsed.values);
@@ -327,6 +337,7 @@ export const runCommand: Command = {
     const plan: Plan = {
       path,
       offset: parsed.values.offset,
+      parts,
       capture,
       repeat,
       cold: parsed.values.cold === true,

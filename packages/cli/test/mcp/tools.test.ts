@@ -168,7 +168,7 @@ describe("by mcp: without a token", () => {
 describe("by mcp: a lease from acquire to release", () => {
   it("acquires, flashes with a capture, waits for a pattern, resets, reads from the cursor, and releases", async () => {
     const farm = await startFarm();
-    const { call } = await agent(farm);
+    const { call, fail } = await agent(farm);
     const boards = await call("list_boards", {}, z.object({ boards: z.array(z.unknown()) }));
     expect(boards.boards).toHaveLength(3);
 
@@ -182,6 +182,28 @@ describe("by mcp: a lease from acquire to release", () => {
       { offset: 0x10000, size: 4096, sha256: createHash("sha256").update(appImage()).digest("hex") },
     ]);
     expect(flash.capture?.log.format).toBe("lines");
+
+    // parts alone: each .bin at its own offset, in one upload.
+    const app = appFile();
+    const parted = await call(
+      "flash",
+      {
+        leaseId: lease.id,
+        parts: [
+          { offset: "0x10000", file: app },
+          { offset: "0x200000", file: app },
+        ],
+      },
+      FlashResultSchema,
+    );
+    expect(parted.written.map((region) => region.offset)).toEqual([0x10000, 0x200000]);
+    const both = await call(
+      "flash",
+      { leaseId: lease.id, image: app, offset: "0x20000", parts: [{ offset: "0x300000", file: app }] },
+      FlashResultSchema,
+    );
+    expect(both.written.map((region) => region.offset)).toEqual([0x20000, 0x300000]);
+    expect((await fail("flash", { leaseId: lease.id })).message).toContain("parts in by mcp");
 
     const booted = await call(
       "read_serial",

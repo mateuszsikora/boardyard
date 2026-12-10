@@ -266,7 +266,7 @@ A probe that fails lets the board registry fall back to generic-serial, so with 
 | `invalid_request` | `<file> starts with an Intel HEX record. Supply a raw binary.` | The first line starts with a colon followed by hex byte pairs with the declared record length, type 0 to 5 and a valid checksum. Only the first record is inspected. Applies even on eFuse-writable boards. |
 | `invalid_request` | `<file> at 0x<offset> exceeds the 32-bit flash address space.` | A part contains bytes above address `0xffffffff`. |
 | `invalid_request` | `<file> at 0x<offset> ends at 0x<end>, past the end of the board's <size> flash.` (`details`: `file`, `offset`, `end`, `flashSize`) | A part does not fit in the board's flash. |
-| `invalid_request` | `<file> at 0x<offset> shares a flash erase sector with <file> at 0x<offset>.` | Both parts touch the same 4 KiB sector, even if their byte ranges are disjoint. |
+| `invalid_request` | `<file> at 0x<offset> shares a flash erase sector with <file> at 0x<offset>.` | Both parts touch the same 4 KiB sector (`FLASH_SECTOR_BYTES` of `@boardyard/shared`), even if their byte ranges are disjoint. |
 | `image_rejected`, reason `flash_encryption` | `flasher_args.json marks <file> as encrypted: the build enables flash encryption, which burns eFuses.`, or `flasher_args.json asks esptool to encrypt: …` for `--encrypt` alone (`details`: `file`) | An entry marked `encrypted`, or `--encrypt` in `write_flash_args`. Not checked when `efuseWritable`. |
 | `image_rejected`, reason `secure_boot` | `<file> ends in a Secure Boot v2 signature block: the build enables secure boot, which burns eFuses.` (`details`: `file`) | `hasSecureBootV2Signature` holds for a part. Not checked when `efuseWritable`. |
 

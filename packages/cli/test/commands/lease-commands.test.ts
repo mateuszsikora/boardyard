@@ -70,6 +70,40 @@ describe("the lease commands", () => {
     expect(LeaseSchema.parse(JSON.parse(again.stdout)).id).toBe(lease.id);
   });
 
+  it("flash writes --part files without IMAGE, and with a .bin IMAGE at its --offset", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    const app = appFile();
+
+    const parted = await by(farm, [
+      "flash",
+      lease.id,
+      "--part",
+      `0x10000=${app}`,
+      "--part",
+      `0x200000=${app}`,
+      "--json",
+    ]);
+    expect(parted.code).toBe(0);
+    expect(parted.stderr).toContain(`Flashing ${app} at 0x10000, ${app} at 0x200000 onto lease ${lease.id}…`);
+    expect(FlashResultSchema.parse(JSON.parse(parted.stdout)).written.map((region) => region.offset)).toEqual([
+      0x10000, 0x200000,
+    ]);
+
+    const both = await by(farm, ["flash", lease.id, app, "--offset", "0x20000", "--part", `0x300000=${app}`, "--json"]);
+    expect(both.code).toBe(0);
+    expect(FlashResultSchema.parse(JSON.parse(both.stdout)).written.map((region) => region.offset)).toEqual([
+      0x20000, 0x300000,
+    ]);
+
+    const none = await by(farm, ["flash", lease.id]);
+    expect(none.code).toBe(2);
+    expect(none.stderr).toContain(
+      "by flash needs a lease ID and an image: a build directory, a .bin, or --part OFFSET=FILE.",
+    );
+    expect(none.requests).toEqual([]);
+  });
+
   it("exits 5 when an already released lease is no longer in the lease list", async () => {
     const farm = await startFarm();
     const lease = await farm.lease("alice", { chip: "esp32" });

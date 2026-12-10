@@ -2,7 +2,6 @@
 // lease, named with `board` when the lease holds several. Each answer carries the board's log cursor, from which
 // read_serial continues. Documented in docs/features/mcp-user.md.
 
-import { resolve } from "node:path";
 import {
   BoardParamSchema,
   CAPTURE_RULES,
@@ -11,6 +10,7 @@ import {
   LeaseIdSchema,
   PowerRequestSchema,
   PowerResultSchema,
+  parseFlashOffset,
   ResetRequestSchema,
   ResetResultSchema,
   refineCaptureOptions,
@@ -18,7 +18,7 @@ import {
 import { z } from "zod";
 import { flashImage } from "../../commands/flash.ts";
 import { resetBoard } from "../../commands/reset.ts";
-import { loadImage } from "../../image.ts";
+import { loadImageWithParts } from "../../image.ts";
 import { CHANGES, defineTool, type Tool } from "./tool.ts";
 
 const CAPTURE =
@@ -27,27 +27,47 @@ const CAPTURE =
 export const boardTools: Tool[] = [
   defineTool({
     name: "flash",
-    description: `Flash an image onto the leased board on the server, verify it, and reset the board. \`image\` is a path on this machine: an ESP-IDF build directory (or its flasher_args.json), or a single .bin. A .bin goes to \`offset\`; without it, an application image goes to 0x10000 and a merged image (bootloader first) to 0x0. The answer's \`written\` lists each region with the SHA-256 of what was written. ${CAPTURE}`,
+    description: `Flash an image onto the leased board on the server, verify it, and reset the board. \`image\` is a path on this machine: an ESP-IDF build directory (or its flasher_args.json), or a single .bin. A .bin goes to \`offset\`; without it, an application image goes to 0x10000 and a merged image (bootloader first) to 0x0. \`parts\` adds .bin files, each at its own offset, and can stand alone without \`image\`; only the files are uploaded, never the erased flash between them. The answer's \`written\` lists each region with the SHA-256 of what was written. ${CAPTURE}`,
     input: z
       .strictObject({
         leaseId: LeaseIdSchema,
         image: z
           .string()
           .min(1)
-          .describe("Path of the image on this machine: a build directory, its flasher_args.json, or a .bin."),
+          .optional()
+          .describe(
+            "Path of the image on this machine: a build directory, its flasher_args.json, or a .bin. Needed unless parts is given.",
+          ),
         offset: z
           .string()
           .optional()
           .describe("Flash offset of a single .bin, decimal or 0x hexadecimal, e.g. 0x10000."),
+        parts: z
+          .array(
+            z.strictObject({
+              offset: z.string().describe("Flash offset, decimal or 0x hexadecimal, e.g. 0x610000."),
+              file: z
+                .string()
+                .min(1)
+                .describe(
+                  "Path of the .bin on this machine, relative to the MCP server's working directory; ~ is not expanded.",
+                ),
+            }),
+          )
+          .optional()
+          .describe(
+            "More .bin files to write, each at its offset, e.g. [{offset: '0x610000', file: 'data.bin'}]; parts must not share a 4 KB flash sector.",
+          ),
         board: BoardParamSchema,
         ...captureShape("json"),
       })
       .superRefine(refineCaptureOptions, CAPTURE_RULES),
     output: FlashResultSchema,
     annotations: { ...CHANGES, destructiveHint: true },
-    run: async ({ leaseId, image: path, offset, board, ...capture }, { session }) => {
+    run: async ({ leaseId, image: path, offset, parts, board, ...capture }, { session }) => {
       const ctx = session.ctx;
-      const image = await loadImage(resolve(ctx.cwd, path), offset);
+      const specs = (parts ?? []).map((part) => ({ offset: parseFlashOffset(part.offset.trim()), path: part.file }));
+      const image = await loadImageWithParts(ctx.cwd, path, offset, specs);
       return flashImage(ctx, leaseId, image, capture, board);
     },
   }),

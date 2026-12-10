@@ -46,7 +46,12 @@ export const boardTools: Tool[] = [
           .array(
             z.strictObject({
               offset: z.string().describe("Flash offset, decimal or 0x hexadecimal, e.g. 0x610000."),
-              file: z.string().min(1).describe("Path of the .bin on this machine."),
+              file: z
+                .string()
+                .min(1)
+                .describe(
+                  "Path of the .bin on this machine, relative to the MCP server's working directory; ~ is not expanded.",
+                ),
             }),
           )
           .optional()

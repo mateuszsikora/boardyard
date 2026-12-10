@@ -1,6 +1,6 @@
 # Install guide
 
-For the owner who runs a boardyard farm: installing it on a Raspberry Pi (or another Linux host) as a Docker container, updating it, and what the image and the reference `docker-compose.yml` contain. Building and releasing the image is in [the development guide](development.md#releases).
+For the owner who runs a boardyard farm: installing it on a Raspberry Pi (or another Linux host) as a Docker container, updating it, and what the image and the reference `docker-compose.yml` contain. Building and releasing the image is in [the development guide](development.md#releases). The whole path from an empty Pi to an agent that uses the farm, the CLI and its token included, is in [getting started](getting-started.md).
 
 ## What you need
 

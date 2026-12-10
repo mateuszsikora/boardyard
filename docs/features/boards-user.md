@@ -99,6 +99,13 @@ The octal PSRAM pins of an ESP32-S3 are allowed once the idle firmware's self-te
 
 Settings belong to the board, so they follow its fingerprint: a board moved to another slot keeps them. A board whose fingerprint is bound to its slot (a generic-serial device without a unique USB serial) keeps them only in that slot; moved, it is a new board with the defaults.
 
+### Describing a board for agents
+
+The farm reads the chip, its revision and features, the flash and the interfaces itself (`hardware` and `interfaces` in `GET /boards`), but not the dev board around the chip: an agent cannot tell a bare DevKit from a board with a display, or which of two ESP32-S3 boards has octal PSRAM, unless the tags and the note say so. Agents choose boards by tag and read the note in `by boards --json`, so describe each board there:
+
+- Tags for what an agent selects by, in lowercase: the board's model (`waveshare-s3-touch-lcd-4b`, `lolin32`), what is on it or wired to it (`lcd`, `touch`, `camera`, `sd`, `audio-codec`, `tca9554@i2c`, `bme280@i2c`), and the PSRAM when it matters (`octal-psram`, `quad-psram`; the self-test adds `psram` by itself).
+- The note for the rest, in a sentence or two: the model with its maker, the flash and PSRAM sizes, what is wired to which pins, and anything unusual, for example `ESP32-S3 board with an SPI LCD on GPIO10 to GPIO14 and a TCA9554 I/O expander on I2C (SDA GPIO8, SCL GPIO9); 16 MB flash, 8 MB octal PSRAM.`
+
 ## ESP flash images
 
 Flash a leased board with `POST /api/v1/leases/<id>/flash` ([the API](api-user.md#flash-reset-and-the-serial-log)). Name the files of a build directory by their path inside it: a name in the upload or in `flasher_args.json` that is absolute (`/data/auth-secret`) or contains `..` is refused, so an upload can only flash its own files. Supply raw binary data for a single image and for each file listed in an ESP-IDF build. The driver rejects files whose first line has Intel HEX record framing and a valid checksum, since esptool can take addresses from those records. Each build part must occupy separate 4 KiB erase sectors. The last byte of every part must fit within the 32-bit flash address range even when the board’s flash size is unknown. Unless the board has `efuse_writable`, the driver rejects images with a Secure Boot v2 signature block in any of the three slots in the final 4096 bytes, including files signed without padding.

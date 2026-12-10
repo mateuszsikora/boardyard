@@ -27,7 +27,7 @@ export type ConfigInput = {
 export type Settings = {
   /** The server's base URL, e.g. `http://boardyard.local/`. */
   server: URL;
-  /** The bearer token; null when none was found, and the server then answers `unauthorized`. */
+  /** The bearer token; null when none was found, and the client then refuses every request but the version check. */
   token: string | null;
   /** Where each value came from, for messages. */
   sources: { server: Source; token: Source | null };

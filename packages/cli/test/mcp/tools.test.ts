@@ -46,7 +46,7 @@ async function until<T>(check: () => Promise<T | undefined> | T | undefined, tim
 }
 
 /** An agent connected to a new `by mcp` of the token `as`, with what the server wrote to stderr. */
-async function agent(farm: Farm, as = "alice", fetch?: FetchLike) {
+async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike) {
   const notes: string[] = [];
   const controller = new AbortController();
   const ctx: Context = {
@@ -149,6 +149,19 @@ describe("by mcp: the tool list", () => {
     expect(unknown.code).toBe("invalid_request");
     const pattern = await fail("read_serial", { leaseId: "l_1", since: "c_1", untilPattern: "(" });
     expect(pattern.message).toContain("untilPattern is not a regular expression");
+  });
+});
+
+describe("by mcp: without a token", () => {
+  it("answers a tool call that needs the farm with unauthorized, sending nothing", async () => {
+    const farm = await startFarm();
+    const { fail } = await agent(farm, null);
+    const error = await fail("list_boards", {});
+    expect(error.code).toBe("unauthorized");
+    expect(error.message).toBe(
+      `by has no token for the farm at ${new URL(farm.server.url).origin}, and the farm answers only with one.`,
+    );
+    expect(error.hint).toContain("Tokens, New token");
   });
 });
 

@@ -31,25 +31,24 @@ The farm is one Docker container on the Pi, with SQLite on a data volume. It is 
 
 ## Quick start
 
+[Getting started](docs/guides/getting-started.md) walks through every step below, from an empty Raspberry Pi to an agent that uses the farm.
+
 ### Run the farm
 
 On a Raspberry Pi 4 (or another 64-bit Linux host) with Docker and its Compose plugin:
 
 1. Name the host `boardyard`, so the farm is reachable as `boardyard.local` (with Avahi, as Raspberry Pi OS has).
 2. Download `docker-compose.yml` from a GitHub Release, check it against the release's `SHA256SUMS` as [the install guide](docs/guides/install.md#installing) shows, and start it with `docker compose up -d`.
-3. Open `http://boardyard.local`, create the owner account, and create a token for each agent.
+3. Open `http://boardyard.local` and create the owner account.
 4. Plug in boards.
 
 The [install guide](docs/guides/install.md) has the details, including two host services (ModemManager and brltty) that must not claim the serial ports.
 
 ### Use it from an agent or a script
 
-Install `by` with `npm install -g boardyard` (Node.js 24), or take the standalone binary for Linux, macOS or Windows from the release. Point `by` at the farm:
+Install `by` of the farm's version with `npm install -g boardyard@<version>` (Node.js 24), or take the standalone binary for Linux, macOS or Windows from the release. Point `by` at the farm: in the web UI, **Tokens**, **New token** creates a token and shows a command that saves it, with the farm's address, in `~/.config/boardyard/config.toml`; run that command on your machine (on Windows, set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN` instead). Then:
 
 ```bash
-export BOARDYARD_SERVER=boardyard.local   # the default; set the Pi's address when mDNS does not reach it
-export BOARDYARD_TOKEN=<token>
-
 by boards                                              # what is plugged in, and what is free
 by run --chip esp32 build/ --capture 10s               # lease, flash, print the boot output, release
 by exec --chip esp32 -- esptool --port '$BY_PORT' chip-id   # your own command against the board's port
@@ -58,7 +57,7 @@ by exec --chip esp32 -- esptool --port '$BY_PORT' chip-id   # your own command a
 For an agent, register the MCP server, for example with Claude Code:
 
 ```bash
-claude mcp add boardyard -e BOARDYARD_SERVER=boardyard.local -e BOARDYARD_TOKEN=<token> -- by mcp
+claude mcp add boardyard -- by mcp
 ```
 
 and give it [the agent instructions](docs/guides/agent-instructions.md): `by skill install` installs a skill that tells the agent to run `by guide`, which prints the instructions of the installed `by`; or paste them into its `CLAUDE.md` or `AGENTS.md`.
@@ -70,7 +69,8 @@ The reference farm is a Raspberry Pi 4 with Raspberry Pi OS Lite 64-bit and a TP
 ## Documentation
 
 - [Specification](docs/spec.md): what boardyard is for and what v1 does, and how it compares with labgrid, Jumpstarter and PlatformIO Remote.
-- [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi; start here to set up a farm.
+- [Getting started](docs/guides/getting-started.md): from an empty Raspberry Pi to an agent that uses the farm, step by step; start here.
+- [Install guide](docs/guides/install.md): running the farm as a Docker container on a Raspberry Pi, updating it, and what the image contains.
 - [Host setup](docs/guides/host-setup.md): optional hardening of the Raspberry Pi (watchdog, `/data` on an SSD, read-only root), and patched usb-serial drivers for boards on a CH340 at high baud rates.
 - [The `by` CLI](docs/features/cli-user.md) and [the MCP server](docs/features/mcp-user.md): what agents and scripts use.
 - [Agent instructions](docs/guides/agent-instructions.md): what an agent using the farm should know, which `by guide` prints and `by skill install` makes a skill of, or to paste into its `CLAUDE.md`.

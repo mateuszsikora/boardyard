@@ -82,3 +82,17 @@ export const TokenRevokedSchema = z
   })
   .meta({ id: "TokenRevoked" });
 export type TokenRevoked = z.infer<typeof TokenRevokedSchema>;
+
+/** Query of `DELETE /api/v1/token`, a token revoking itself (`by logout`). */
+export const TokenRevokeOwnQuerySchema = z
+  .strictObject({
+    force: z
+      .enum(["true", "false"])
+      .transform((value) => value === "true")
+      .pipe(z.boolean())
+      .optional()
+      .describe(
+        "true: end the token's active leases and cancel its queued tickets with it. Without it, a token that holds any is refused with token_in_use.",
+      ),
+  })
+  .meta({ id: "TokenRevokeOwnQuery" });

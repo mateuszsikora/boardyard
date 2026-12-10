@@ -130,6 +130,41 @@ function decided(kind: State["kind"]): BoardyardError {
   });
 }
 
+/** Why the token of an approved request could not be made (`sign_in_failed`): its `reason` values. */
+export type SignInFailure = "name_taken" | "expiry_passed";
+
+function signInFailed(reason: SignInFailure, cause: string, hint: string): BoardyardError {
+  return new BoardyardError("sign_in_failed", {
+    message: `The farm approved the sign-in but could not create the token: ${cause}.`,
+    reason,
+    hint,
+  });
+}
+
+/**
+ * What a poll throws when creating the approved token failed: `sign_in_failed` for a name another token took since
+ * the approval and for an expiry that passed; any other failure as it is, and the next poll tries again.
+ */
+function issueFailure(error: unknown, name: string): unknown {
+  if (!(error instanceof BoardyardError) || error.code !== "invalid_request") return error;
+  const field = error.details?.field;
+  if (field === "name") {
+    return signInFailed(
+      "name_taken",
+      `another token is named ${name} now`,
+      `Run by login again and give the token another name on the Authorize page, or revoke the token ${name} first (Tokens).`,
+    );
+  }
+  if (field === "expiresAt") {
+    return signInFailed(
+      "expiry_passed",
+      error.message.replace(/\.$/, ""),
+      "Run by login again; the owner can set a later expiry on the Authorize page.",
+    );
+  }
+  return error;
+}
+
 function unknownCode(): BoardyardError {
   return new BoardyardError("not_found", {
     message: "No sign-in request has this code.",
@@ -229,8 +264,8 @@ export class DeviceAuthService {
 
   /**
    * Where the request of `deviceCode` stands. The first poll after the approval creates the token (or replaces the
-   * key), and a repeat within DEVICE_AUTH_LIMITS.reissueMs gets the same answer; a failure to create it is thrown,
-   * and the next poll tries again. `not_found` for a code the server does not know (any more).
+   * key), and a repeat within DEVICE_AUTH_LIMITS.reissueMs gets the same answer; a failure to create it is thrown
+   * (`sign_in_failed` for a name taken or an expiry passed since the approval), and the next poll tries again. `not_found` for a code the server does not know (any more).
    */
   async poll(deviceCode: string): Promise<DeviceAuthPoll> {
     const now = this.#clock.monotonic();
@@ -271,11 +306,11 @@ export class DeviceAuthService {
         if (state.expiresAt !== null && state.expiresAt <= this.#clock.now()) {
           // The expiry approved (the replaced token's, kept) passed before the poll: make nothing, once, and say so.
           entry.state = { kind: "expired" };
-          throw new BoardyardError("invalid_request", {
-            message: `The token was to stop working at ${state.expiresAt.toISOString()}, which has passed, so no token was made.`,
-            hint: "Run by login again; the owner can set a later expiry on the Authorize page.",
-            reason: "expired",
-          });
+          throw signInFailed(
+            "expiry_passed",
+            `the token was to stop working at ${state.expiresAt.toISOString()}, which has passed`,
+            "Run by login again; the owner can set a later expiry on the Authorize page.",
+          );
         }
         const done = this.#issue(entry, state);
         entry.state = { kind: "issuing", done };
@@ -285,7 +320,7 @@ export class DeviceAuthService {
           return answer;
         } catch (error) {
           if (entry.state.kind === "issuing") entry.state = state;
-          throw error;
+          throw issueFailure(error, state.name);
         }
       }
     }

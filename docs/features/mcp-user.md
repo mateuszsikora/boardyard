@@ -79,6 +79,12 @@ idf.py -p rfc2217://localhost:<port> monitor
 
 Calling `open_tunnel` again for the same board returns the same URL; naming another `port` then fails with `invalid_request` until `close_tunnel`. The port closes with `close_tunnel`, `release`, the end of the lease, or the end of the MCP server. Tunnel drops, reconnects and the end of the lease are noted on the MCP server's stderr; what the tunnel does meanwhile is in [the serial tunnel](tunnel-user.md).
 
+## Signing in again while it runs
+
+When `by mcp` read its token from `~/.config/boardyard/config.toml`, a `by login` on the same machine while it runs does not stop it. The sign-in replaces the token: the farm refuses the old one from then on and closes its event streams and tunnels with `4401`. On the first `unauthorized`, `by mcp` reads the file again and, when it holds another token, sends that one request again with it; an event stream an `acquire` or `wait_ticket` waits on, and a tunnel `open_tunnel` opened, reconnect with it, the tunnel on the same local port (`esptool` sees a short gap). Only the request that was refused is sent again, never a whole tool, so an `acquire` that already queued finishes with the same ticket and never leases twice. The leases stay, since they belong to the token's name, which the new token keeps.
+
+With a token from `BOARDYARD_TOKEN` or `--token` (for example in the MCP configuration), there is no file to read: every call answers `unauthorized` until the host restarts `by mcp` with the new token. A token the farm refused for good (revoked or expired) answers `unauthorized` with the hint `The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login`.
+
 ## Errors
 
 A failed tool call is an MCP tool result with `isError: true` whose text is the API's error body:
@@ -87,7 +93,7 @@ A failed tool call is an MCP tool result with `isError: true` whose text is the 
 {"error": {"code": "lease_ended", "message": "The lease has ended: revoked_by_user.", "reason": "revoked_by_user", "retryable": false, "hint": "A lease never comes back; request a new one. reason says why it ended.", "details": {"end": {…}}}}
 ```
 
-Do not repeat a call whose error has `retryable: false`: `lease_ended` with reason `revoked_by_user` (the owner took the board back) or `tainted` will fail again. `no_matching_board` carries in `details` the chips, families, tags and interfaces that exist and the closest boards with why each does not match. Arguments that do not fit the tool's schema answer `invalid_request` with the fields named in `message` and `details.issues`, and so does an unknown tool. Without a token, every tool that needs the farm answers `unauthorized` with `by has no token for the farm at <origin>, and the farm answers only with one.`, before anything is sent; the user has to save a token for `by` ([point `by` at the farm](cli-user.md#point-by-at-the-farm)). The codes are listed in [the API technical document](api-technical.md#failure-modes).
+Do not repeat a call whose error has `retryable: false`: `lease_ended` with reason `revoked_by_user` (the owner took the board back) or `tainted` will fail again. `no_matching_board` carries in `details` the chips, families, tags and interfaces that exist and the closest boards with why each does not match. Arguments that do not fit the tool's schema answer `invalid_request` with the fields named in `message` and `details.issues`, and so does an unknown tool. Without a token, every tool that needs the farm answers `unauthorized` with `by has no token for the farm at <origin>, and the farm answers only with one.`, before anything is sent, with the hint `Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a token from the farm's web UI (Tokens).`; the user has to sign in ([`by login`](cli-user.md#sign-in-with-by-login)). The agent never runs `by login` itself, which waits up to ten minutes for the owner, nor `by logout`. The codes are listed in [the API technical document](api-technical.md#failure-modes).
 
 ## See also
 

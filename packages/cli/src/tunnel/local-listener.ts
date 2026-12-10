@@ -133,6 +133,7 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
           socket.destroy();
           end(error);
         },
+        refreshToken: () => client.refreshToken(),
         ...options.pipe,
       });
       const current = { socket, pipe };

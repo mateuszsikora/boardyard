@@ -119,6 +119,13 @@ describe("operation registry", () => {
     ]);
   });
 
+  it("lets a token revoke itself on an agent route that a repeat may resend (by logout)", () => {
+    const own = getOperation("revokeOwnToken");
+    expect(own).toMatchObject({ method: "DELETE", path: `${API_BASE_PATH}/token`, scope: "agent", resend: "safe" });
+    // A repeat after the first one succeeded finds no token: unauthorized, which carries no reason to match.
+    expect(own.doneAnswer).toBeUndefined();
+  });
+
   it("lists the owner routes, which agent tokens never reach", () => {
     expect(OPERATIONS.filter((o) => o.scope === "owner").map((o) => o.id)).toEqual([
       "signOut",

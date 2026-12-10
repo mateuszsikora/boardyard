@@ -679,6 +679,17 @@ export const OPERATIONS = [
     summary: "Revoke an agent token: end its leases and tickets and close its WebSockets",
   },
   {
+    id: "revokeOwnToken",
+    transport: "http",
+    method: "DELETE",
+    path: api("/token"),
+    scope: "agent",
+    resend: "safe",
+    perBoard: false,
+    summary:
+      "Revoke the token of this request (by logout): refused while it holds leases or queued tickets, unless force=true ends them",
+  },
+  {
     id: "listSlots",
     transport: "http",
     method: "GET",

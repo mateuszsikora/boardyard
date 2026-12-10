@@ -33,6 +33,14 @@ describe("error table", () => {
     expect(exitCodeFor("invalid_request")).toBe(2);
   });
 
+  it("gives the sign-in and sign-out refusals exit 1 and HTTP 409, not a usage error", () => {
+    for (const code of ["token_in_use", "sign_in_failed"] as const) {
+      expect(exitCodeFor(code)).toBe(EXIT_CODES.error);
+      expect(ERRORS[code].status).toBe(409);
+      expect(ERRORS[code].retryable).toBe(false);
+    }
+  });
+
   it("contains the codes of the spec and of plan KTD17", () => {
     const required = [
       "unauthorized",

@@ -36,6 +36,11 @@ export type PipeOptions = {
   onEnd: (error: BoardyardError) => void;
   /** Called on every open WebSocket before anything else is sent, with a way to send on it. */
   onOpen?: (send: (bytes: Uint8Array) => void) => void;
+  /**
+   * Reads the token again after the server refused it (Client.refreshToken): true when another token was found, and
+   * the pipe then reconnects with it instead of ending. Only `by mcp` finds one (docs/decisions/cli.md).
+   */
+  refreshToken?: () => Promise<boolean>;
   /** Answer the local client while disconnected (true for a TCP client; `by monitor` has no client to answer). */
   answerLocally?: boolean;
   delays?: readonly number[];
@@ -205,6 +210,7 @@ export class WsPipe {
             })
           : new BoardyardError(code, { status, ...(reason === undefined ? {} : { reason }) });
       if (error.retryable || status >= 500) this.#lost(`refused: ${code ?? `HTTP ${status}`}`);
+      else if (code === "unauthorized" && this.#options.refreshToken !== undefined) this.#reauthorize(error);
       else this.#end(error);
     });
     socket.on("open", () => {
@@ -299,6 +305,16 @@ export class WsPipe {
     this.#failures++;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.#connect(), delay);
+  }
+
+  /** After the server refused the token: reconnects when another token is found, else ends with `error`. */
+  #reauthorize(error: BoardyardError): void {
+    const refresh = this.#options.refreshToken ?? (() => Promise.resolve(false));
+    void refresh().then((found) => {
+      if (this.#state === "closed") return;
+      if (found) this.#lost("refused: the token was replaced");
+      else this.#end(error);
+    });
   }
 
   /** The end of a gap notice: what happens to the local client's bytes until the tunnel is open. */

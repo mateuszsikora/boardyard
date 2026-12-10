@@ -191,3 +191,19 @@ Status: decided (#141)
 `originGuard` requires a same-origin `Origin` on every public POST, against CSRF on sign-in and first run. `by` sends the start and the poll of a sign-in through the browser without one, as a CLI does, so these two routes need none when the request has none: they read no cookie and act on nobody's session. A request with a foreign `Origin` comes from another site's page in a browser and is still refused, so such a page cannot start sign-ins from the owner's machine and fill its address's five waiting requests.
 
 **Rejected:** exempting the two routes from the check altogether, because a foreign `Origin` is never `by`'s. **Rejected:** a custom header for `by` to send, because a missing `Origin` already tells a non-browser client apart, and browsers send `Origin` on every POST.
+
+## A token can revoke itself, and refuses while it holds leases unless forced
+
+Status: decided
+
+`DELETE /api/v1/token` (`revokeOwnToken`, agent scope) revokes the token of the request, for `by logout`. It ends the token as the owner's revocation does, in one lease engine command, but without `?force=true` it refuses while the token's name holds an active lease or a queued ticket, with the new code `token_in_use` (409, exit 1) and the IDs in `details.leases` and `details.tickets`; the check runs inside the same transaction that would end them, so a lease granted meanwhile cannot slip through. Signing out by habit should not end the leases of an agent still at work; `--force` says the user means it. Only a `token` principal may call it: the owner's session and the admin socket revoke tokens by ID. A repeat after a success is `unauthorized`, since the token is gone, so the route has no done answer.
+
+**Rejected:** `invalid_request` for the refusal, because it is not a malformed request and it would exit 2 (usage). **Rejected:** letting the owner's session call it, because a session has no token of its own to revoke.
+
+## A sign-in whose approved token cannot be made answers sign_in_failed
+
+Status: decided
+
+When the poll after an approval cannot make the token, it answers the new code `sign_in_failed` (409, exit 1) with the message `The farm approved the sign-in but could not create the token: <why>.` and a `reason` a client can tell apart without reading the message: `name_taken`, when another token took the approved name since, and `expiry_passed`, when the approved expiry (a replaced token's, kept) passed before the poll. Before, these were `invalid_request`, which a client reports as its own usage error and `by` exits 2 for; wrapping them on the server gives every client the same message and exit 1. `by login` uses the same code, with the reasons `denied` and `expired`, for a request the owner denied or nobody approved in time. Other failures (no owner, a database error) are thrown as they are, and the next poll tries again.
+
+**Rejected:** an error per cause, because a client handles all of them alike: say why and sign in again. **Rejected:** wrapping in the client, because a client that is not `by` would still get `invalid_request`.

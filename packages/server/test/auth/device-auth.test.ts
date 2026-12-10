@@ -177,6 +177,22 @@ describe("sign-in of by through the browser", () => {
     expect(await polled(server, deviceCode)).toMatchObject({ status: "approved", name: "by-laptop-2" });
   });
 
+  it("answers sign_in_failed when another token took the approved name before the poll", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const { userCode, deviceCode } = await start(server);
+    await decided(server, cookie, "approve", { userCode, name: "by-laptop" });
+    await createToken(server, cookie, "by-laptop");
+    const failed = await poll(server, deviceCode);
+    expect(failed.status).toBe(409);
+    expect(errorOf(failed)).toMatchObject({
+      code: "sign_in_failed",
+      reason: "name_taken",
+      message: "The farm approved the sign-in but could not create the token: another token is named by-laptop now.",
+    });
+    expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toHaveLength(1);
+  });
+
   it("replaces the token the request was sent with: the new key keeps its name and leases", async () => {
     const { server } = await authServer();
     insertBoard(server.repo, { id: "c6-aaaaaa", port: 1 });
@@ -397,10 +413,12 @@ describe("sign-in of by through the browser: edges", () => {
     const started = await start(server, { token: (created.body as { key: string }).key });
     await decided(server, cookie, "approve", { userCode: started.userCode });
     clock.advance(6 * 60_000);
-    expect(errorOf(await poll(server, started.deviceCode))).toMatchObject({
-      code: "invalid_request",
-      reason: "expired",
-      message: `The token was to stop working at ${new Date(expiresAt).toISOString()}, which has passed, so no token was made.`,
+    const failed = await poll(server, started.deviceCode);
+    expect(failed.status).toBe(409);
+    expect(errorOf(failed)).toMatchObject({
+      code: "sign_in_failed",
+      reason: "expiry_passed",
+      message: `The farm approved the sign-in but could not create the token: the token was to stop working at ${new Date(expiresAt).toISOString()}, which has passed.`,
     });
     expect(await polled(server, started.deviceCode)).toEqual({ status: "expired" });
     expect(TokenListSchema.parse((await call(server, "/api/v1/tokens", { cookie })).body).tokens).toEqual([]);

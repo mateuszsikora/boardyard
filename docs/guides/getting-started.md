@@ -1,6 +1,6 @@
 # Getting started
 
-For a person setting up boardyard from nothing: the farm on a Raspberry Pi, the `by` CLI on the machine where you or your coding agent work, and the token that connects the two. Each step links to the document with the details; at the end, `by guide` takes over and explains how to use the farm.
+For a person setting up boardyard from nothing: the farm on a Raspberry Pi, the `by` CLI on the machine where you or your coding agent work, and the sign-in that connects the two. Each step links to the document with the details; at the end, `by guide` takes over and explains how to use the farm.
 
 ## 1. Run the farm
 
@@ -29,17 +29,26 @@ npm install -g boardyard@<server version>   # Node.js 24 or later; versions from
 
 Without Node.js, take the standalone binary for your system from the same GitHub Release ([the CLI](../features/cli-user.md)). A `by` outside the range of clients the server supports stops every command with exit 7 and names the version to install.
 
-## 4. Point `by` at the farm
+## 4. Sign in
 
-In the web UI, open **Tokens** and click **New token**. Enter a name for the machine or agent, for example `laptop-claude`, and click **Create token**. The dialog shows the token once and, under it, a command; click **Copy the command** and run it in a shell on the machine from step 3. It writes the farm's address and the token to `~/.config/boardyard/config.toml`, readable only by you, where every later `by` command finds them ([agent tokens](../features/auth-user.md#agent-tokens)). The command is for a POSIX shell (Linux, macOS, WSL); on Windows, write its two lines, `server = "…"` and `token = "…"`, to `%USERPROFILE%\.config\boardyard\config.toml` yourself, or set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN`. Tick **I have saved the token** and close the dialog.
+On the machine from step 3, run:
+
+```bash
+by login boardyard.local
+```
+
+It prints a code and the page `http://boardyard.local/authorize`; press Enter to open the page in the browser, or open it on any device. Sign in to the web UI if it asks, enter the code, check that the machine named is yours, and click **Authorize**. `by` saves the farm's address and the new token in `~/.config/boardyard/config.toml`, readable only by you, where every later `by` command finds them ([`by login`](../features/cli-user.md#sign-in-with-by-login)). Signing in again later on the same machine replaces the token and keeps its leases; `by logout` revokes it.
 
 Until this is done, every `by` command that needs the farm stops with:
 
 ```text
 by: by has no token for the farm at http://boardyard.local, and the farm answers only with one.
+hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a token from the farm's web UI (Tokens).
 ```
 
-The command saves the address you opened the web UI by, or, when that was `localhost` or `127.0.0.1` (through an SSH tunnel, for example), the farm's `.local` name. If this machine reaches the farm by another one (for example its IP address, when `.local` names do not resolve here), change `server` in the file ([point `by` at the farm](../features/cli-user.md#point-by-at-the-farm)).
+The token belongs to the address you signed in with. If this machine reaches the farm by another one (for example its IP address, when `.local` names do not resolve here), give that one to `by login`. Behind a reverse proxy, list the proxy in `BOARDYARD_TRUSTED_PROXY` on the farm, so the Authorize page shows the machine's address and not the proxy's ([authentication](../features/auth-user.md)).
+
+For CI, or a machine where nobody can open the page: in the web UI, open **Tokens** and click **New token**, enter a name, for example `ci-runner`, and click **Create token**. The dialog shows the token once and a command that writes the same file; on Windows, or in CI, set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN` instead ([agent tokens](../features/auth-user.md#agent-tokens)).
 
 ## 5. Check
 

@@ -1,8 +1,10 @@
 // What every `by` command gets (plan U17): the client, the output, and the signal that Ctrl+C or SIGTERM aborts;
-// a command that needs no server gets only the output, the signal and the directories.
+// a command that needs no server gets only the output, the signal and the directories, and `by login` and
+// `by logout`, which choose the server and token themselves, get what they need to make their own client.
 // Documented in docs/features/cli-technical.md.
 
 import type { Client } from "./client.ts";
+import type { TokenSource } from "./config.ts";
 import type { Output } from "./output.ts";
 
 export type Context = {
@@ -63,13 +65,44 @@ export type LocalContext = {
   home: string;
 };
 
+/** What `by login` uses of the terminal; tests pass their own. */
+export type Terminal = {
+  /** True when stdin and stderr are a terminal: only then may `by login` ask anything (docs/decisions/cli.md). */
+  interactive: boolean;
+  /** True when a browser opened here would show on the user's screen: not over SSH without a display. */
+  display: boolean;
+  /** Writes `question` on stderr and resolves with the line typed, trimmed. */
+  ask: (question: string, signal: AbortSignal) => Promise<string>;
+  /** Resolves when Enter is pressed; never settles while `signal` is not aborted otherwise. */
+  enter: (signal: AbortSignal) => Promise<void>;
+  /** Opens `url` in the default browser; false when that failed. */
+  open: (url: string) => Promise<boolean>;
+};
+
+/** What `by login` and `by logout` get: no client, since they choose the server and token themselves. */
+export type AccountContext = LocalContext & {
+  env: Readonly<Record<string, string | undefined>>;
+  platform: NodeJS.Platform;
+  /** This machine's host name, sent with a sign-in so the owner sees where it comes from. */
+  hostname: string;
+  /** This client's version. */
+  version: string;
+  /** A client of `server` that sends `token`, when not null, as Bearer. */
+  client: (server: URL, token: string | null, tokenSource?: TokenSource | null) => Client;
+  terminal: Terminal;
+  /** Multiplies the server's poll interval; 1 but in tests. */
+  pollScale: number;
+};
+
 /**
- * A command whose arguments were parsed: `run` once the client exists and the version is checked, or `local` for a
- * command that needs no server, which then runs without the server address, the token and the version check.
+ * A command whose arguments were parsed: `run` once the client exists and the version is checked; `local` for a
+ * command that needs no server, which then runs without the server address, the token and the version check; or
+ * `account` for `by login` and `by logout`, which find the server and token and check the version themselves.
  */
 export type Prepared =
   | { globals: Globals; run: (ctx: Context) => Promise<number> }
-  | { globals: Globals; local: (ctx: LocalContext) => Promise<number> };
+  | { globals: Globals; local: (ctx: LocalContext) => Promise<number> }
+  | { globals: Globals; account: (ctx: AccountContext) => Promise<number> };
 
 export type Command = {
   name: string;

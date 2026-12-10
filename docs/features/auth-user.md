@@ -75,7 +75,7 @@ The answer (`201`) is the only one that ever holds the token:
 
 ### Signing in a client through the browser
 
-A client can also get its token without anyone copying it: the client asks the farm for a sign-in, shows a short code, and the owner approves it in the web UI. This is the device authorization flow of RFC 8628, as `gh auth login` uses it.
+A client can also get its token without anyone copying it: the client asks the farm for a sign-in, shows a short code, and the owner approves it in the web UI. This is the device authorization flow of RFC 8628, as `gh auth login` uses it, and what `by login` does ([the CLI](cli-user.md#sign-in-with-by-login)).
 
 1. The client sends `POST /api/v1/device-auth` with what it says about itself, and gets a `userCode` such as `WDJB-MJHT` and a secret `deviceCode`:
 
@@ -98,12 +98,13 @@ A client can also get its token without anyone copying it: the client asks the f
 4. The client polls `POST /api/v1/device-auth/token` with `{"deviceCode": "…"}` every `interval` seconds. The answer is `{"status": "pending"}` until the owner decides, then:
    - `{"status": "approved", "key": "by_…", "name": "by-laptop", "expiresAt": null, "replaced": null}`: the token is created by this poll, not before, so an approval the client never collects creates nothing;
    - `{"status": "denied"}` or, ten minutes after the start, `{"status": "expired"}`. An approval given in the last seconds still reaches the poll that follows it.
+   - `409` `sign_in_failed` when the farm approved the sign-in but could not create the token, with `The farm approved the sign-in but could not create the token: <why>.` and a `reason`: `name_taken` when another token took the approved name since (`another token is named by-laptop now`; the owner names it differently in a new sign-in, or revokes the other token), or `expiry_passed` when the approved expiry passed before the poll (below). A client tells the two apart by `reason`, without reading the message.
 
    A poll that comes more than a second before its interval gets `{"status": "slow_down", "interval": 10}`, and the client waits five seconds more from then on. A lost answer can be fetched again: the same `deviceCode` gets the same token for a minute, and after that `404`.
 
 The code is valid for ten minutes and used once. The farm keeps requests in memory only: a restart of the server, a password reset or a backup import drops them, and their polls answer `404` `The farm does not know this sign-in request: it expired, was already used, or the server restarted.`, hint `Run by login again.` One address may have five requests waiting and start ten a minute; the farm holds at most a hundred. A sixth code that does not match, entered from one address within a minute, gets `429` until the minute is over.
 
-**A new sign-in from a machine that has a token.** When the start request carries a valid token (`Authorization: Bearer by_…`), the sign-in replaces that token: its answer and the page name it with its active leases, its expiry, and the address and time the farm last saw it used before this sign-in (the start request itself, which carries the token, does not count), and the page marks that address when it is not the one the sign-in comes from, since a sign-in started with a stolen token would replace the token of the machine it was stolen from. The mark is a hint, not proof: whoever holds the token can use it once from their own address before starting the sign-in, and then nothing is marked. The new token keeps the name, so the approval needs none, and keeps the old token's expiry unless the approval sets another (or `null`, none). To renew a token about to expire, set a later date: the page says so when the kept date is less than a week away. When the kept date passes before the client collects the token, nothing is made: the poll answers `400` `The token was to stop working at <time>, which has passed, so no token was made.` once, then `expired`. When the client collects the new token, the old one stops working at once (`401`), its open event streams and tunnels close with `4401`, and its leases and queued tickets stay: they belong to the name, now the new token's. A `by run` or `by exec` still running with the old token loses its tunnel and cannot release its lease; release it with the new token (`by release`) or let its idle timeout end it. Revoking the old token's ID afterwards answers `404` `Token <id> was replaced by a new sign-in of by; its leases belong to the new token.`
+**A new sign-in from a machine that has a token.** When the start request carries a valid token (`Authorization: Bearer by_…`), the sign-in replaces that token: its answer and the page name it with its active leases, its expiry, and the address and time the farm last saw it used before this sign-in (the start request itself, which carries the token, does not count), and the page marks that address when it is not the one the sign-in comes from, since a sign-in started with a stolen token would replace the token of the machine it was stolen from. The mark is a hint, not proof: whoever holds the token can use it once from their own address before starting the sign-in, and then nothing is marked. The new token keeps the name, so the approval needs none, and keeps the old token's expiry unless the approval sets another (or `null`, none). To renew a token about to expire, set a later date: the page says so when the kept date is less than a week away. When the kept date passes before the client collects the token, nothing is made: the poll answers `409` `sign_in_failed`, reason `expiry_passed`, `The farm approved the sign-in but could not create the token: the token was to stop working at <time>, which has passed.` once, then `expired`. When the client collects the new token, the old one stops working at once (`401`), its open event streams and tunnels close with `4401`, and its leases and queued tickets stay: they belong to the name, now the new token's. A `by run` or `by exec` still running with the old token loses its tunnel and cannot release its lease; release it with the new token (`by release`) or let its idle timeout end it. Revoking the old token's ID afterwards answers `404` `Token <id> was replaced by a new sign-in of by; its leases belong to the new token.`
 
 ### Listing tokens
 
@@ -123,6 +124,16 @@ From that moment the token is refused (`401`), a request of it that was still ar
 - its open event streams close with code `4401` (`The session or token that opened this socket has ended.`).
 
 The answer lists the token as it was, `endedLeases` and `cancelledTickets`. The token is gone from the list, and its name is free for a new token. Revoking it again answers `404` `Token <id> has already been revoked.` (reason `token_revoked`), which means the first revocation worked; the server remembers the last 1000 revocations until it restarts. Any other ID, including one revoked before a restart, answers `No token <id>.`
+
+### A token revoking itself
+
+A token can revoke itself, which is what `by logout` does ([the CLI](cli-user.md#sign-out-with-by-logout)):
+
+```bash
+curl -X DELETE http://boardyard.local/api/v1/token -H 'authorization: Bearer by_…'
+```
+
+It answers like the owner's revocation, `{ token, endedLeases, cancelledTickets }`, and ends the token the same way, its WebSockets with `4401` included. While the token holds an active lease or a queued ticket, it refuses with `409` `token_in_use`, `The token by-laptop holds 1 active lease (lease_…) and 1 queued ticket (ticket_…).`, the IDs in `details.leases` and `details.tickets`, and changes nothing; `?force=true` ends them as the owner's revocation does (`revoked_by_user`, `token_revoked`). A repeat after it worked answers `401`, since the token is gone. Only an agent token can revoke itself this way: the owner's session and the admin socket get `403` `Only an agent token can sign itself out; the owner revokes tokens in the web UI (Tokens).`
 
 ### When a token expires
 

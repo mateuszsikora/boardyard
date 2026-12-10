@@ -98,6 +98,8 @@
                   "interrupted",
                   "cursor_expired",
                   "rate_limited",
+                  "token_in_use",
+                  "sign_in_failed",
                   "client_outdated",
                   "internal_error",
                   "queue_timeout",
@@ -2490,6 +2492,8 @@
                           "interrupted",
                           "cursor_expired",
                           "rate_limited",
+                          "token_in_use",
+                          "sign_in_failed",
                           "client_outdated",
                           "internal_error",
                           "queue_timeout",
@@ -3412,6 +3416,8 @@
                               "interrupted",
                               "cursor_expired",
                               "rate_limited",
+                              "token_in_use",
+                              "sign_in_failed",
                               "client_outdated",
                               "internal_error",
                               "queue_timeout",
@@ -6548,6 +6554,51 @@
         "responses": {
           "200": {
             "description": "The token is gone; its leases ended and its tickets were cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenRevoked"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: the code, its message, whether a retry may help, and a hint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/token": {
+      "delete": {
+        "operationId": "revokeOwnToken",
+        "summary": "Revoke the token of this request (by logout): refused while it holds leases or queued tickets, unless force=true ends them",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "description": "true: end the token's active leases and cancel its queued tickets with it. Without it, a token that holds any is refused with token_in_use."
+            },
+            "required": false,
+            "description": "true: end the token's active leases and cancel its queued tickets with it. Without it, a token that holds any is refused with token_in_use.",
+            "name": "force",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The token of the request is gone; with force=true its leases and tickets ended.",
             "content": {
               "application/json": {
                 "schema": {

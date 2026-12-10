@@ -5,7 +5,13 @@
 // secure boot, which burn eFuses for good. Documented in docs/features/boards-technical.md.
 
 import { crc32 } from "node:zlib";
-import { BoardyardError, FlashOffsetSchema, MAX_FLASH_IMAGE_BYTES, MAX_FLASH_OFFSET } from "@boardyard/shared";
+import {
+  BoardyardError,
+  FLASH_SECTOR_BYTES,
+  FlashOffsetSchema,
+  MAX_FLASH_IMAGE_BYTES,
+  MAX_FLASH_OFFSET,
+} from "@boardyard/shared";
 import type { FlashImage } from "../contract.ts";
 
 /** The most an image may hold, all parts together, unless the caller sets another limit: the API's limit. */
@@ -17,7 +23,6 @@ export const FLASHER_ARGS = "flasher_args.json";
 /** A Secure Boot v2 image ends in a 4 KB sector with room for three 1216-byte signature blocks (espsecure). */
 export const SIGNATURE_SECTOR_BYTES = 4096;
 const SIGNATURE_BLOCK_BYTES = 1216;
-const FLASH_SECTOR_BYTES = 4096;
 const SIGNATURE_BLOCK_MAGIC = 0xe7;
 /** 2: RSA-PSS; 3: ECDSA. */
 const SIGNATURE_BLOCK_VERSIONS = [0x02, 0x03];

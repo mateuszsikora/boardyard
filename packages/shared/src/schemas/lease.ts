@@ -246,6 +246,12 @@ export const MAX_FLASH_IMAGE_BYTES = 16 * 1024 * 1024;
 export const MAX_FLASH_OFFSET = 0xffffffff;
 
 /**
+ * The erase sector of ESP flash, 4 KB. The server refuses two parts of an image that share one; a client that puts an
+ * image together itself checks its parts against it before sending.
+ */
+export const FLASH_SECTOR_BYTES = 0x1000;
+
+/**
  * A flash offset as a client writes it, decimal or `0x` hexadecimal (`0x10000`, `0X10000`, `65536`), parsed into a number
  * from 0 to MAX_FLASH_OFFSET. Both FlashOptionsSchema and parseFlashOffset use it, so the CLI and the server
  * accept the same offsets.

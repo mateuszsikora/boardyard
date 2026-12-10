@@ -159,6 +159,14 @@ describe("the Authorize page", () => {
     expect(container.querySelector("[data-testid=device-auth-expiry-soon]")?.textContent).toContain(
       "The replaced token expires in 2 d",
     );
+    // A later date replaces the inherited one, and the warning goes.
+    const field = container.querySelector("input[name=expiresAt]") as HTMLInputElement;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setValue?.call(field, "2099-01-01T12:00");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid=device-auth-expiry-soon]")).toBeNull();
   });
 
   it("sends no expiry for a replaced token that had none", async () => {

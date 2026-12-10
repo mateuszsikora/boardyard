@@ -354,8 +354,11 @@ export class DeviceAuthService {
     }
     if (entry.state.kind !== "pending") {
       // The same decision again (a repeat after a lost answer): the same name, and the same expiry or none given.
+      // Left out, the expiry means what it meant at the approval: the replaced token's (what was recorded), or none.
       const sameExpiry =
-        input.expiresAt === undefined || (input.expiresAt?.getTime() ?? null) === entry.approved?.expiresAt;
+        input.expiresAt === undefined
+          ? entry.replaces !== null || entry.approved?.expiresAt === null
+          : (input.expiresAt?.getTime() ?? null) === entry.approved?.expiresAt;
       if (entry.approved?.name === name && sameExpiry) return this.#view(entry);
       throw decided(entry.state.kind);
     }

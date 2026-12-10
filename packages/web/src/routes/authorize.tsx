@@ -97,6 +97,9 @@ function Decide({
   const replaces = request.replaces;
   // A replacing sign-in keeps the replaced token's expiry unless the owner changes it here.
   const [expires, setExpires] = useState(replaces?.expiresAt != null);
+  // The inherited expiry as the field shows it; the warning about it goes once the owner picks another date.
+  const inherited = replaces?.expiresAt == null ? null : localInputValue(replaces.expiresAt);
+  const [expiryValue, setExpiryValue] = useState(inherited ?? "");
   const approve = useMutation({ mutationFn: api.approveDeviceAuth, meta: { toast: false }, onSuccess: onDecided });
   const deny = useMutation({
     mutationFn: () => api.denyDeviceAuth(request.userCode),
@@ -198,10 +201,11 @@ function Decide({
             type="datetime-local"
             name="expiresAt"
             aria-label="Expires at"
-            defaultValue={replaces?.expiresAt == null ? undefined : localInputValue(replaces.expiresAt)}
+            defaultValue={inherited ?? undefined}
+            onChange={(event) => setExpiryValue(event.target.value)}
           />
         ) : null}
-        {replaces?.expiresAt != null && expires && soon(replaces.expiresAt, now) ? (
+        {replaces?.expiresAt != null && expires && expiryValue === inherited && soon(replaces.expiresAt, now) ? (
           <p className="text-xs font-medium text-destructive" data-testid="device-auth-expiry-soon">
             The replaced token expires in {formatDuration((new Date(replaces.expiresAt).getTime() - now) / 1000)}, and
             the new one keeps that date: set a later one to renew it.

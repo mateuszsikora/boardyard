@@ -6,7 +6,13 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { apiKey } from "@better-auth/api-key";
-import { AUTH_BASE_PATH, BoardyardError, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@boardyard/shared";
+import {
+  AUTH_BASE_PATH,
+  BoardyardError,
+  getOperation,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "@boardyard/shared";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { hashPassword } from "better-auth/crypto";
@@ -122,6 +128,9 @@ export function bearerKey(header: string): string | null {
  * The resolver of the TCP port: an `Authorization` header is an agent token and nothing else (a bad one is no
  * credential, whatever cookie comes with it); otherwise the owner's session cookie, if any.
  */
+/** The path of `startDeviceAuth`, whose requests get the token's earlier use (`Principal.previousUse`). */
+const START_DEVICE_AUTH_PATH = getOperation("startDeviceAuth").path;
+
 export function authResolver(auth: Auth, db: Database): PrincipalResolver {
   const cookieName = `${COOKIE_PREFIX}.session_token`;
   return async (request, client) => {
@@ -129,7 +138,9 @@ export function authResolver(auth: Auth, db: Database): PrincipalResolver {
     const authorization = headers.get("authorization");
     if (authorization !== null) {
       const key = bearerKey(authorization);
-      return key === null ? null : verifyBearer(auth, db, key, client?.ip ?? null);
+      // Only the start of a sign-in through the browser needs the token's use from before the request.
+      const previousUse = request.method === "POST" && new URL(request.url).pathname === START_DEVICE_AUTH_PATH;
+      return key === null ? null : verifyBearer(auth, db, key, client?.ip ?? null, { previousUse });
     }
     if (!headers.get("cookie")?.includes(cookieName)) return null;
     const { headers: answer, response } = await auth.api.getSession({ headers, returnHeaders: true });

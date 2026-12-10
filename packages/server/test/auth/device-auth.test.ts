@@ -8,6 +8,7 @@ import {
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { adminRequest } from "../../src/admin/cli.ts";
+import { authResolver } from "../../src/auth/better-auth.ts";
 import { DEVICE_AUTH_LIMITS, DeviceAuthService, normalizeUserCode, suggestedName } from "../../src/auth/device-auth.ts";
 import { REPLACING_PREFIX, type TokenService } from "../../src/auth/tokens.ts";
 import { AUTH_ENDED_CLOSE } from "../../src/auth/ws-registry.ts";
@@ -367,6 +368,19 @@ describe("sign-in of by through the browser: edges", () => {
     expect(after).toMatchObject({ lastIp: "192.168.1.30" });
   });
 
+  it("reads a token's earlier use for the start of a sign-in only", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const key = await createToken(server, cookie, "by-laptop");
+    const request = (path: string, method = "GET") =>
+      new Request(`http://127.0.0.1${path}`, { method, headers: { authorization: `Bearer ${key}` } });
+    const resolve = authResolver(server.auth, server.repo.db);
+    expect(await resolve(request("/api/v1/boards"))).not.toHaveProperty("previousUse");
+    expect(await resolve(request("/api/v1/device-auth", "POST"))).toMatchObject({
+      previousUse: { at: expect.any(Date), ip: null },
+    });
+  });
+
   it("makes no token once the approved expiry has passed, and says so once", async () => {
     const clock = new FakeClock(new Date());
     const { server } = await authServer({ clock });
@@ -399,10 +413,27 @@ describe("sign-in of by through the browser: edges", () => {
     expect((await decided(server, cookie, "approve", { userCode, name: "by-laptop", expiresAt })).state).toBe(
       "approved",
     );
-    expect((await decided(server, cookie, "approve", { userCode, name: "by-laptop" })).state).toBe("approved");
-    expect(
-      errorOf(await owner(server, cookie, "approve", { userCode, name: "by-laptop", expiresAt: null })),
-    ).toMatchObject({ reason: "decided" });
+    // For a new token, no expiry given means none, like null: another decision than the first.
+    for (const other of [{}, { expiresAt: null }]) {
+      expect(errorOf(await owner(server, cookie, "approve", { userCode, name: "by-laptop", ...other }))).toMatchObject({
+        reason: "decided",
+      });
+    }
+  });
+
+  it("answers a repeated replacing approval without an expiry as the first, which kept the old one", async () => {
+    const { server } = await authServer();
+    const cookie = await firstRun(server);
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const created = await call(server, "/api/v1/tokens", {
+      method: "POST",
+      origin: "same",
+      cookie,
+      body: { name: "by-laptop", expiresAt },
+    });
+    const { userCode } = await start(server, { token: (created.body as { key: string }).key });
+    await decided(server, cookie, "approve", { userCode });
+    expect((await decided(server, cookie, "approve", { userCode })).state).toBe("approved");
   });
 
   it("needs a name for a new token", async () => {

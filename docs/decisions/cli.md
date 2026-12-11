@@ -206,7 +206,9 @@ Status: decided
 
 ## The config file's token goes only to the farm at the file's address
 
-Status: decided
+Status: superseded
+
+Replaced by [The config file's token goes to every command's server only when it is the token's farm](#the-config-files-token-goes-to-every-commands-server-only-when-it-is-the-tokens-farm).
 
 One config file holds one farm. "The same farm" is the same server address once `serverUrl` normalized it (scheme, host in lower case, port without the default, path), compared literally. Only then does `by login` send the file's token, which the sign-in replaces, and only then does `by logout` send it: with another `--server` or `BOARDYARD_SERVER`, `by logout` exits 2 and sends nothing, since an `unauthorized` from another server would otherwise remove a valid token from the file. The price is that the same farm under another address (`boardyard.local` and its IP address) counts as another farm: `by login` then makes a new token, and says that the file named another server whose token may still be valid. A looser comparison could send the token to a server that is not its farm.
 
@@ -221,3 +223,12 @@ Status: decided
 `by mcp` runs as long as the agent's session, and a `by login` meanwhile replaces the token it read at its start; the old key is refused at once and its WebSockets close with `4401`. When its token came from the config file, `by mcp` reads the file again after an `unauthorized`, and when the token there is another one, takes it and sends that one HTTP request once more; an event stream or a tunnel closed with `4401` reconnects with it. Every request refused for the old key is sent again, not only the first: a refusal of what was sent before the client took the new token counts as a new token, so parallel tool calls, a tunnel and its lease watch all recover. It never repeats a whole tool: a tool of several requests, such as an `acquire` that created a ticket and then waits, finishes only the step that failed, so it never leases twice. Sending the request again is safe even for routes with `resend: "never"` (power, flash), because the server refuses a token before anything happens: in `scopeMiddleware`, before the handler, or in the lease engine's `tokenOwnerCheck`, before a lease or ticket exists. A tunnel that `open_tunnel` opened reconnects on the same local port, since the lease belongs to the name, which the new key has; `esptool` on the other side sees a short gap, as on any reconnect. `by run` and `by exec` keep their token in memory and do not read the file, so their tunnel ends as before. With a token from `BOARDYARD_TOKEN` or `--token`, `by mcp` has to be restarted, which the agent instructions say.
 
 **Rejected:** reading the file before every request, because it costs a file read per request for a change that happens once in weeks. **Rejected:** repeating the whole tool call, because its earlier steps already happened. **Rejected:** watching the file for changes, because the `unauthorized` answer already says when to look.
+
+## The config file's token goes to every command's server only when it is the token's farm
+
+Status: decided
+
+Every command, not only `by login` and `by logout`, sends the config file's token only to the file's farm: the file's address, normalized by `serverUrl` and compared literally, or another address whose server proves the farm ID saved in the file. Until now the other commands sent it to whatever `--server` or `BOARDYARD_SERVER` named, because `resolveSettings` takes the server and the token from independent sources; an agent talked into `by boards --server attacker.example` would have handed the token over. `main` now gives the client no token for another address and, when the file has `farm`, sends a challenge with the version check; the token goes along only when the answer proves the file's farm ([the auth decision](auth.md#the-farm-proves-who-it-is-with-its-own-key)). The farm ID comes from `by login`, which saves the ID the farm proved at the address the user chose, and from the web UI's command for a new token. A file without it keeps the old rule: its address only. `--token` and `BOARDYARD_TOKEN` are not checked, since whoever sets them names the token for that server.
+
+**Rejected:** a farm ID the server only states, because any server can repeat it: the check would cost nothing to an impostor and would turn the literal match into a leak. **Rejected:** refusing another address outright (exit 2, as `by logout` did), because the same farm under its IP address is the common case on a LAN where `.local` names do not resolve. **Rejected:** asking the farm to prove it holds the token, because it would need a route that tests token hashes, where a key of its own proves the farm once for every token.
+

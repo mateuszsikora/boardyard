@@ -11,6 +11,7 @@ describe("loadConfig", () => {
       trustedProxies: [],
       adminSocket: "/data/admin.sock",
       authSecretFile: "/data/auth-secret",
+      farmKeyFile: "/data/farm-key",
       idleFirmwareDir: DEFAULT_IDLE_FIRMWARE_DIR,
       timesyncDir: "/run/systemd/timesync",
     });
@@ -36,6 +37,7 @@ describe("loadConfig", () => {
       trustedProxies: ["192.168.1.2", "::1"],
       adminSocket: "/srv/farm/admin.sock",
       authSecretFile: "/srv/farm/auth-secret",
+      farmKeyFile: "/srv/farm/farm-key",
       idleFirmwareDir: "/opt/idle",
       timesyncDir: "/host/timesync",
     });

@@ -46,7 +46,7 @@ by: by has no token for the farm at http://boardyard.local, and the farm answers
 hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a token from the farm's web UI (Tokens).
 ```
 
-The token belongs to the address you signed in with. If this machine reaches the farm by another one (for example its IP address, when `.local` names do not resolve here), give that one to `by login`. Behind a reverse proxy, list the proxy in `BOARDYARD_TRUSTED_PROXY` on the farm, so the Authorize page shows the machine's address and not the proxy's ([authentication](../features/auth-user.md)).
+`by` saves the farm's ID with the token, and later sends the token to another address only when the server there proves it is the same farm, so `by boards --server 192.168.1.20` works for a farm you signed in to as `boardyard.local` ([which farm a token belongs to](../features/cli-user.md#which-farm-a-token-belongs-to)). If `.local` names do not resolve on this machine, give `by login` the farm's IP address. Behind a reverse proxy, list the proxy in `BOARDYARD_TRUSTED_PROXY` on the farm, so the Authorize page shows the machine's address and not the proxy's ([authentication](../features/auth-user.md)).
 
 For CI, or a machine where nobody can open the page: in the web UI, open **Tokens** and click **New token**, enter a name, for example `ci-runner`, and click **Create token**. The dialog shows the token once and a command that writes the same file; on Windows, or in CI, set `BOARDYARD_SERVER` and `BOARDYARD_TOKEN` instead ([agent tokens](../features/auth-user.md#agent-tokens)).
 

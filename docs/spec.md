@@ -373,7 +373,7 @@ Better Auth with email + password login, a single user. Agents use API tokens, n
 
 ### Client
 
-- Lookup order: `--token`, the `BOARDYARD_TOKEN` variable, the file `~/.config/boardyard/config.toml` (server address + token, permissions 0600), which `by login` writes.
+- Lookup order: `--token`, the `BOARDYARD_TOKEN` variable, the file `~/.config/boardyard/config.toml` (server address + token, permissions 0600), which `by login` writes with the farm's ID. The file's token goes to no other server than its farm: the file's address, or another address that proves the farm's ID by signing a challenge.
 - Server address defaults to `boardyard.local`.
 
 ## API
@@ -408,7 +408,7 @@ Format `{"error": {"code": "...", "message": "...", "reason": "..."}}`. Codes: `
 ### Versioning
 
 - The OpenAPI spec is generated from the backend, published at `/api/v1/openapi.json` and in the repo.
-- `GET /api/version` returns the server version and the range of supported client versions. The CLI and MCP check it at startup and exit with a clear error (`client_outdated`, exit code 7) instead of misbehaving.
+- `GET /api/version` returns the server version, the range of supported client versions, and the farm's ID, the hash of a key the farm made for itself; given a challenge, it signs it with the host it was reached by. The CLI and MCP check it at startup and exit with a clear error (`client_outdated`, exit code 7) instead of misbehaving.
 - Breaking API changes only with a new path (`/api/v2`); the old one keeps working for at least one major release.
 - Network resource endpoints (`/leases/:id/net/...`, `/leases/:id/ble/...`) follow the same schema.
 

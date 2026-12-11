@@ -19,7 +19,7 @@ import {
 } from "@boardyard/shared";
 import { WebSocket } from "ws";
 import type { z } from "zod";
-import type { TokenSource } from "./config.ts";
+import { CONFIG_SHOWN, type TokenSource } from "./config.ts";
 
 /** What to do without a token: step 4 of docs/guides/getting-started.md. */
 export const NO_TOKEN_HINT =
@@ -56,6 +56,11 @@ export type ClientOptions = {
   /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
   signal: AbortSignal;
   fetch?: FetchLike;
+  /**
+   * The address of the farm the configuration file's token belongs to, when `main` did not give the client that
+   * token because the server is another one: a request that needs a token then says so instead of NO_TOKEN_HINT.
+   */
+  withheldFor?: string;
   /** Where the token came from: `config` gives a refused token the hint to run `by login`. */
   tokenSource?: TokenSource | null;
   /**
@@ -106,7 +111,8 @@ export class Client {
   readonly #version: string;
   readonly #signal: AbortSignal;
   readonly #fetch: FetchLike;
-  readonly #tokenSource: ClientOptions["tokenSource"];
+  #tokenSource: ClientOptions["tokenSource"];
+  #withheldFor: string | undefined;
   readonly #reloadToken: (() => Promise<string | null>) | undefined;
   #generation = 0;
   /** The read of `reloadToken` in flight, which refusals at the same time wait for together. */
@@ -119,6 +125,7 @@ export class Client {
     this.#signal = options.signal;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#tokenSource = options.tokenSource ?? null;
+    this.#withheldFor = options.withheldFor;
     this.#reloadToken = options.reloadToken;
   }
 
@@ -176,11 +183,12 @@ export class Client {
   }
 
   /**
-   * `GET /api/version`, then the check every command makes before anything else: throws `client_outdated` (exit 7)
+   * `GET /api/version`, with `challenge` for the farm to sign when given (src/farm.ts), then the check every command
+   * makes before anything else: throws `client_outdated` (exit 7)
    * when the server does not serve this client's API version or this client's version is outside its range.
    */
-  async checkVersion(): Promise<VersionResponse> {
-    const version = await this.call("getVersion", VersionResponseSchema);
+  async checkVersion(challenge?: string): Promise<VersionResponse> {
+    const version = await this.call("getVersion", VersionResponseSchema, { query: { challenge } });
     if (!isServerCompatible(version, this.#version)) {
       const { min, below } = version.clients;
       throw new BoardyardError("client_outdated", {
@@ -314,10 +322,26 @@ export class Client {
    */
   #needToken(): void {
     if (this.#token !== null) return;
+    if (this.#withheldFor !== undefined) {
+      throw new BoardyardError("unauthorized", {
+        message: `${CONFIG_SHOWN} holds a token for ${this.#withheldFor}, not for ${this.server.href}, and by sends it only to its own farm.`,
+        hint: `Run: by login ${this.server.href} to sign in there, or pass --token or BOARDYARD_TOKEN.`,
+      });
+    }
     throw new BoardyardError("unauthorized", {
       message: `by has no token for the farm at ${this.server.origin}, and the farm answers only with one.`,
       hint: NO_TOKEN_HINT,
     });
+  }
+
+  /**
+   * Takes the configuration file's token, which `main` withheld (`withheldFor`) until the server proved it is the
+   * file's farm (src/farm.ts).
+   */
+  useFileToken(token: string): void {
+    this.#token = token;
+    this.#tokenSource = "config";
+    this.#withheldFor = undefined;
   }
 
   /** Opens the WebSocket route `id` with this client's user agent and bearer token. */

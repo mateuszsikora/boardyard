@@ -119,9 +119,12 @@ export function serverAddresses(origin: ServerOrigin): string[] {
  * a subshell, so the token is never readable by others, and `chmod` for a file that existed). The values are safe
  * between single quotes: an origin and a `by_` key hold no quote.
  */
-export function configCommand(server: string, key: string): string {
+export function configCommand(server: string, key: string, farm?: string): string {
+  const format =
+    farm === undefined ? 'server = "%s"\\ntoken = "%s"\\n' : 'server = "%s"\\ntoken = "%s"\\nfarm = "%s"\\n';
+  const values = farm === undefined ? `'${server}' '${key}'` : `'${server}' '${key}' '${farm}'`;
   return (
-    `mkdir -p ~/.config/boardyard && (umask 077 && printf 'server = "%s"\\ntoken = "%s"\\n' '${server}' '${key}'` +
+    `mkdir -p ~/.config/boardyard && (umask 077 && printf '${format}' ${values}` +
     ` > ${CLI_CONFIG_FILE}) && chmod 600 ${CLI_CONFIG_FILE}`
   );
 }
@@ -132,6 +135,8 @@ export type TokenServiceOptions = {
   engine: LeaseEngine;
   sockets: WsRegistry;
   clock: Clock;
+  /** The farm's ID (src/auth/farm-key.ts), which a new token's command saves with it; none in tests without one. */
+  farmId?: string;
   /**
    * Reports failures that have no caller to throw to: of the expiry schedule, and of the housekeeping after `replace`
    * has handed the new key over.
@@ -236,7 +241,7 @@ export class TokenService {
       expiresAt: input.expiresAt === undefined ? null : new Date(input.expiresAt),
     });
     const server = servers[0] ?? `http://${DEFAULT_HOST_NAME}`;
-    return { ...issued, servers: [...servers], configCommand: configCommand(server, issued.key) };
+    return { ...issued, servers: [...servers], configCommand: configCommand(server, issued.key, this.#options.farmId) };
   }
 
   /**

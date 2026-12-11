@@ -20,7 +20,7 @@ import {
   checkConfigWritable,
   DEFAULT_SERVER,
   type FileValues,
-  fileFarm,
+  farmOfFile,
   nonEmpty,
   readConfigFile,
   sameFarm,
@@ -28,6 +28,7 @@ import {
   updateConfigFile,
 } from "../config.ts";
 import type { AccountContext, Command } from "../context.ts";
+import { newChallenge, provenFarm } from "../farm.ts";
 
 const HELP = `Usage: by login [SERVER] [--json]
 
@@ -82,18 +83,6 @@ async function chooseServer(
     return serverUrl(answer === "" ? DEFAULT_SERVER : answer, "the answer");
   }
   return serverUrl(DEFAULT_SERVER, "the default");
-}
-
-/**
- * The farm of the file's token, or null when the file's `server` is not an address: then it is another farm's, its
- * token is not sent, and the sign-in writes a good `server` over it.
- */
-function farmOfFile(file: FileValues): URL | null {
-  try {
-    return fileFarm(file);
-  } catch {
-    return null;
-  }
 }
 
 /** Throws `not_found` when the farm has no owner account yet, who would have to approve the sign-in. */
@@ -160,9 +149,14 @@ async function approval(
 }
 
 /** Saves the token; a failure says that the token exists on the farm and how to get rid of it. */
-async function save(ctx: AccountContext, server: string, approved: { key: string; name: string }): Promise<string> {
+async function save(
+  ctx: AccountContext,
+  server: string,
+  farm: string | null,
+  approved: { key: string; name: string },
+): Promise<string> {
   try {
-    return await updateConfigFile(ctx.home, ctx.platform, { server, token: approved.key });
+    return await updateConfigFile(ctx.home, ctx.platform, { server, token: approved.key, farm });
   } catch (error) {
     const cause = error instanceof Error ? error.message : String(error);
     throw new BoardyardError("config_invalid", {
@@ -191,8 +185,11 @@ function signedIn(server: URL, approved: Extract<DeviceAuthPoll, { status: "appr
   return `${lines.join("\n")}\n`;
 }
 
-/** What the environment overrides of what was saved, and a token left valid on another farm. */
-function warn(ctx: AccountContext, server: URL, file: FileValues, replaced: boolean): void {
+/**
+ * What the environment overrides of what was saved, and a token left valid on another farm. `ownFarm` is true when
+ * the file's token was this farm's, under this address or another one the farm proved (`ownFarm`).
+ */
+function warn(ctx: AccountContext, server: URL, file: FileValues, replaced: boolean, ownFarm: boolean): void {
   if (nonEmpty(ctx.env.BOARDYARD_TOKEN) !== undefined) {
     ctx.out.note(
       `BOARDYARD_TOKEN is set in this shell and overrides the token saved here${replaced ? "; the token replaced was the one in the file" : "; unset it to use the new one"}.`,
@@ -211,11 +208,13 @@ function warn(ctx: AccountContext, server: URL, file: FileValues, replaced: bool
     }
   }
   const farm = farmOfFile(file);
-  if (file.token !== undefined && (farm === null || !sameFarm(farm, server))) {
-    ctx.out.note(
-      `Replaced the server ${farm?.href ?? file.server} in ${CONFIG_SHOWN}. If it was another farm, its token is still valid there: revoke it in that farm's web UI (Tokens).`,
-    );
-  }
+  const shown = farm?.href ?? file.server ?? DEFAULT_SERVER;
+  if (file.token === undefined || shown === server.href) return;
+  ctx.out.note(
+    ownFarm
+      ? `Replaced the server ${shown} in ${CONFIG_SHOWN} with ${server.href}, the same farm under another address.`
+      : `Replaced the server ${shown} in ${CONFIG_SHOWN}. If it was another farm, its token is still valid there: revoke it in that farm's web UI (Tokens).`,
+  );
 }
 
 async function login(
@@ -227,12 +226,17 @@ async function login(
   await checkConfigWritable(ctx.home);
   // Polls go without a token: the one in the file stops working once the sign-in replaces it.
   const plain = ctx.client(server, null);
-  const version = await plain.checkVersion();
+  // The farm proves who it is at this address; its ID is saved with the token.
+  const challenge = newChallenge();
+  const version = await plain.checkVersion(challenge);
+  const proven = provenFarm(version, challenge, server);
   await needOwner(plain);
 
-  // The file's token goes along, and is replaced, only to the farm it belongs to (docs/decisions/cli.md).
+  // The file's token goes along, and is replaced, only to the farm it belongs to (docs/decisions/cli.md): the file's
+  // address, or a farm that proved the file's farm ID.
   const farm = farmOfFile(file);
-  const same = farm !== null && sameFarm(farm, server);
+  const sameAddress = farm !== null && sameFarm(farm, server);
+  const same = sameAddress || (proven !== null && file.farm === proven);
   const bearer = same ? (file.token ?? null) : null;
   let started: ReturnType<typeof DeviceAuthStartedSchema.parse>;
   try {
@@ -271,7 +275,12 @@ async function login(
   } finally {
     stopEnter.abort();
   }
-  const configPath = await save(ctx, same && file.server !== undefined ? file.server : server.href, approved);
+  const configPath = await save(
+    ctx,
+    sameAddress && file.server !== undefined ? file.server : server.href,
+    proven,
+    approved,
+  );
   ctx.out.result(
     {
       server: server.href,
@@ -282,7 +291,7 @@ async function login(
     },
     () => signedIn(server, approved),
   );
-  warn(ctx, server, file, approved.replaced !== null);
+  warn(ctx, server, file, approved.replaced !== null, same);
   return 0;
 }
 

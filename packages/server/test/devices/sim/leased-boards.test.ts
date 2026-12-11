@@ -28,6 +28,7 @@ it.each(["startup", "crash"])("ends the lease on simulator %s failure", async (f
       trustedProxies: [],
       adminSocket: join(dataDir, "admin.sock"),
       authSecretFile: join(dataDir, "auth-secret"),
+      farmKeyFile: join(dataDir, "farm-key"),
       idleFirmwareDir: dataDir,
       timesyncDir: join(dataDir, "timesync"),
     },

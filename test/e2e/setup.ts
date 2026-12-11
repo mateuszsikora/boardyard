@@ -190,6 +190,7 @@ export async function startFarm(t: TestContext, chip: EspChip): Promise<Farm> {
     trustedProxies: [],
     adminSocket: join(dir, "admin.sock"),
     authSecretFile: join(dir, "auth-secret"),
+    farmKeyFile: join(dir, "farm-key"),
     idleFirmwareDir: IDLE_FIRMWARE_DIR,
     timesyncDir: join(dir, "timesync"),
   };

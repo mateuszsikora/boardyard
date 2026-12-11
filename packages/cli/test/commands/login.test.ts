@@ -112,7 +112,13 @@ describe("by login", () => {
     });
     expect(statSync(join(dir, CONFIG_PATH)).mode & 0o777).toBe(0o600);
     const file = fileOf(dir);
-    expect(file).toEqual({ editor: "vim", server: address, token: expect.any(String) });
+    // With the ID the farm proved at this address.
+    expect(file).toEqual({
+      editor: "vim",
+      server: address,
+      token: expect.any(String),
+      farm: expect.stringMatching(/^farm_/),
+    });
     expect((await call(server, "/api/v1/boards", { token: file.token as string })).status).toBe(200);
     // The polls carry no token; the start carried none either, since the file held none.
     expect(result.requests.every((request) => request.headers.authorization === undefined)).toBe(true);

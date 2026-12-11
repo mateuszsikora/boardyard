@@ -33,6 +33,47 @@ export const ClientRangeSchema = z
   .meta({ id: "ClientRange" });
 export type ClientRange = z.infer<typeof ClientRangeSchema>;
 
+/** What a farm signs to prove who it is (`farmProofMessage`); a new meaning gets a new context. */
+export const FARM_PROOF_CONTEXT = "boardyard farm proof v1";
+
+/** The message a farm signs for a challenge, with the `Host` it was reached by in lower case. */
+export function farmProofMessage(challenge: string, host: string): string {
+  return `${FARM_PROOF_CONTEXT}\n${challenge}\n${host}`;
+}
+
+/** A client's challenge: 32 random bytes in base64url. */
+export const FarmChallengeSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{43}$/)
+  .describe("32 random bytes in base64url, for the farm to sign.");
+
+/** Query of `GET /api/version`. Not strict: the version check must never fail on a parameter a newer client adds. */
+export const VersionQuerySchema = z.object({ challenge: FarmChallengeSchema.optional() }).meta({ id: "VersionQuery" });
+
+/** Who the farm is: its ID, its public key, and the proof of a challenge when the request carried one. */
+export const FarmIdentitySchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^farm_[A-Za-z0-9_-]{22}$/)
+      .describe("farm_ and the first 16 bytes of the SHA-256 of publicKey, in base64url."),
+    publicKey: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{43}$/)
+      .describe("The farm's Ed25519 public key, its 32 raw bytes in base64url."),
+    proof: z
+      .object({
+        host: z.string().describe("The Host header the request reached the farm with, in lower case."),
+        signature: z
+          .string()
+          .describe("Ed25519 signature, base64url, of farmProofMessage(challenge, host) with the farm's key."),
+      })
+      .optional()
+      .describe("Present when the request carried a challenge."),
+  })
+  .meta({ id: "FarmIdentity" });
+export type FarmIdentity = z.infer<typeof FarmIdentitySchema>;
+
 /** Response of `GET /api/version`. */
 export const VersionResponseSchema = z
   .object({
@@ -42,6 +83,7 @@ export const VersionResponseSchema = z
       .min(1)
       .describe('API versions the server serves, e.g. ["v1"]; a client checks that its own is listed.'),
     clients: ClientRangeSchema,
+    farm: FarmIdentitySchema.optional().describe("Who the farm is; absent from servers before 0.3.0."),
   })
   .meta({ id: "VersionResponse" });
 export type VersionResponse = z.infer<typeof VersionResponseSchema>;

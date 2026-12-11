@@ -32,7 +32,7 @@ The server periodically reclaims space from ended session logs. The owner can in
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOARDYARD_DATA_DIR` | `/data` | Where the server keeps its database (`boardyard.db`), the backups taken before migrations (`backups/`), the secret that signs browser sessions (`auth-secret`, mode 0600; a new one signs every browser out), and the admin socket (`admin.sock`). |
+| `BOARDYARD_DATA_DIR` | `/data` | Where the server keeps its database (`boardyard.db`), the backups taken before migrations (`backups/`), the secret that signs browser sessions (`auth-secret`, mode 0600; a new one signs every browser out), the farm's key (`farm-key`, mode 0600; a new one gives the farm a new ID, [authentication](auth-user.md#the-farms-id)), and the admin socket (`admin.sock`). |
 | `BOARDYARD_HOST` | `0.0.0.0` | Address the HTTP server listens on; `0.0.0.0` is every IPv4 interface. |
 | `BOARDYARD_PORT` | `80` | TCP port of the HTTP server, so `http://boardyard.local` works without a port. Use a port above 1023 to run without root on Linux. `0` picks a free port. |
 | `BOARDYARD_EXTRA_HOSTS` | unset | More host names (or IP addresses) the server answers to, separated by commas, e.g. `boardyard.lan`; it always answers to its host name, `boardyard.local`, `localhost` and its addresses ([the names the farm answers to](auth-user.md#the-names-the-farm-answers-to)). |

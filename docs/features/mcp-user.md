@@ -83,6 +83,8 @@ Calling `open_tunnel` again for the same board returns the same URL; naming anot
 
 When `by mcp` read its token from `~/.config/boardyard/config.toml`, a `by login` on the same machine while it runs does not stop it. The sign-in replaces the token: the farm refuses the old one from then on and closes its event streams and tunnels with `4401`. On the first `unauthorized`, `by mcp` reads the file again and, when it holds another token, sends that one request again with it; an event stream an `acquire` or `wait_ticket` waits on, and a tunnel `open_tunnel` opened, reconnect with it, the tunnel on the same local port (`esptool` sees a short gap). Only the request that was refused is sent again, never a whole tool, so an `acquire` that already queued finishes with the same ticket and never leases twice. The leases stay, since they belong to the token's name, which the new token keeps.
 
+The same holds when `by mcp` started without any token, or with the file's token withheld because the file names another farm: before a call that needs the farm it looks in the file, and takes a token saved for this farm since. A `by login` under another address of the same farm counts too, since `by mcp` asked the farm to prove its ID when it started.
+
 With a token from `BOARDYARD_TOKEN` or `--token` (for example in the MCP configuration), there is no file to read: every call answers `unauthorized` until the host restarts `by mcp` with the new token. A token the farm refused for good (revoked or expired) answers `unauthorized` with the hint `The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login`.
 
 ## Errors

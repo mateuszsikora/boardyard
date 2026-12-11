@@ -12,7 +12,7 @@ import {
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import packageJson from "../../package.json" with { type: "json" };
 import type { AppEnv } from "../app.ts";
-import type { FarmKey } from "../auth/farm-key.ts";
+import { type FarmKey, signableHost } from "../auth/farm-key.ts";
 import { defineRoute, json } from "./route.ts";
 
 /** This server's version: the `version` of packages/server/package.json, one version for the repository. */
@@ -36,9 +36,9 @@ export function registerVersionRoutes(app: OpenAPIHono<AppEnv>, version: string,
   app.openapi(getVersion, (c) => {
     if (farm === undefined) return c.json(body, 200);
     const { challenge } = c.req.valid("query");
-    const host = c.req.header("host");
-    const identity =
-      challenge === undefined || host === undefined ? farm.identity() : farm.identity({ challenge, host });
+    const header = c.req.header("host");
+    const host = challenge === undefined || header === undefined ? null : signableHost(header, c.var.client);
+    const identity = challenge === undefined || host === null ? farm.identity() : farm.identity({ challenge, host });
     if (challenge !== undefined) c.header("cache-control", "no-store");
     return c.json({ ...body, farm: identity }, 200);
   });

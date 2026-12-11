@@ -28,7 +28,7 @@ import {
   updateConfigFile,
 } from "../config.ts";
 import type { AccountContext, Command } from "../context.ts";
-import { newChallenge, provenFarm } from "../farm.ts";
+import { downgrades, newChallenge, provenFarm } from "../farm.ts";
 
 const HELP = `Usage: by login [SERVER] [--json]
 
@@ -236,7 +236,8 @@ async function login(
   // address, or a farm that proved the file's farm ID.
   const farm = farmOfFile(file);
   const sameAddress = farm !== null && sameFarm(farm, server);
-  const same = sameAddress || (proven !== null && file.farm === proven);
+  // Never from HTTPS to plain HTTP, which the proof cannot tell apart.
+  const same = sameAddress || (proven !== null && file.farm === proven && !downgrades(file, server));
   const bearer = same ? (file.token ?? null) : null;
   let started: ReturnType<typeof DeviceAuthStartedSchema.parse>;
   try {

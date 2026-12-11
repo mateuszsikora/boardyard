@@ -103,6 +103,24 @@ describe("Client and a refused token", () => {
     expect(both.sent.filter((each) => each === "Bearer good")).toHaveLength(3);
   });
 
+  it("looks in the file before a request when it has no token yet, as a by mcp started before by login", async () => {
+    let saved: string | null = null;
+    const empty = new Client({
+      server: new URL("http://farm.test/"),
+      token: null,
+      version: "0.3.0",
+      signal: new AbortController().signal,
+      fetch: async (_url, init) => {
+        const auth = (init.headers as Record<string, string>).authorization;
+        return auth === "Bearer good" ? jsonResponse(200, { boards: [] }) : jsonResponse(401, REFUSED);
+      },
+      reloadToken: async () => saved,
+    });
+    expect((await refusal(empty.call("listBoards", BoardListSchema))).message).toContain("by has no token");
+    saved = "good";
+    expect(await empty.call("listBoards", BoardListSchema)).toEqual({ boards: [] });
+  });
+
   it("counts a token another refusal took since, as a tunnel's reconnect needs", async () => {
     const { client: made } = client("old", { reloadToken: async () => "good" });
     // The tunnel opened with the old token; the event stream's refusal took the new one first.

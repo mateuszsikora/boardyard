@@ -52,7 +52,7 @@ describe("the config file's token goes only to its own farm", () => {
     const result = await run(server, ["boards", "--server", other], { home: dir });
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
-      `by: ~/.config/boardyard/config.toml holds a token for ${server.url}/, not for http://${other}/, and by sends it only to its own farm.\nhint: Run: by login http://${other}/ to sign in there, or pass --token or BOARDYARD_TOKEN.\n`,
+      `by: ~/.config/boardyard/config.toml holds a token for ${server.url}/, not for http://${other}/, and by sends it only to its own farm.\nhint: Leave out --server and BOARDYARD_SERVER to use the farm in the file. Never pass that file's token with --token or BOARDYARD_TOKEN: if this server is another farm, ask the user.\n`,
     );
     expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
     expect(sentToken(result)).toEqual([]);
@@ -61,6 +61,39 @@ describe("the config file's token goes only to its own farm", () => {
     expect(env.code).toBe(1);
     expect(sentToken(env)).toEqual([]);
     expect((await run(server, ["boards", "--server", other, "--token", key], { home: dir })).code).toBe(0);
+  });
+
+  it("never moves from HTTPS to plain HTTP, though the farm proves itself for the host", async () => {
+    const { server, key, id } = await farm();
+    const host = server.url.replace(/^http:\/\//, "");
+    const dir = home(`server = "https://${host}"\ntoken = "${key}"\nfarm = "${id}"\n`);
+    const result = await run(server, ["boards", "--server", `http://${host}`], { home: dir });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("by sends it only to its own farm");
+    // No challenge either: nothing the server answers could make it send the token.
+    expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
+    expect(sentToken(result)).toEqual([]);
+    const logout = await run(server, ["logout", "--server", `http://${host}`], { home: dir });
+    expect(logout.code).toBe(2);
+    expect(sentToken(logout)).toEqual([]);
+  });
+
+  it("is withheld from a relay that sends the farm another port or a loopback name of its own", async () => {
+    const { server, key, id } = await farm();
+    const dir = home(`server = "${server.url}"\ntoken = "${key}"\nfarm = "${id}"\n`);
+    // A relay on this machine at localhost:1 passes the challenge on with the Host by used: the farm serves no port 1.
+    for (const address of ["localhost:1", `localhost:${server.port + 1}`]) {
+      const result = await run(server, ["boards", "--server", address], {
+        home: dir,
+        intercept: async (request) => {
+          if (!request.path.startsWith("/api/version")) return undefined;
+          const answer = await call(server, request.path, { host: address });
+          return jsonResponse(answer.status, answer.body);
+        },
+      });
+      expect(result.code, address).toBe(1);
+      expect(sentToken(result), address).toEqual([]);
+    }
   });
 
   it("is withheld from a server that repeats the farm's identity or relays the challenge to the farm", async () => {

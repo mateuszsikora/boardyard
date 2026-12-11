@@ -49,5 +49,14 @@ export function ownFileToken(file: FileValues, server: URL, provenId: string | n
   if (file.token === undefined) return null;
   const address = farmOfFile(file);
   if (address !== null && sameFarm(address, server)) return file.token;
+  if (downgrades(file, server)) return null;
   return provenId !== null && file.farm === provenId ? file.token : null;
+}
+
+/**
+ * True when sending the file's token to `server` would move it from HTTPS to plain HTTP: the proof names the host,
+ * not the scheme, and a token saved for `https://farm.example` must never cross the network in the clear.
+ */
+export function downgrades(file: FileValues, server: URL): boolean {
+  return farmOfFile(file)?.protocol === "https:" && server.protocol === "http:";
 }

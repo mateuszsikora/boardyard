@@ -64,5 +64,12 @@ describe("ownFileToken", () => {
     expect(ownFileToken({ server: "ftp://x", token: "by_x" }, new URL("http://192.168.1.5/"), null)).toBeNull();
     expect(ownFileToken({ token: "by_x" }, new URL("http://boardyard.local/"), null)).toBe("by_x");
     expect(ownFileToken({ server: "boardyard.local" }, new URL("http://boardyard.local/"), null)).toBeNull();
+    // From HTTPS to HTTP never, proven or not; from HTTP to HTTPS when proven.
+    const tls = { server: "https://farm.example", token: "by_x", farm };
+    expect(ownFileToken(tls, new URL("http://farm.example/"), farm)).toBeNull();
+    expect(ownFileToken(tls, new URL("https://farm.example/"), null)).toBe("by_x");
+    expect(ownFileToken({ ...file, server: "http://farm.example" }, new URL("https://farm.example/"), farm)).toBe(
+      "by_x",
+    );
   });
 });

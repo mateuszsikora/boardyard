@@ -16,7 +16,7 @@ import {
   updateConfigFile,
 } from "../config.ts";
 import type { AccountContext, Command } from "../context.ts";
-import { newChallenge, provenFarm } from "../farm.ts";
+import { downgrades, newChallenge, provenFarm } from "../farm.ts";
 
 const HELP = `Usage: by logout [--force] [--json]
 
@@ -85,7 +85,8 @@ async function logout(
   // The file's token belongs to the file's farm: an answer from another server must not remove it. Another address
   // is that farm only when it proves the file's farm ID, which the version check, sent without the token, asks for.
   const otherAddress = fromFile && (farm === null || !sameFarm(farm, server));
-  const challenge = otherAddress && file.farm !== undefined ? newChallenge() : undefined;
+  // Never from HTTPS to plain HTTP, which the proof cannot tell apart.
+  const challenge = otherAddress && file.farm !== undefined && !downgrades(file, server) ? newChallenge() : undefined;
   const refuse = () => {
     const shown = farm?.href ?? file.server ?? DEFAULT_SERVER;
     return new BoardyardError("invalid_request", {

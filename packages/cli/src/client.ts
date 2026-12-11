@@ -219,7 +219,11 @@ export class Client {
     options: CallOptions = {},
   ): Promise<{ status: number; body: z.output<S> }> {
     const operation = getOperation(id);
-    if (operation.scope !== "public") this.#needToken();
+    if (operation.scope !== "public") {
+      // Without a token yet, `by mcp` looks in the file once more: a `by login` may have saved one since.
+      if (this.#token === null) await this.refreshToken();
+      this.#needToken();
+    }
     const signal = options.signal ?? this.#signal;
     const url = this.url(operation.path, options.params);
     for (const [name, value] of Object.entries(options.query ?? {})) {
@@ -325,7 +329,7 @@ export class Client {
     if (this.#withheldFor !== undefined) {
       throw new BoardyardError("unauthorized", {
         message: `${CONFIG_SHOWN} holds a token for ${this.#withheldFor}, not for ${this.server.href}, and by sends it only to its own farm.`,
-        hint: `Run: by login ${this.server.href} to sign in there, or pass --token or BOARDYARD_TOKEN.`,
+        hint: "Leave out --server and BOARDYARD_SERVER to use the farm in the file. Never pass that file's token with --token or BOARDYARD_TOKEN: if this server is another farm, ask the user.",
       });
     }
     throw new BoardyardError("unauthorized", {

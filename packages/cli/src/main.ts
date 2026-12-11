@@ -38,7 +38,7 @@ import {
   type Prepared,
   type Terminal,
 } from "./context.ts";
-import { newChallenge, ownFileToken, provenFarm } from "./farm.ts";
+import { downgrades, newChallenge, ownFileToken, provenFarm } from "./farm.ts";
 import { type Io, Output } from "./output.ts";
 import { NO_TERMINAL, processTerminal } from "./terminal.ts";
 
@@ -182,19 +182,20 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
     const file = settings.file ?? {};
     const fileAddress = farmOfFile(file);
     const ownAddress = !fromFile || (fileAddress !== null && sameFarm(fileAddress, settings.server));
-    const challenge = !ownAddress && file.farm !== undefined ? newChallenge() : undefined;
+    // `by mcp` lives long: a `by login` meanwhile writes a new token to the file, which it then reads again, as long
+    // as the file names this farm; also when it started without a token, but not with one from the flag or the
+    // environment.
+    const watchesFile = command === mcpCommand && (fromFile || settings.sources.token === null);
+    // The proof is asked whenever the file's token may go to this server from another address, and for `by mcp` at
+    // the file's address too, so that a later `by login` under another address of the farm is still this farm.
+    const wantsProof = (fromFile && !ownAddress) || watchesFile;
+    const challenge =
+      wantsProof && file.farm !== undefined && !downgrades(file, settings.server) ? newChallenge() : undefined;
     let provenId: string | null = null;
-    // `by mcp` lives long: a `by login` meanwhile replaces the file's token, which it then reads again, as long as
-    // the file still names this farm.
-    const reload =
-      command === mcpCommand && fromFile
-        ? async () =>
-            ownFileToken(
-              (await readConfigFile(join(io.home, CONFIG_PATH), io.platform)) ?? {},
-              settings.server,
-              provenId,
-            )
-        : undefined;
+    const reload = watchesFile
+      ? async () =>
+          ownFileToken((await readConfigFile(join(io.home, CONFIG_PATH), io.platform)) ?? {}, settings.server, provenId)
+      : undefined;
     const client = new Client({
       server: settings.server,
       token: ownAddress ? settings.token : null,
@@ -216,10 +217,10 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       ...(io.tunnel === undefined ? {} : { tunnel: io.tunnel }),
     };
     const version = await client.checkVersion(challenge);
-    if (challenge !== undefined && settings.token !== null) {
-      provenId = provenFarm(version, challenge, settings.server);
-      if (provenId !== null && provenId === file.farm) client.useFileToken(settings.token);
-      else provenId = null;
+    if (challenge !== undefined) {
+      const proven = provenFarm(version, challenge, settings.server);
+      provenId = proven !== null && proven === file.farm ? proven : null;
+      if (provenId !== null && fromFile && !ownAddress && settings.token !== null) client.useFileToken(settings.token);
     }
     return await prepared.run(ctx);
   } catch (error) {

@@ -36,7 +36,11 @@ describe("provenFarm", () => {
     if (farm?.proof === undefined) throw new Error("expected a proof");
     expect(provenFarm(version, newChallenge(), url)).toBeNull();
     expect(provenFarm({ ...version, farm: { ...farm, id: "farm_AAAAAAAAAAAAAAAAAAAAAA" } }, challenge, url)).toBeNull();
-    const signature = `${farm.proof.signature.slice(0, -2)}AA`;
+    // Flip one bit of R: changing the last characters can leave the signature as it was, since the last byte of S
+    // (its most significant byte, S < L ≈ 2^252) is 0 in about 1 of 16 signatures.
+    const bytes = Buffer.from(farm.proof.signature, "base64url");
+    bytes[0] = (bytes[0] ?? 0) ^ 1;
+    const signature = bytes.toString("base64url");
     expect(
       provenFarm({ ...version, farm: { ...farm, proof: { ...farm.proof, signature } } }, challenge, url),
     ).toBeNull();

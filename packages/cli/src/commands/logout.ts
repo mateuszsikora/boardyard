@@ -7,7 +7,8 @@ import { BoardyardError, type TokenRevoked, TokenRevokedSchema } from "@boardyar
 import { parseCommand, usage } from "../args.ts";
 import {
   CONFIG_SHOWN,
-  fileFarm,
+  DEFAULT_SERVER,
+  farmOfFile,
   resolveSettings,
   SOURCE_NAMES,
   sameFarm,
@@ -15,6 +16,7 @@ import {
   updateConfigFile,
 } from "../config.ts";
 import type { AccountContext, Command } from "../context.ts";
+import { downgrades, newChallenge, provenFarm } from "../farm.ts";
 
 const HELP = `Usage: by logout [--force] [--json]
 
@@ -78,18 +80,24 @@ async function logout(
     );
   }
   const fromFile = sources.token === "config";
-  if (fromFile) {
-    // The file's token belongs to the file's farm: an answer from another server must not remove it.
-    const farm = fileFarm(settings.file ?? {});
-    if (!sameFarm(farm, server)) {
-      throw new BoardyardError("invalid_request", {
-        message: `${CONFIG_SHOWN} holds a token for ${farm.href}, not ${server.href}; run by logout without ${SOURCE_NAMES[sources.server]}, or with --server ${farm.href}.`,
-        hint: "",
-      });
-    }
-  }
+  const file = settings.file ?? {};
+  const farm = farmOfFile(file);
+  // The file's token belongs to the file's farm: an answer from another server must not remove it. Another address
+  // is that farm only when it proves the file's farm ID, which the version check, sent without the token, asks for.
+  const otherAddress = fromFile && (farm === null || !sameFarm(farm, server));
+  // Never from HTTPS to plain HTTP, which the proof cannot tell apart.
+  const challenge = otherAddress && file.farm !== undefined && !downgrades(file, server) ? newChallenge() : undefined;
+  const refuse = () => {
+    const shown = farm?.href ?? file.server ?? DEFAULT_SERVER;
+    return new BoardyardError("invalid_request", {
+      message: `${CONFIG_SHOWN} holds a token for ${shown}, not ${server.href}; run by logout without ${SOURCE_NAMES[sources.server]}, or with --server ${shown}.`,
+      hint: "",
+    });
+  };
+  if (otherAddress && challenge === undefined) throw refuse();
+  const version = await ctx.client(server, null).checkVersion(challenge);
+  if (challenge !== undefined && provenFarm(version, challenge, server) !== file.farm) throw refuse();
   const client = ctx.client(server, token);
-  await client.checkVersion();
   let revoked: TokenRevoked;
   const tries = { count: 0 };
   try {

@@ -203,7 +203,7 @@ A migration must work on a database that has data: SQLite cannot add a `NOT NULL
 
 | Variable | Field | Default | Check |
 |---|---|---|---|
-| `BOARDYARD_DATA_DIR` | `dataDir` | `/data` | none; `adminSocket` is `<dataDir>/admin.sock`, `authSecretFile` `<dataDir>/auth-secret`. |
+| `BOARDYARD_DATA_DIR` | `dataDir` | `/data` | none; `adminSocket` is `<dataDir>/admin.sock`, `authSecretFile` `<dataDir>/auth-secret`, `farmKeyFile` `<dataDir>/farm-key` ([the auth technical document](auth-technical.md#the-farms-key)). |
 | `BOARDYARD_HOST` | `host` | `0.0.0.0` | none; `listen` fails on an address the machine does not have. |
 | `BOARDYARD_PORT` | `port` | `80` | one to five digits, 0 to 65535 (0: a free port). |
 | `BOARDYARD_EXTRA_HOSTS` | `extraHosts` | none | comma-separated host names or IP addresses without a port; lower-cased, a trailing dot dropped ([the auth technical document](auth-technical.md#configuration)). |

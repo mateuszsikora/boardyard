@@ -45,7 +45,8 @@ export type Source = "flag" | "env" | "config" | "default";
 /** Where a token came from: there is no default token. */
 export type TokenSource = Exclude<Source, "default">;
 
-export type FileValues = { server?: string; token?: string };
+/** `farm` is the ID of the farm the token belongs to (src/farm.ts), which `by login` saves. */
+export type FileValues = { server?: string; token?: string; farm?: string };
 
 /** Where a value came from, as messages name it. */
 export const SOURCE_NAMES = {
@@ -68,7 +69,7 @@ const configError = (message: string, hint?: string) =>
 /**
  * Reads the configuration file at `path`: undefined when it does not exist. Throws `config_invalid` when its mode
  * lets anyone but its owner read or write it (not checked on Windows, which has no such modes), when it is not TOML,
- * or when `server` or `token` is not a string. Other keys are ignored.
+ * or when `server`, `token` or `farm` is not a string. Other keys are ignored.
  */
 export async function readConfigFile(
   path: string,
@@ -78,7 +79,7 @@ export async function readConfigFile(
   const table = await readConfigTable(path, platform, options);
   if (table === undefined) return undefined;
   const values: FileValues = {};
-  for (const key of ["server", "token"] as const) {
+  for (const key of ["server", "token", "farm"] as const) {
     const value = table[key];
     if (value === undefined) continue;
     if (typeof value !== "string") throw configError(`${key} in ${path} must be a string, e.g. ${key} = "…".`);
@@ -125,7 +126,7 @@ async function readConfigTable(
 }
 
 /**
- * Sets (a string) or removes (null) `server` and `token` in the configuration file under `home`, keeping its other
+ * Sets (a string) or removes (null) `server`, `token` and `farm` in the configuration file under `home`, keeping its other
  * keys; comments and the order of keys are not kept. The directory is created when missing, and the file is written
  * as a temporary file of mode 0600 beside it, then renamed over it, so a reader never sees half a file and the token
  * is never readable by others. Throws `config_invalid` when that fails or the file is not TOML.
@@ -133,11 +134,11 @@ async function readConfigTable(
 export async function updateConfigFile(
   home: string,
   platform: NodeJS.Platform,
-  changes: { server?: string | null; token?: string | null },
+  changes: { server?: string | null; token?: string | null; farm?: string | null },
 ): Promise<string> {
   const path = join(home, CONFIG_PATH);
   const table = (await readConfigTable(path, platform, { checkMode: false })) ?? {};
-  for (const key of ["server", "token"] as const) {
+  for (const key of ["server", "token", "farm"] as const) {
     const value = changes[key];
     if (value === null) delete table[key];
     else if (value !== undefined) table[key] = value;
@@ -179,6 +180,15 @@ export const sameFarm = (a: URL, b: URL): boolean => a.href === b.href;
 
 /** The farm the configuration file's token belongs to: its `server`, else the default. */
 export const fileFarm = (file: FileValues): URL => serverUrl(file.server ?? DEFAULT_SERVER, CONFIG_SHOWN);
+
+/** `fileFarm`, or null when the file's `server` is not an address: then the token is no farm's that `by` can name. */
+export function farmOfFile(file: FileValues): URL | null {
+  try {
+    return fileFarm(file);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The server's base URL from an address as a person writes it: a host (`boardyard.local`), a host and port

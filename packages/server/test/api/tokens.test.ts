@@ -9,6 +9,7 @@ import {
   TokenCreatedSchema,
   TokenListSchema,
   TokenRevokedSchema,
+  VersionResponseSchema,
 } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
@@ -88,7 +89,10 @@ describe("token management", () => {
       activeLeases: [],
     });
     expect(created.servers[0]).toBe(created.configCommand.match(/'(http[^']+)'/)?.[1]);
-    expect(created.configCommand).toBe(configCommand(created.servers[0] as string, created.key));
+    // The command saves the farm's ID with the token, so by knows the farm under its other addresses.
+    const farm = VersionResponseSchema.parse((await call(server, "/api/version")).body).farm?.id;
+    expect(farm).toMatch(/^farm_[A-Za-z0-9_-]{22}$/);
+    expect(created.configCommand).toBe(configCommand(created.servers[0] as string, created.key, farm));
 
     const granted = await lease(server, created.key);
     expect(granted.status).toBe(201);
@@ -459,5 +463,11 @@ describe("serverAddresses", () => {
     execFileSync("sh", ["-c", command], { env: { PATH: process.env.PATH, HOME: home } });
     expect(readFileSync(file, "utf8")).toBe('server = "http://farm-pi.local"\ntoken = "by_abc"\n');
     expect(statSync(file).mode & 0o777).toBe(0o600);
+    execFileSync("sh", ["-c", configCommand("http://farm-pi.local", "by_abc", "farm_AAAAAAAAAAAAAAAAAAAAAA")], {
+      env: { PATH: process.env.PATH, HOME: home },
+    });
+    expect(readFileSync(file, "utf8")).toBe(
+      'server = "http://farm-pi.local"\ntoken = "by_abc"\nfarm = "farm_AAAAAAAAAAAAAAAAAAAAAA"\n',
+    );
   });
 });

@@ -28,7 +28,7 @@ import { releaseCommand } from "./commands/release.ts";
 import { resetCommand } from "./commands/reset.ts";
 import { runCommand } from "./commands/run.ts";
 import { skillCommand } from "./commands/skill.ts";
-import { CONFIG_PATH, readConfigFile, resolveSettings } from "./config.ts";
+import { CONFIG_PATH, farmOfFile, readConfigFile, resolveSettings, sameFarm } from "./config.ts";
 import {
   type AccountContext,
   CLEANUP_TIMEOUT_MS,
@@ -38,6 +38,7 @@ import {
   type Prepared,
   type Terminal,
 } from "./context.ts";
+import { downgrades, newChallenge, ownFileToken, provenFarm } from "./farm.ts";
 import { type Io, Output } from "./output.ts";
 import { NO_TERMINAL, processTerminal } from "./terminal.ts";
 
@@ -175,17 +176,33 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       home: io.home,
       platform: io.platform,
     });
-    // `by mcp` lives long: a `by login` meanwhile replaces the file's token, which it then reads again.
-    const reload =
-      command === mcpCommand && settings.sources.token === "config"
-        ? async () => (await readConfigFile(join(io.home, CONFIG_PATH), io.platform))?.token ?? null
-        : undefined;
+    // The file's token goes only to its own farm (docs/decisions/cli.md): the file's address, or a server that
+    // proves the file's farm ID in its answer to the version check. Until then the client has no token.
+    const fromFile = settings.sources.token === "config";
+    const file = settings.file ?? {};
+    const fileAddress = farmOfFile(file);
+    const ownAddress = !fromFile || (fileAddress !== null && sameFarm(fileAddress, settings.server));
+    // `by mcp` lives long: a `by login` meanwhile writes a new token to the file, which it then reads again, as long
+    // as the file names this farm; also when it started without a token, but not with one from the flag or the
+    // environment.
+    const watchesFile = command === mcpCommand && (fromFile || settings.sources.token === null);
+    // The proof is asked whenever the file's token may go to this server from another address, and for `by mcp` at
+    // the file's address too, so that a later `by login` under another address of the farm is still this farm.
+    const wantsProof = (fromFile && !ownAddress) || watchesFile;
+    const challenge =
+      wantsProof && file.farm !== undefined && !downgrades(file, settings.server) ? newChallenge() : undefined;
+    let provenId: string | null = null;
+    const reload = watchesFile
+      ? async () =>
+          ownFileToken((await readConfigFile(join(io.home, CONFIG_PATH), io.platform)) ?? {}, settings.server, provenId)
+      : undefined;
     const client = new Client({
       server: settings.server,
-      token: settings.token,
+      token: ownAddress ? settings.token : null,
       version: CLIENT_VERSION,
       signal: io.signal,
-      tokenSource: settings.sources.token,
+      tokenSource: ownAddress ? settings.sources.token : null,
+      ...(ownAddress ? {} : { withheldFor: fileAddress?.href ?? String(file.server) }),
       ...(reload === undefined ? {} : { reloadToken: reload }),
       ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
     });
@@ -199,7 +216,12 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       childStdio: io.childStdio ?? "pipe",
       ...(io.tunnel === undefined ? {} : { tunnel: io.tunnel }),
     };
-    await client.checkVersion();
+    const version = await client.checkVersion(challenge);
+    if (challenge !== undefined) {
+      const proven = provenFarm(version, challenge, settings.server);
+      provenId = proven !== null && proven === file.farm ? proven : null;
+      if (provenId !== null && fromFile && !ownAddress && settings.token !== null) client.useFileToken(settings.token);
+    }
     return await prepared.run(ctx);
   } catch (error) {
     if (error instanceof Interrupted) {

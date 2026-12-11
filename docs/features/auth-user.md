@@ -71,7 +71,7 @@ The answer (`201`) is the only one that ever holds the token:
 }
 ```
 
-`key` is the token. Paste `configCommand` into a shell on the agent's machine: it writes the server address and the token to `~/.config/boardyard/config.toml`, readable only by you, where `by` finds them. `servers` lists the addresses the server found for itself, the one the command uses first: the address you reached it by (unless it is `localhost` or `127.0.0.1`), then `http://<host name>.local` and its LAN IPv4 addresses, each with the port unless it is 80. If the agent reaches the farm another way, edit `server` in the file.
+`key` is the token. Paste `configCommand` into a shell on the agent's machine: it writes the server address, the token and the farm's ID ([below](#the-farms-id)) to `~/.config/boardyard/config.toml`, readable only by you, where `by` finds them. `servers` lists the addresses the server found for itself, the one the command uses first: the address you reached it by (unless it is `localhost` or `127.0.0.1`), then `http://<host name>.local` and its LAN IPv4 addresses, each with the port unless it is 80. If the agent reaches the farm another way, edit `server` in the file.
 
 ### Signing in a client through the browser
 
@@ -156,6 +156,10 @@ with the hint to add it. Add more names, separated by commas, in `BOARDYARD_EXTR
 ```bash
 BOARDYARD_EXTRA_HOSTS=boardyard.lan,farm.home
 ```
+
+### The farm's ID
+
+The farm makes a key of its own on the first start (`farm-key` in the data directory, mode `0600`) and is named by it: `GET /api/version` answers `"farm": {"id": "farm_…", "publicKey": "…"}`. `by login` and the command a new token comes with save that ID beside the token, and `by` then sends the token to another of the farm's addresses (its IP address instead of `boardyard.local`, say) only after the server there signed a fresh challenge with the farm's key ([the CLI](cli-user.md#which-farm-a-token-belongs-to)). The ID is not a secret; the key is. A new data directory without the old `farm-key`, a restore of a backup included, is a new farm with a new ID: sign in again with `by login`.
 
 ## Behind a reverse proxy
 

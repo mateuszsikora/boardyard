@@ -26,6 +26,44 @@
           },
           "clients": {
             "$ref": "#/components/schemas/ClientRange"
+          },
+          "farm": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^farm_[A-Za-z0-9_-]{22}$",
+                "description": "farm_ and the first 16 bytes of the SHA-256 of publicKey, in base64url."
+              },
+              "publicKey": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$",
+                "description": "The farm's Ed25519 public key, its 32 raw bytes in base64url."
+              },
+              "proof": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "description": "The Host header the request reached the farm with, in lower case."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "description": "Ed25519 signature, base64url, of farmProofMessage(challenge, host) with the farm's key."
+                  }
+                },
+                "required": [
+                  "host",
+                  "signature"
+                ],
+                "description": "Present when the request carried a challenge."
+              }
+            },
+            "required": [
+              "id",
+              "publicKey"
+            ],
+            "description": "Who the farm is; absent from servers before 0.3.0."
           }
         },
         "required": [
@@ -6309,6 +6347,19 @@
         "operationId": "getVersion",
         "summary": "Server version and the supported client range",
         "x-boardyard-scope": "public",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "description": "32 random bytes in base64url, for the farm to sign."
+            },
+            "required": false,
+            "description": "32 random bytes in base64url, for the farm to sign.",
+            "name": "challenge",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
             "description": "The server version and the client versions it supports.",

@@ -21,6 +21,7 @@ import { SERVER_VERSION } from "./api/version.ts";
 import { createApp, type Services } from "./app.ts";
 import { type Auth, authResolver, createAuth, credentialCheck, loadAuthSecret } from "./auth/better-auth.ts";
 import { DeviceAuthService } from "./auth/device-auth.ts";
+import { loadFarmKey } from "./auth/farm-key.ts";
 import { adminSocketResolver, nobodyResolver, type PrincipalResolver } from "./auth/principal.ts";
 import { LoginLimiter, type LoginLimitOptions } from "./auth/rate-limit.ts";
 import { AllowedHosts } from "./auth/request-guard.ts";
@@ -699,6 +700,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
 
     // Accounts and tokens (plan U22, KTD13).
     const auth = createAuth({ db: repo.db, secret: loadAuthSecret(config.authSecretFile), logger });
+    // Who the farm is, for `GET /api/version` and a new token's command (docs/decisions/auth.md).
+    const farmKey = loadFarmKey(config.farmKeyFile);
     credentials.start(
       clock,
       credentialCheck(repo.db, () => clock.now()),
@@ -711,6 +714,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       engine,
       sockets: credentials,
       clock,
+      farmId: farmKey.id,
       onError: (error) => logger.error("token expiry:", error),
     });
     tokens = tokenService;
@@ -756,6 +760,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
     const app = createApp({
       resolve: options.resolve ?? authResolver(auth, repo.db),
       services,
+      farm: farmKey,
       logger,
       guard: {
         hosts: new AllowedHosts({ extraHosts: config.extraHosts }),

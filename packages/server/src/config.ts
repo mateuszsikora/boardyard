@@ -20,6 +20,9 @@ export const ADMIN_SOCKET_FILE = "admin.sock";
 /** File name of Better Auth's secret in the data directory, generated on the first start (plan KTD13). */
 export const AUTH_SECRET_FILE = "auth-secret";
 
+/** File name of the farm's Ed25519 key in the data directory, generated on the first start (src/auth/farm-key.ts). */
+export const FARM_KEY_FILE = "farm-key";
+
 /** The environment variables the server reads. */
 export const ENV = {
   dataDir: "BOARDYARD_DATA_DIR",
@@ -66,6 +69,8 @@ export type Config = {
   adminSocket: string;
   /** `<dataDir>/auth-secret`. */
   authSecretFile: string;
+  /** `<dataDir>/farm-key`. */
+  farmKeyFile: string;
   /** The idle firmware images, `boardyard-idle-<chip>.bin` (plan U15). */
   idleFirmwareDir: string;
   /**
@@ -139,6 +144,7 @@ export function loadConfig(env: Env = process.env): Config {
     }),
     adminSocket: join(dataDir, ADMIN_SOCKET_FILE),
     authSecretFile: join(dataDir, AUTH_SECRET_FILE),
+    farmKeyFile: join(dataDir, FARM_KEY_FILE),
     idleFirmwareDir: read(env, ENV.idleFirmwareDir) ?? DEFAULT_IDLE_FIRMWARE_DIR,
     timesyncDir: read(env, ENV.timesyncDir) ?? CONFIG_DEFAULTS.timesyncDir,
   };

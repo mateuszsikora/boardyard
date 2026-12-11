@@ -28,6 +28,7 @@ import { registerSlotRoutes } from "./api/slots.ts";
 import { registerTicketRoutes } from "./api/tickets.ts";
 import { registerTokenRoutes } from "./api/tokens.ts";
 import { registerVersionRoutes, SERVER_VERSION } from "./api/version.ts";
+import type { FarmKey } from "./auth/farm-key.ts";
 import { registerFirstRunRoutes } from "./auth/first-run.ts";
 import { type Principal, type PrincipalResolver, principalMiddleware } from "./auth/principal.ts";
 import { type ClientInfo, type GuardOptions, originGuard, requestGuard } from "./auth/request-guard.ts";
@@ -112,6 +113,8 @@ export type AppOptions = {
   /** Null builds an app whose handlers must not run: the OpenAPI document needs the routes only. */
   services: Services | null;
   version?: string;
+  /** The farm's key, which names the farm in `GET /api/version`; absent on the admin socket and in the document. */
+  farm?: FarmKey;
   logger?: Logger;
   /** The operation registry; tests pass a smaller one to see the startup check fail. */
   operations?: readonly OperationSpec[];
@@ -161,7 +164,7 @@ export function createApp(options: AppOptions): OpenAPIHono<AppEnv> {
   if (options.guard !== undefined) app.use("*", originGuard());
   if (options.web !== undefined) app.use("*", webUi(options.web));
 
-  registerVersionRoutes(app, version);
+  registerVersionRoutes(app, version, options.farm);
   registerFirstRunRoutes(app, services);
   registerAuthRoutes(app, services);
   registerTokenRoutes(app, services);

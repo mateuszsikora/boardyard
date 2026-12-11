@@ -19,7 +19,14 @@ import { ENV } from "../config.ts";
 export const CLIENT_IP_HEADER = "x-boardyard-client-ip";
 
 /** Headers a client could forge to look like another address, protocol or host; dropped unless a trusted proxy sent them. */
-const FORWARDED_HEADERS = ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded"];
+const FORWARDED_HEADERS = [
+  "x-forwarded-for",
+  "x-forwarded-proto",
+  "x-forwarded-host",
+  "x-forwarded-port",
+  "x-real-ip",
+  "forwarded",
+];
 
 /** The name every farm answers to (docs/spec.md, "Client"). */
 export const DEFAULT_HOST_NAME = "boardyard.local";
@@ -40,6 +47,14 @@ export type ClientInfo = {
   readonly forwardedIgnored?: boolean;
   /** The request's headers without forged proxy headers and with CLIENT_IP_HEADER set: what Better Auth sees. */
   readonly headers: Headers;
+  /** The socket's own address, before any proxy header (null when unknown). */
+  readonly socketIp?: string | null;
+  /** The local port the request arrived on (null when unknown). */
+  readonly localPort?: number | null;
+  /** True when the socket is a trusted proxy. */
+  readonly fromProxy?: boolean;
+  /** `X-Forwarded-Port` from a trusted proxy, if it sent one. */
+  readonly forwardedPort?: string | null;
 };
 
 /** `::ffff:192.168.1.5` as `192.168.1.5`; addresses in lower case. */
@@ -155,6 +170,11 @@ function socketAddress(c: Context): string | null {
   return address === undefined ? null : normalizeAddress(address);
 }
 
+function socketLocalPort(c: Context): number | null {
+  const env = c.env as { incoming?: { socket?: { localPort?: number } } } | undefined;
+  return env?.incoming?.socket?.localPort ?? null;
+}
+
 /**
  * The client address: the socket's, or, when the socket is a trusted proxy, the rightmost address of
  * `X-Forwarded-For` that is not a trusted proxy itself.
@@ -206,11 +226,21 @@ export function requestGuard(options: GuardOptions) {
     const forwardedFor = headers.get("x-forwarded-for");
     const tls = fromProxy && headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https";
     const forwardedIgnored = !fromProxy && FORWARDED_HEADERS.some((header) => headers.has(header));
+    const forwardedPort = fromProxy ? (headers.get("x-forwarded-port")?.split(",")[0]?.trim() ?? null) : null;
     for (const header of FORWARDED_HEADERS) headers.delete(header);
     const ip = clientAddress(remote, forwardedFor, trusted);
     headers.delete(CLIENT_IP_HEADER);
     if (ip !== null) headers.set(CLIENT_IP_HEADER, ip);
-    c.set("client", { ip, tls, headers, forwardedIgnored });
+    c.set("client", {
+      ip,
+      tls,
+      headers,
+      forwardedIgnored,
+      socketIp: remote,
+      localPort: socketLocalPort(c),
+      fromProxy,
+      forwardedPort,
+    });
     await next();
   });
 }

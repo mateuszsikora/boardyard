@@ -7,7 +7,7 @@ The boardyard server's HTTP API: JSON under `/api/v1`, plus `/api/version` and `
 | Request | Answer |
 |---|---|
 | `GET /healthz` | `{"status":"ok"}` while the server is up. |
-| `GET /api/version` | The server version and the client versions it supports, for example `{"server":"0.0.0","apis":["v1"],"clients":{"min":"0.0.0","below":"0.1.0-0"}}`: a client from `min` (inclusive) to `below` (exclusive) works with this server. |
+| `GET /api/version` | The server version and the client versions it supports, for example `{"server":"0.0.0","apis":["v1"],"clients":{"min":"0.0.0","below":"0.1.0-0"}}`: a client from `min` (inclusive) to `below` (exclusive) works with this server. `farm` names the farm by its key (`{"id": "farm_…", "publicKey": "…"}`); with `?challenge=<43 base64url characters>` it adds `proof`, the farm's signature of the challenge with the host it was reached by ([authentication](auth-user.md#the-farms-id)). |
 | `GET /api/v1/first-run`, `POST /api/v1/first-run` | Whether the owner account still has to be created, and creating it on a fresh install ([authentication](auth-user.md#first-run-creating-the-owner-account)). |
 | `POST /api/v1/auth/sign-in/email`, `POST /api/v1/auth/sign-out`, `GET /api/v1/auth/get-session` | The owner's sign-in, sign-out and session (Better Auth's routes, [authentication](auth-user.md)); not in the OpenAPI document. |
 | `GET /api/v1/tokens`, `POST /api/v1/tokens`, `DELETE /api/v1/tokens/<id>` | The owner's agent tokens: list them, create one (the token and a command that saves it are in that answer only), revoke one, which ends its leases and tickets ([authentication](auth-user.md#agent-tokens)). |

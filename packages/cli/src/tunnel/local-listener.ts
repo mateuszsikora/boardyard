@@ -117,12 +117,16 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
         socket.destroy();
         return;
       }
+      // The token generation of the last open, so a refusal counts a token another request took meanwhile.
+      let sentAt = client.tokenGeneration;
       const pipe = new WsPipe({
-        open: () =>
-          client.webSocket("openTunnel", {
+        open: () => {
+          sentAt = client.tokenGeneration;
+          return client.webSocket("openTunnel", {
             params: { id: leaseId },
             ...(options.board === undefined ? {} : { query: { board: options.board } }),
-          }),
+          });
+        },
         leaseId,
         label,
         deliver: (bytes) => {
@@ -133,6 +137,7 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
           socket.destroy();
           end(error);
         },
+        refreshToken: () => client.refreshToken(sentAt),
         ...options.pipe,
       });
       const current = { socket, pipe };

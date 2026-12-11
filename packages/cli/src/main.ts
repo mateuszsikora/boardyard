@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // The `by` command (plan U17, R23): finds the command, parses its arguments, resolves the server and token, checks
 // GET /api/version, runs the command, and turns its outcome into an exit code (EXIT_CODES of @boardyard/shared,
-// 130 and 143 after SIGINT and SIGTERM). `guide` and `skill` need no server and run right after parsing. No
-// prompts, ever. Documented in docs/features/cli-user.md and
-// docs/features/cli-technical.md.
+// 130 and 143 after SIGINT and SIGTERM). `guide` and `skill` need no server and run right after parsing; `login`
+// and `logout` choose the server and token themselves. No prompts, but `by login`'s in a terminal
+// (docs/decisions/cli.md). Documented in docs/features/cli-user.md and docs/features/cli-technical.md.
 
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BoardyardError, EXIT_CODES } from "@boardyard/shared";
 import packageJson from "../package.json" with { type: "json" };
@@ -18,6 +19,8 @@ import { boardsCommand } from "./commands/boards.ts";
 import { execCommand } from "./commands/exec.ts";
 import { flashCommand } from "./commands/flash.ts";
 import { guideCommand } from "./commands/guide.ts";
+import { loginCommand } from "./commands/login.ts";
+import { logoutCommand } from "./commands/logout.ts";
 import { mcpCommand } from "./commands/mcp.ts";
 import { monitorCommand } from "./commands/monitor.ts";
 import { powerCommand } from "./commands/power.ts";
@@ -25,9 +28,18 @@ import { releaseCommand } from "./commands/release.ts";
 import { resetCommand } from "./commands/reset.ts";
 import { runCommand } from "./commands/run.ts";
 import { skillCommand } from "./commands/skill.ts";
-import { resolveSettings } from "./config.ts";
-import { CLEANUP_TIMEOUT_MS, type Command, type Context, Interrupted, type Prepared } from "./context.ts";
+import { CONFIG_PATH, readConfigFile, resolveSettings } from "./config.ts";
+import {
+  type AccountContext,
+  CLEANUP_TIMEOUT_MS,
+  type Command,
+  type Context,
+  Interrupted,
+  type Prepared,
+  type Terminal,
+} from "./context.ts";
 import { type Io, Output } from "./output.ts";
+import { NO_TERMINAL, processTerminal } from "./terminal.ts";
 
 /** This client's version: the `version` of packages/cli/package.json, one version for the repository. */
 export const CLIENT_VERSION: string = packageJson.version;
@@ -47,6 +59,8 @@ export const COMMANDS: readonly Command[] = [
   runCommand,
   execCommand,
   mcpCommand,
+  loginCommand,
+  logoutCommand,
   guideCommand,
   skillCommand,
 ];
@@ -68,6 +82,12 @@ export type MainIo = Io & {
   childStdio?: "inherit" | "pipe";
   /** Replaces the tunnels' reconnect pauses and first-connect wait, for tests. */
   tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
+  /** What `by login` may ask and open; none unless given (the `by` bin gives this process's). */
+  terminal?: Terminal;
+  /** This machine's host name for `by login`; os.hostname() unless given. */
+  hostname?: string;
+  /** Multiplies the server's poll interval in `by login`, for tests. */
+  pollScale?: number;
 };
 
 function topHelp(): string {
@@ -76,14 +96,15 @@ function topHelp(): string {
   return `Usage: by <command> [options]
 
 Lease ESP boards of a boardyard farm, flash them and read their output. Built for agents: --json on every
-command, no prompts, and these exit codes: 0 ok, 1 error, 2 usage, 3 no matching board, 4 queue timeout,
+command, no prompts (but by login's in a terminal), and these exit codes: 0 ok, 1 error, 2 usage, 3 no matching board, 4 queue timeout,
 5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM; by exec exits
 with its command's code.
 
 Commands:
 ${lines.join("\n")}
 
-Run by <command> --help for its options. Agents: run by guide to learn how to use the farm.
+Run by <command> --help for its options. First, sign in with by login. Agents: run by guide to learn how to
+use the farm.
 
 ${GLOBAL_HELP}`;
 }
@@ -124,17 +145,48 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
   try {
     const prepared: Prepared = command.parse(rest);
     if ("local" in prepared) return await prepared.local({ out, signal: io.signal, cwd: io.cwd, home: io.home });
+    if ("account" in prepared) {
+      const ctx: AccountContext = {
+        out,
+        signal: io.signal,
+        cwd: io.cwd,
+        home: io.home,
+        env: io.env,
+        platform: io.platform,
+        hostname: io.hostname ?? hostname(),
+        version: CLIENT_VERSION,
+        client: (server, token, tokenSource = null) =>
+          new Client({
+            server,
+            token,
+            version: CLIENT_VERSION,
+            signal: io.signal,
+            tokenSource,
+            ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
+          }),
+        terminal: io.terminal ?? NO_TERMINAL,
+        pollScale: io.pollScale ?? 1,
+      };
+      return await prepared.account(ctx);
+    }
     const settings = await resolveSettings({
       flags: { server: prepared.globals.server, token: prepared.globals.token },
       env: io.env,
       home: io.home,
       platform: io.platform,
     });
+    // `by mcp` lives long: a `by login` meanwhile replaces the file's token, which it then reads again.
+    const reload =
+      command === mcpCommand && settings.sources.token === "config"
+        ? async () => (await readConfigFile(join(io.home, CONFIG_PATH), io.platform))?.token ?? null
+        : undefined;
     const client = new Client({
       server: settings.server,
       token: settings.token,
       version: CLIENT_VERSION,
       signal: io.signal,
+      tokenSource: settings.sources.token,
+      ...(reload === undefined ? {} : { reloadToken: reload }),
       ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
     });
     const ctx: Context = {
@@ -200,6 +252,7 @@ if (isEntryPoint()) {
     platform: process.platform,
     signal: controller.signal,
     childStdio: "inherit",
+    terminal: processTerminal(process.platform, process.env),
   }).then(
     (code) => {
       process.off("SIGINT", onInt);

@@ -368,12 +368,12 @@ Better Auth with email + password login, a single user. Agents use API tokens, n
 - The Better Auth API keys plugin; only the hash in the database.
 - In the UI: client name (e.g. `laptop-claude`), optional expiry date, the token shown once with a ready command to save it in the home directory.
 - Token list: name, created, last used, from which IP, active leases. Revoking a token ends its leases (`revoked_by_user`) and tickets.
-- Signing in through the browser (the device authorization flow of RFC 8628): a client asks the farm for a sign-in and shows a short code, the owner types it on the UI's Authorize page, sees who asks, and approves; the client then receives its token without anyone copying it. A sign-in from a machine whose token is still valid replaces that token's key and keeps its name and leases.
+- Signing in through the browser (the device authorization flow of RFC 8628): a client asks the farm for a sign-in and shows a short code, the owner types it on the UI's Authorize page, sees who asks, and approves; the client then receives its token without anyone copying it. A sign-in from a machine whose token is still valid replaces that token's key and keeps its name and leases. `by login` does this and saves the token; `by logout` revokes the token it uses (`DELETE /api/v1/token`), refused while the token holds leases or queued tickets unless forced.
 - One permission scope in v1: full agent access (list, lease, flash, power). No access to token management.
 
 ### Client
 
-- Lookup order: `--token`, the `BOARDYARD_TOKEN` variable, the file `~/.config/boardyard/config.toml` (server address + token, permissions 0600).
+- Lookup order: `--token`, the `BOARDYARD_TOKEN` variable, the file `~/.config/boardyard/config.toml` (server address + token, permissions 0600), which `by login` writes.
 - Server address defaults to `boardyard.local`.
 
 ## API
@@ -400,7 +400,7 @@ REST + JSON under `/api/v1`, header `Authorization: Bearer <token>`. Events over
 
 ### Errors
 
-Format `{"error": {"code": "...", "message": "...", "reason": "..."}}`. Codes: `unauthorized`, `no_matching_board`, `lease_ended` (with reason), `lease_not_owned`, `capability_missing`, `board_busy_operation`, `flash_failed`.
+Format `{"error": {"code": "...", "message": "...", "reason": "..."}}`. Codes: `unauthorized`, `no_matching_board`, `lease_ended` (with reason), `lease_not_owned`, `capability_missing`, `board_busy_operation`, `flash_failed`, `token_in_use` (a token signing itself out while it holds leases), `sign_in_failed` (a sign-in through the browser that ended without a token, with reason).
 
 - A lease belongs to a token: another token gets `lease_not_owned`, even knowing the ID.
 - On `POST /leases` the CLI can wait for `ticket.granted` over WebSocket instead of polling.
@@ -453,7 +453,7 @@ SQLite in `/data` (WAL mode), migrations at startup. Everything that must surviv
 
 ## Client: CLI and MCP
 
-The `by` CLI is designed for AI agents: `--json` on every command, predictable exit codes, no interactive prompts.
+The `by` CLI is designed for AI agents: `--json` on every command, predictable exit codes, no interactive prompts. The one exception is `by login`, which a person runs: in a terminal and without `--json` it asks for the server's address when nothing gives one, and offers Enter to open the browser.
 
 | Command | Action |
 |---|---|
@@ -467,6 +467,8 @@ The `by` CLI is designed for AI agents: `--json` on every command, predictable e
 | `by release <lease>` | Release |
 | `by run --chip <chip> <image> --capture <time>` | Shortcut: acquire, flash, capture, release in one |
 | `by exec --chip <chip> -- <command>` | Acquire + tunnel, runs the command with `$BY_PORT`, then release |
+| `by login [server]` | Sign in through the browser; saves the server and token in the config file |
+| `by logout [--force]` | Revoke the token in use and remove it from the config file |
 
 Exit codes: 0 ok, 2 usage error, 3 no matching board, 4 queue timeout, 5 lease ended, 6 board error.
 

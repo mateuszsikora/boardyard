@@ -19,13 +19,21 @@ import {
 } from "@boardyard/shared";
 import { WebSocket } from "ws";
 import type { z } from "zod";
+import type { TokenSource } from "./config.ts";
 
 /** What to do without a token: step 4 of docs/guides/getting-started.md. */
 export const NO_TOKEN_HINT =
-  "The farm's owner creates a token in the farm's web UI (Tokens, New token), which shows a command that saves it on this machine; run that command here. An agent asks its user for this.";
+  "Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a token from the farm's web UI (Tokens).";
+
+/** The hint of `unauthorized` when the token came from the configuration file. */
+export const FILE_TOKEN_HINT =
+  "The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login";
 
 /** How often a request that may be resent is tried in all, and the pause before each repeat. */
 export const RESEND_DELAYS_MS = [250, 1000] as const;
+
+/** The close code of a WebSocket whose token or session ended (the server's AUTH_ENDED_CLOSE). */
+export const AUTH_ENDED_CODE = 4401;
 
 /** The pauses between reconnects of the event stream: they grow to the last value and stay there. */
 export const EVENT_RECONNECT_DELAYS_MS = [250, 1000, 2000, 5000] as const;
@@ -48,6 +56,14 @@ export type ClientOptions = {
   /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
   signal: AbortSignal;
   fetch?: FetchLike;
+  /** Where the token came from: `config` gives a refused token the hint to run `by login`. */
+  tokenSource?: TokenSource | null;
+  /**
+   * Reads the token again, for `by mcp` with a token from the configuration file (docs/decisions/cli.md): when the
+   * server refuses the token and this gives another one, the client takes it and sends the refused request once
+   * more, and a WebSocket closed for the token's end reconnects with it.
+   */
+  reloadToken?: () => Promise<string | null>;
 };
 
 export type CallOptions = {
@@ -61,6 +77,8 @@ export type CallOptions = {
   headers?: Record<string, string>;
   /** Replaces the client's signal, e.g. for a release that must run after Ctrl+C. */
   signal?: AbortSignal;
+  /** Counts the times the request was sent, resends included, so a caller can tell an answer to a resend. */
+  tries?: { count: number };
 };
 
 /** True when `error` is the abort of `signal`, which callers rethrow as it is. */
@@ -84,10 +102,15 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 export class Client {
   readonly server: URL;
-  readonly #token: string | null;
+  #token: string | null;
   readonly #version: string;
   readonly #signal: AbortSignal;
   readonly #fetch: FetchLike;
+  readonly #tokenSource: ClientOptions["tokenSource"];
+  readonly #reloadToken: (() => Promise<string | null>) | undefined;
+  #generation = 0;
+  /** The read of `reloadToken` in flight, which refusals at the same time wait for together. */
+  #reading: Promise<void> | undefined;
 
   constructor(options: ClientOptions) {
     this.server = options.server;
@@ -95,6 +118,43 @@ export class Client {
     this.#version = options.version;
     this.#signal = options.signal;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#tokenSource = options.tokenSource ?? null;
+    this.#reloadToken = options.reloadToken;
+  }
+
+  /**
+   * Counts the tokens this client has used: it goes up each time `refreshToken` takes another one. A request or a
+   * WebSocket notes it when it is sent, so a refusal can tell whether the token changed since.
+   */
+  get tokenGeneration(): number {
+    return this.#generation;
+  }
+
+  /**
+   * After a refusal of what was sent at generation `sentAt` (the current one unless given): true when the client
+   * now has another token, because an earlier refusal already took it or because reading the token again
+   * (`reloadToken`) found one, which the client then uses. False without a way to read it, when the token is the
+   * same, or when reading it failed. Refusals at the same time share one read.
+   */
+  async refreshToken(sentAt: number = this.#generation): Promise<boolean> {
+    if (this.#reloadToken === undefined) return false;
+    if (this.#generation !== sentAt) return true;
+    const reload = this.#reloadToken;
+    this.#reading ??= (async () => {
+      try {
+        const token = await reload();
+        if (token !== null && token !== this.#token) {
+          this.#token = token;
+          this.#generation++;
+        }
+      } catch {
+        // Unreadable: the token stays, and the refusal stands.
+      } finally {
+        this.#reading = undefined;
+      }
+    })();
+    await this.#reading;
+    return this.#generation !== sentAt;
   }
 
   /** The URL of a registry path such as `/api/v1/leases/:id`, under the server's base URL. */
@@ -136,7 +196,8 @@ export class Client {
    * Sends the request of route `id` and parses a 2xx answer with `schema`. A non-2xx answer throws its
    * BoardyardError, an unreachable server `server_unreachable`, and an abort the signal's reason. A route whose
    * `resend` is `safe`, or `with-idempotency-key` with that header set, is sent again after a network failure or a
-   * retryable 5xx answer, RESEND_DELAYS_MS apart.
+   * retryable 5xx answer, RESEND_DELAYS_MS apart. An `unauthorized` answer is sent once more when `refreshToken`
+   * finds another token, whatever the route's `resend`: the server refuses a token before the route does anything.
    */
   async call<S extends z.ZodType>(id: RouteId, schema: S, options: CallOptions = {}): Promise<z.output<S>> {
     const { body } = await this.request(id, schema, options);
@@ -160,7 +221,10 @@ export class Client {
       operation.resend === "safe" ||
       (operation.resend === "with-idempotency-key" && options.headers?.[IDEMPOTENCY_KEY_HEADER] !== undefined);
     const delays = resend ? RESEND_DELAYS_MS : [];
+    let refreshed = false;
     for (let attempt = 0; ; attempt++) {
+      const sentAt = this.#generation;
+      if (options.tries !== undefined) options.tries.count++;
       const init: RequestInit = {
         method: operation.method,
         headers: this.#headers({
@@ -179,6 +243,16 @@ export class Client {
         const text = await response.text();
         if (response.ok) return { status: response.status, body: parseAnswer(schema, text, url) };
         error = errorOf(response.status, text, url);
+        if (error.code === "unauthorized" && operation.scope !== "public") {
+          if (!refreshed) {
+            refreshed = true;
+            if (await this.refreshToken(sentAt)) {
+              attempt--;
+              continue;
+            }
+          }
+          throw this.#tokenRefused(error);
+        }
         if (!(error.retryable && response.status >= 500)) throw error;
       } catch (caught) {
         if (abortedBy(signal, caught)) throw this.#aborted(signal, url);
@@ -195,6 +269,19 @@ export class Client {
         throw this.#aborted(signal, url);
       });
     }
+  }
+
+  /** A refused token's error, with the hint to run `by login` when the token came from the configuration file. */
+  #tokenRefused(error: BoardyardError): BoardyardError {
+    if (this.#tokenSource !== "config") return error;
+    return new BoardyardError(error.code, {
+      message: error.message,
+      ...(error.reason === undefined ? {} : { reason: error.reason }),
+      ...(error.details === undefined ? {} : { details: error.details }),
+      retryable: error.retryable,
+      hint: FILE_TOKEN_HINT,
+      ...(error.status === null ? {} : { status: error.status }),
+    });
   }
 
   /**
@@ -262,6 +349,7 @@ export class Client {
     });
     const connect = () => {
       if (closed) return;
+      const sentAt = this.#generation;
       const current = this.webSocket("subscribeEvents");
       socket = current;
       let opened = false;
@@ -288,7 +376,13 @@ export class Client {
         handlers.onDrop?.(opened ? `closed (${code}${reason.length > 0 ? `: ${reason}` : ""})` : "could not connect");
         const delay = EVENT_RECONNECT_DELAYS_MS[Math.min(failures, EVENT_RECONNECT_DELAYS_MS.length - 1)];
         failures++;
-        timer = setTimeout(connect, delay);
+        // Closed because the token ended (a new sign-in replaced it), or refused: the next try takes the token
+        // `refreshToken` finds, if another.
+        const refresh = code === AUTH_ENDED_CODE || !opened;
+        timer = setTimeout(() => {
+          if (!refresh) return connect();
+          void this.refreshToken(sentAt).then(connect);
+        }, delay);
       });
     };
     connect();

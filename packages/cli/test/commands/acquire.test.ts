@@ -183,7 +183,7 @@ describe("the token", () => {
     expect(result.stderr).toContain(
       `by: by has no token for the farm at ${new URL(farm.server.url).origin}, and the farm answers only with one.`,
     );
-    expect(result.stderr).toContain("hint: The farm's owner creates a token in the farm's web UI (Tokens, New token)");
+    expect(result.stderr).toContain("hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN");
     expect(result.requests.map((request) => request.path)).toEqual(["/api/version"]);
     const json = await by(farm, ["acquire", "--chip", "esp32", "--json"], { env: { BOARDYARD_TOKEN: "" } });
     expect(ErrorBodySchema.parse(JSON.parse(json.stdout)).error).toMatchObject({ code: "unauthorized" });

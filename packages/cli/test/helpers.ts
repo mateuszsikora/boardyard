@@ -17,6 +17,7 @@ import { eventually, startTestServer } from "@boardyard/server/test/helpers.ts";
 import { type Lease, LeaseRequestResultSchema, LeaseSchema } from "@boardyard/shared";
 import { afterEach } from "vitest";
 import type { FetchLike } from "../src/client.ts";
+import type { Terminal } from "../src/context.ts";
 import { main } from "../src/main.ts";
 
 export { eventually };
@@ -76,7 +77,7 @@ function hardwareOf(chip: string, mac: string, revision: string): ProbedHardware
   };
 }
 
-export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
+export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS, options: { realAuth?: boolean } = {}) {
   const clock = new FakeClock();
   const nvsBlank = new Map<string, boolean>(boards.map((board) => [board.usbPath, true]));
   const dataDir = tempDir("by-farm-");
@@ -116,7 +117,8 @@ export async function startFarm(boards: FarmBoard[] = DEFAULT_BOARDS) {
       devices,
       drivers: [driver],
       openTransport: transports.open,
-      resolve: bearer,
+      // Real accounts take tokens the owner made; else every Bearer value is the token of that name.
+      ...(options.realAuth === true ? { realAuth: true, loginLimit: { failureDelayMs: 0 } } : { resolve: bearer }),
       dataDir,
       ...(port === undefined ? {} : { port }),
     });
@@ -212,6 +214,10 @@ export type ByOptions = {
   cleanupTimeoutMs?: number;
   /** Replaces the tunnels' reconnect pauses (50, 100, 200 ms here) and first-connect wait. */
   tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
+  /** What `by login` may ask and open; none by default. */
+  terminal?: Terminal;
+  /** Multiplies `by login`'s poll interval: 0.01 here, so 5 s is 50 ms. */
+  pollScale?: number;
 };
 
 export type ByResult = {
@@ -268,6 +274,9 @@ export async function by(
     fetch: fetchLike,
     heartbeatCapMs: 200,
     tunnel: options.tunnel ?? { delays: [50, 100, 200] },
+    hostname: "Laptop.local",
+    pollScale: options.pollScale ?? 0.01,
+    ...(options.terminal === undefined ? {} : { terminal: options.terminal }),
     ...(options.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
   });
   return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr, requests };

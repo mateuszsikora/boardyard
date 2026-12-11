@@ -197,6 +197,20 @@ export const ERRORS = {
     message: "Too many failed sign-in attempts from this address.",
     hint: "Wait a minute before signing in again; the Retry-After header says how many seconds.",
   },
+  token_in_use: {
+    status: 409,
+    exit: "error",
+    retryable: false,
+    message: "The token still holds leases or queued tickets.",
+    hint: "Release them first (details.leases and details.tickets list them), or sign out with force=true to end them.",
+  },
+  sign_in_failed: {
+    status: 409,
+    exit: "error",
+    retryable: false,
+    message: "The sign-in of by ended without a token.",
+    hint: "Run by login again; reason says why: name_taken or expiry_passed (from the server), denied or expired (from by).",
+  },
   client_outdated: {
     status: null,
     exit: "client_outdated",

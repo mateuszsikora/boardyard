@@ -1,8 +1,8 @@
 # The `by` CLI
 
-`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing ever prompts, and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
+`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing prompts (only `by login` asks, and only in a terminal), and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
 
-The commands are `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec`, `mcp`, the MCP server for agents ([its user document](mcp-user.md)), and `guide` and `skill`, which give a coding agent the instructions for using the farm ([below](#teach-your-agent-to-use-the-farm)). `npm install -g boardyard` installs `by` for Node.js 24 or later (versions from 0.2.0; for an older server take the binary of its release); from the repository it also runs as `node packages/cli/src/main.ts …`. Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The same holds for the npm package: install the version of the farm's server, `npm install -g boardyard@<version>`.
+The commands are `boards`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec`, `mcp`, the MCP server for agents ([its user document](mcp-user.md)), `login` and `logout`, which sign this machine in and out ([below](#sign-in-with-by-login)), and `guide` and `skill`, which give a coding agent the instructions for using the farm ([below](#teach-your-agent-to-use-the-farm)). `npm install -g boardyard` installs `by` for Node.js 24 or later (versions from 0.2.0; for an older server take the binary of its release); from the repository it also runs as `node packages/cli/src/main.ts …`. Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The same holds for the npm package: install the version of the farm's server, `npm install -g boardyard@<version>`.
 
 ## Point `by` at the farm
 
@@ -29,16 +29,16 @@ hint: Run: chmod 600 /home/me/.config/boardyard/config.toml
 
 Windows has no such modes, and there the file is read as it is. When the flags and the environment give both the server and the token, the file is not read at all.
 
-The easiest way to get both into the file is the command the farm's web UI shows with a new token (**Tokens**, **New token**, [authentication](auth-user.md#creating-a-token)): run it on this machine, and it writes the file with mode `0600`. It is a command for a POSIX shell; on Windows, write the file's two lines to `%USERPROFILE%\.config\boardyard\config.toml` yourself, or set the two environment variables. [Getting started](../guides/getting-started.md) walks through it.
+The easiest way to get both into the file is `by login` ([below](#sign-in-with-by-login)): the farm's owner approves the sign-in in the browser, and `by` saves the server and a new token in the file with mode `0600`. For CI, or a machine with no browser at hand, the farm's web UI also creates a token (**Tokens**, **New token**, [authentication](auth-user.md#creating-a-token)) and shows a command that writes the same file; it is a command for a POSIX shell, so on Windows write the file's two lines to `%USERPROFILE%\.config\boardyard\config.toml` yourself, or set the two environment variables. [Getting started](../guides/getting-started.md) walks through it.
 
 The server needs a token for every command. Without one, `by` sends nothing after the version check, prints the following and exits 1 (`unauthorized`); `by mcp` answers every tool call that needs the farm with the same error:
 
 ```text
 by: by has no token for the farm at http://boardyard.local, and the farm answers only with one.
-hint: The farm's owner creates a token in the farm's web UI (Tokens, New token), which shows a command that saves it on this machine; run that command here. An agent asks its user for this.
+hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a token from the farm's web UI (Tokens).
 ```
 
-A token the server does not accept (revoked, expired or mistyped) gets the server's `unauthorized` message, `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, and exits 1; the owner then creates a new one ([authentication](auth-user.md#agent-tokens)).
+A token the server does not accept (revoked, expired, replaced by a new sign-in, or mistyped) gets the server's `unauthorized` message, `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, and exits 1. When the token came from the config file, the hint is `The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login`; for one from `--token` or `BOARDYARD_TOKEN` it stays the server's, and a new token comes from the owner ([authentication](auth-user.md#agent-tokens)).
 
 Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions, with the hint `Install the by of the server's version: npm install -g boardyard@<server version> (on npm from 0.2.0), or the by binary of the boardyard <server version> release.`
 
@@ -57,6 +57,8 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by run [selector] [IMAGE] [--part OFFSET=FILE…] [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
 | `by exec [selector] [--port PORT] -- COMMAND [ARGS…]` | Acquire, open a local serial port, run COMMAND with it in `BY_PORT`, release. | COMMAND's output |
 | `by mcp` | Runs the MCP server on stdin and stdout until the MCP client closes stdin ([the MCP server](mcp-user.md)); it takes no `--json`. | the MCP messages |
+| `by login [SERVER]` | Signs this machine in through the browser and saves the server and token in the config file ([below](#sign-in-with-by-login)). | what it saved |
+| `by logout [--force]` | Revokes the token `by` uses and removes it from the config file ([below](#sign-out-with-by-logout)). | what it revoked |
 | `by guide` | Prints the instructions for a coding agent that uses the farm, written for this version of `by`. | the instructions, in Markdown |
 | `by skill install [--dir DIR] [--force]` | Writes the boardyard skill, which tells the agent to run `by guide`, into an agent's skills directory (`~/.claude/skills` by default). | the path of the `SKILL.md` |
 
@@ -211,6 +213,62 @@ Ctrl+C in a terminal reaches the command anyway, so it gets SIGINT twice; a `kil
 | `error` | why `by` stopped the command or could not run it, or null |
 | `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped `by`, else null |
 
+## Sign in with `by login`
+
+`by login` gets a token through the browser, so nobody copies one by hand:
+
+```text
+$ by login boardyard.local
+To sign in, open http://boardyard.local/authorize and enter the code WDJB-MJHT (valid for 10 minutes).
+Press Enter to open it in the browser.
+Waiting for the approval…
+Signed in to http://boardyard.local/ as by-laptop; the token is in ~/.config/boardyard/config.toml.
+It does not expire.
+Next: by boards, then by skill install.
+```
+
+The farm's owner opens the address, signs in to the web UI if needed, enters the code, checks what the page says about the machine, and approves or denies it; the page is described in [the web UI](web-ui-user.md#signing-in-by). `by` asks the farm every 5 seconds (longer when the farm says `slow_down`) and stops once the owner decided or the code expired.
+
+- **The server** is `SERVER`, else `--server`, `BOARDYARD_SERVER` or the file's `server`. When none gives one, `by login` asks `Server address [boardyard.local]: ` in a terminal; with `--json`, or when stdin or stderr is not a terminal, it takes `boardyard.local` without asking. This question and the Enter are the only prompts of `by`.
+- **Enter** opens the page in the default browser (`open` on macOS, `xdg-open` on Linux, `cmd /c start` on Windows); `by` keeps polling meanwhile, so typing the address on another device works just as well. When no browser can open here (over SSH without `DISPLAY` or `WAYLAND_DISPLAY`), it does not offer Enter; when opening fails it prints `Could not open a browser; open <address> yourself.`
+- **The file** gets `server` and `token`; its other keys stay, but its comments and the order of its keys do not. It is written as a temporary file of mode `0600` beside it and then renamed, so a file with a wider mode becomes `0600` too. `by login` checks that `~/.config/boardyard` can be written before anything is sent.
+- **A token for the same farm** in the file is sent along, and the new token replaces it: it keeps the old token's name, its leases and its expiry, and the old token stops working at once. `by` then prints `It replaces the token by-laptop and keeps its 1 active lease (lease_…). A by run or by exec still running with the old token loses its tunnel and cannot release its lease; by release can.` A running `by mcp` that read its token from the file picks the new one up by itself ([the MCP server](mcp-user.md#signing-in-again-while-it-runs)).
+- **The same farm** means the same server address once `by` writes it out (`http://boardyard.local/`, with the host in lower case and the port only when it is not the default). The same farm under another address, such as its IP address instead of `boardyard.local`, counts as another farm: its token is not sent, so the sign-in makes a new token, and the owner sees the old name as taken. This keeps the file's token from going to a server it does not belong to.
+- **Another farm in the file** (also a `server` there that is not an address at all) is replaced, with `Replaced the server http://old/ in ~/.config/boardyard/config.toml. If it was another farm, its token is still valid there: revoke it in that farm's web UI (Tokens).` on stderr.
+- **The environment** still wins over the file: when `BOARDYARD_TOKEN` or `BOARDYARD_SERVER` is set, `by login` saves the file anyway and warns on stderr, e.g. `BOARDYARD_TOKEN is set in this shell and overrides the token saved here; unset it to use the new one.` `--token` makes no sense here and is refused with exit 2: `by login gets its token from the browser; --token and BOARDYARD_TOKEN are for commands that use one.`
+
+`by login --json` prints `{"server", "name", "expiresAt", "configPath", "replaced"}`, where `replaced` is `{"name", "activeLeases"}` or null; the code and the address go to stderr either way. It exits 1 with one of these, and saves nothing:
+
+| stderr | `code` (`reason`) | When |
+|---|---|---|
+| `The request was denied in the browser.` | `sign_in_failed` (`denied`) | the owner denied it |
+| `The code expired.` | `sign_in_failed` (`expired`) | nobody approved it within 10 minutes |
+| `The sign-in request is no longer known to the farm (it expired or the server restarted).` | `not_found` | the server restarted meanwhile, or the approved token was handed out already |
+| `The farm approved the sign-in but could not create the token: …` | `sign_in_failed` (`name_taken`, `expiry_passed`) | another token took the name since the approval, or the expiry passed before `by` asked ([authentication](auth-user.md#signing-in-a-client-through-the-browser)) |
+| `This farm has no owner account yet. Open http://…/ to create it, then run by login again.` | `not_found` | nobody has set the farm up yet |
+| `The farm's server (<version>) has no browser sign-in; update it, or create a token in its web UI (Tokens).` | `not_found` | a development build of the server without the routes |
+| the server's message, e.g. too many sign-ins from this address | `rate_limited` | five open sign-ins from this address, or ten started in a minute |
+
+The first four end with `hint: Run: by login`. Ctrl+C stops it (exit 130) and leaves the request to expire.
+
+## Sign out with `by logout`
+
+`by logout` revokes the token `by` uses, so it stops working everywhere, and removes it from the config file when it came from there; the file keeps `server`, so `by login` signs in to the same farm again. It refuses a token that still holds leases or queued tickets: `--force` ends them with it, as when the owner revokes the token.
+
+| Case | stdout | `--json` `file` | File | Exit |
+|---|---|---|---|---|
+| the file's token | `Signed out of http://…/: revoked the token by-laptop and removed it from ~/.config/boardyard/config.toml.` | `removed` | `token` removed | 0 |
+| a token from `BOARDYARD_TOKEN` or `--token` | `Revoked the token by-laptop on http://…/. ~/.config/boardyard/config.toml was left as it is; unset BOARDYARD_TOKEN.` (without the last clause for `--token`) | `untouched` | unchanged | 0 |
+| `--force` | as above, then `Ended 1 lease (lease_…) and cancelled 0 tickets.` | as above | as above | 0 |
+| leases or tickets, without `--force` | nothing; stderr `by: The token by-laptop holds 1 active lease (lease_…).` and `hint: Release them first, or run by logout --force to end them.` (`token_in_use`) | the error | unchanged | 1 |
+| the file's token is no longer valid | `The token in ~/.config/boardyard/config.toml was no longer valid on http://…/; removed it from the file.` | `removed` | `token` removed | 0 |
+| a token from `BOARDYARD_TOKEN` or `--token` that is not valid | nothing; stderr `by: The token from BOARDYARD_TOKEN is not valid on http://…/; nothing was revoked.` | the error | unchanged | 1 |
+| the file's token, with `--server` or `BOARDYARD_SERVER` naming another address | nothing; stderr `by: ~/.config/boardyard/config.toml holds a token for http://Y/, not http://X/; run by logout without --server, or with --server http://Y/.` Nothing is sent. | the error | unchanged | 2 |
+| no token | `by has no token for http://…/; nothing to sign out.` | `untouched` | unchanged | 0 |
+| the answer to a revocation was lost, and its resend is refused | the file's token: `The token in ~/.config/boardyard/config.toml is no longer valid on http://…/; an earlier try whose answer was lost may have revoked it. Removed it from the file.` (with `--force`, also `, and by cannot list what that ended`); a token from the environment or flag: stderr `by: The token from BOARDYARD_TOKEN is not valid on http://…/; an earlier try whose answer was lost may have revoked it.` | `removed`, or the error | as in the rows above | 0, or 1 |
+
+`--json` prints `{"server", "name", "endedLeases", "cancelledTickets", "file"}`; `name` is null when nothing was revoked. The file's token goes only to the file's server, as with `by login`: an answer from another server must not remove it.
+
 ## Teach your agent to use the farm
 
 A coding agent in another project does not know about the farm. `by skill install` writes the boardyard skill to `~/.claude/skills/boardyard/SKILL.md`, where Claude Code finds it in every project:
@@ -245,8 +303,8 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | Exit | Meaning |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error |
-| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, a malformed `--part` or two files that share a flash erase sector, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, or a skill it cannot write) |
+| 1 | any other failure: the server cannot be reached, the config file is refused, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
+| 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, a malformed `--part` or two files that share a flash erase sector, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, a skill it cannot write, `by login --token`, or `by logout` with the file's token and another server) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
 | 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, and `attach`, `monitor` or `exec` when the lease ends under them) |

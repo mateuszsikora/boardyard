@@ -111,6 +111,10 @@ const SURFACES: Readonly<Record<string, Surfaces>> = {
     mcp: ["get_events"],
   },
   subscribeEvents: { cli: ["acquire", "run", "exec"], mcp: ["acquire", "wait_ticket"] },
+  revokeOwnToken: {
+    cli: ["logout"],
+    mcp: { excluded: "Signing out is the user's step; an agent does not revoke its own token." },
+  },
 };
 
 /** Commands and tools that send no agent operation of their own, with why. */
@@ -119,6 +123,8 @@ const LOCAL_ONLY: { readonly cli: Readonly<Record<string, string>>; readonly mcp
     mcp: "Serves the by mcp tools, which have rows of their own.",
     guide: "Prints the agent instructions built into by; needs no server.",
     skill: "Writes the boardyard skill into a local skills directory; needs no server.",
+    login:
+      "Signs the machine in through the browser with public routes, which no agent operation covers; the owner approves it in the web UI.",
   },
   mcp: { close_tunnel: "Closes a local port that open_tunnel opened; nothing is sent to the server." },
 };

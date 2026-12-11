@@ -13,6 +13,7 @@ import type { Database } from "../db/client.ts";
 import type { Queryable } from "../db/repository.ts";
 import { apikey, lease, user } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
+import { listLeases, queuedTickets } from "../leases/store.ts";
 import { type Auth, TOKEN_MAX_LIFETIME_DAYS } from "./better-auth.ts";
 import { DEFAULT_HOST_NAME, normalizeAddress } from "./request-guard.ts";
 import { authError } from "./routes.ts";
@@ -50,10 +51,7 @@ const iso = (date: Date | null) => (date === null ? null : date.toISOString());
 export function tokenOwnerCheck(q: Queryable, owner: Owner): void {
   if (owner.kind !== "token") return;
   if (q.select({ id: apikey.id }).from(apikey).where(eq(apikey.name, owner.name)).get() !== undefined) return;
-  throw new BoardyardError("unauthorized", {
-    message: "The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.",
-    hint: "Send Authorization: Bearer <token> with a token the farm owner created for you.",
-  });
+  throw tokenGone();
 }
 
 /**
@@ -409,6 +407,31 @@ export class TokenService {
     return { token, endedLeases: ended.leaseIds, cancelledTickets: ended.ticketIds };
   }
 
+  /**
+   * Revokes token `id` on its own request (`by logout`, `DELETE /api/v1/token`). Without `force`, a token whose name
+   * holds an active lease or a queued ticket is refused with `token_in_use`, checked in the same lease engine command
+   * that would end them, and nothing changes; with `force` they end as in `revoke`. `unauthorized` when the token is
+   * gone already (revoked, expired or replaced while the request ran).
+   */
+  revokeOwn(id: string, force: boolean): TokenRevoked {
+    const row = this.#options.db.select().from(apikey).where(eq(apikey.id, id)).get();
+    if (row === undefined) throw tokenGone();
+    const name = row.name ?? row.id;
+    const owner: Owner = { kind: "token", name };
+    const token = this.#view(row, this.activeLeases(name));
+    const guard = force
+      ? undefined
+      : (q: Queryable) => {
+          const leases = listLeases(q, owner, true).map((each) => each.id);
+          const tickets = queuedTickets(q)
+            .filter((each) => each.ownerKind === "token" && each.ownerName === name)
+            .map((each) => each.id);
+          if (leases.length > 0 || tickets.length > 0) throw tokenInUse(name, leases, tickets);
+        };
+    const ended = this.#end(row.id, name, "token_revoked", guard);
+    return { token, endedLeases: ended.leaseIds, cancelledTickets: ended.ticketIds };
+  }
+
   /** The key named `name`, if any. */
   #named(name: string): ApiKeyRow | undefined {
     return this.#options.db.select().from(apikey).where(eq(apikey.name, name)).get();
@@ -445,9 +468,24 @@ export class TokenService {
    * afterwards, also when the command failed, which leaves the key and the leases as they were. An expired token
    * whose name a new token already took leaves the leases alone: they are the new token's.
    */
-  #end(id: string, name: string, by: TokenEnd): { leaseIds: string[]; ticketIds: string[] } {
+  #end(
+    id: string,
+    name: string,
+    by: TokenEnd,
+    guard?: (q: Queryable) => void,
+  ): { leaseIds: string[]; ticketIds: string[] } {
     const { db, engine, sockets } = this.#options;
-    const deleteKey = (q: Queryable) => q.delete(apikey).where(eq(apikey.id, id)).run();
+    // A guard that refuses leaves the token as it was, its WebSockets too.
+    let refused = false;
+    const deleteKey = (q: Queryable) => {
+      try {
+        guard?.(q);
+      } catch (error) {
+        refused = true;
+        throw error;
+      }
+      q.delete(apikey).where(eq(apikey.id, id)).run();
+    };
     try {
       let ended = { leaseIds: [] as string[], ticketIds: [] as string[] };
       const successor = by === "token_expired" ? this.#named(name) : undefined;
@@ -459,7 +497,7 @@ export class TokenService {
       if (this.#ended.size > REMEMBERED_ENDS) this.#ended.delete(this.#ended.keys().next().value as string);
       return ended;
     } finally {
-      sockets.close({ kind: "token", id });
+      if (!refused) sockets.close({ kind: "token", id });
     }
   }
 
@@ -498,6 +536,29 @@ export class TokenService {
     if (this.#timer !== undefined) this.#options.clock.clearTimeout(this.#timer);
     this.#timer = undefined;
   }
+}
+
+function tokenInUse(name: string, leases: string[], tickets: string[]): BoardyardError {
+  const held = [
+    leases.length === 0 ? "" : `${count(leases.length, "active lease")}${list(leases)}`,
+    tickets.length === 0 ? "" : `${count(tickets.length, "queued ticket")}${list(tickets)}`,
+  ].filter((part) => part !== "");
+  return new BoardyardError("token_in_use", {
+    message: `The token ${name} holds ${held.join(" and ")}.`,
+    hint: "Release them first, or send force=true (by logout --force) to end them.",
+    details: { leases, tickets },
+  });
+}
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+const list = (ids: readonly string[]) => (ids.length === 0 ? "" : ` (${ids.join(", ")})`);
+
+/** What a request whose token ended while it ran gets, as a token the server never knew does. */
+function tokenGone(): BoardyardError {
+  return new BoardyardError("unauthorized", {
+    message: "The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.",
+    hint: "Send Authorization: Bearer <token> with a token the farm owner created for you.",
+  });
 }
 
 function nameTaken(name: string): BoardyardError {

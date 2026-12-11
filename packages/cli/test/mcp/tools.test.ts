@@ -3,6 +3,10 @@
 // output schema by the SDK's client. The session measures the agent's activity with the server's fake clock.
 
 import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { createToken, firstRun, call as rawCall } from "@boardyard/server/test/auth/helpers.ts";
 import {
   type ErrorDetail,
   ErrorDetailSchema,
@@ -11,12 +15,14 @@ import {
   LeaseSchema,
   ResetResultSchema,
   TicketSchema,
+  TokenListSchema,
 } from "@boardyard/shared";
 import { Client as McpClient } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Client, type FetchLike } from "../../src/client.ts";
+import { CONFIG_PATH, readConfigFile } from "../../src/config.ts";
 import type { Context } from "../../src/context.ts";
 import { CLIENT_VERSION } from "../../src/main.ts";
 import { type BoardyardMcp, createMcpServer, TOOLS } from "../../src/mcp/server.ts";
@@ -24,7 +30,17 @@ import { AcquireResultSchema } from "../../src/mcp/tools/leases.ts";
 import { ReadSerialResultSchema, WriteSerialResultSchema } from "../../src/mcp/tools/serial.ts";
 import { TunnelResultSchema } from "../../src/mcp/tools/tunnels.ts";
 import { Output } from "../../src/output.ts";
-import { BANNER, by, eventually, type Farm, FIRST_BOOT, startFarm, WARM_BOOT } from "../helpers.ts";
+import {
+  BANNER,
+  by,
+  DEFAULT_BOARDS,
+  eventually,
+  type Farm,
+  FIRST_BOOT,
+  startFarm,
+  tempDir,
+  WARM_BOOT,
+} from "../helpers.ts";
 import { appFile, appImage } from "../images.ts";
 
 const open: BoardyardMcp[] = [];
@@ -45,8 +61,11 @@ async function until<T>(check: () => Promise<T | undefined> | T | undefined, tim
   }
 }
 
-/** An agent connected to a new `by mcp` of the token `as`, with what the server wrote to stderr. */
-async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike) {
+/**
+ * An agent connected to a new `by mcp` of the token `as`, with what the server wrote to stderr. `home` makes it read
+ * its token again from that home's config.toml, as `by mcp` does with a token from the file.
+ */
+async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike, home?: string) {
   const notes: string[] = [];
   const controller = new AbortController();
   const ctx: Context = {
@@ -56,6 +75,12 @@ async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike)
       version: CLIENT_VERSION,
       signal: controller.signal,
       ...(fetch === undefined ? {} : { fetch }),
+      ...(home === undefined
+        ? {}
+        : {
+            tokenSource: "config" as const,
+            reloadToken: async () => (await readConfigFile(join(home, CONFIG_PATH), process.platform))?.token ?? null,
+          }),
     }),
     out: new Output({ stdout: () => {}, stderr: (text) => notes.push(text) }, false),
     signal: controller.signal,
@@ -161,7 +186,7 @@ describe("by mcp: without a token", () => {
     expect(error.message).toBe(
       `by has no token for the farm at ${new URL(farm.server.url).origin}, and the farm answers only with one.`,
     );
-    expect(error.hint).toContain("Tokens, New token");
+    expect(error.hint).toContain("Run: by login");
   });
 });
 
@@ -588,5 +613,116 @@ describe("by mcp: review cases", () => {
     expect(result.code).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("by mcp takes no --json: stdout carries the MCP protocol only.");
+  });
+});
+
+/**
+ * A farm with real accounts, the owner's session, the token `by-laptop` saved in a home's config.toml, and the
+ * token `bob` of another agent.
+ */
+async function signedInFarm() {
+  const farm = await startFarm(DEFAULT_BOARDS, { realAuth: true });
+  const cookie = await firstRun(farm.server);
+  const key = await createToken(farm.server, cookie, "by-laptop");
+  const bob = await createToken(farm.server, cookie, "bob");
+  const id = await laptopId(farm, cookie);
+  const home = tempDir("by-home-");
+  const path = join(home, CONFIG_PATH);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, `server = "${farm.server.url}"\ntoken = "${key}"\n`);
+  chmodSync(path, 0o600);
+  return { farm, cookie, key, id, bob, home };
+}
+
+/** The token ID of `by-laptop`. */
+async function laptopId(farm: Farm, cookie: string): Promise<string> {
+  const tokens = TokenListSchema.parse((await rawCall(farm.server, "/api/v1/tokens", { cookie })).body).tokens;
+  return tokens.find((token) => token.name === "by-laptop")?.id ?? "";
+}
+
+/**
+ * Signs in again with `by login` from `home`, as the agent's user would while `by mcp` runs: the new key replaces the
+ * file's and closes the old key's WebSockets. Resolves with the new key and its token ID.
+ */
+async function signInAgain(farm: Farm, cookie: string, home: string): Promise<{ key: string; id: string }> {
+  const approvals: Promise<unknown>[] = [];
+  const result = await by(farm, ["login"], {
+    home,
+    env: { BOARDYARD_TOKEN: "", BOARDYARD_SERVER: "" },
+    onStderr: (text) => {
+      const code = /enter the code ([A-Z]{4}-[A-Z]{4})/.exec(text)?.[1];
+      if (code === undefined || approvals.length > 0) return;
+      approvals.push(
+        rawCall(farm.server, "/api/v1/device-auth/approve", {
+          method: "POST",
+          origin: "same",
+          cookie,
+          body: { userCode: code },
+        }),
+      );
+    },
+  });
+  await Promise.all(approvals);
+  expect(result.code, result.stderr).toBe(0);
+  const key = (await readConfigFile(join(home, CONFIG_PATH), process.platform))?.token ?? "";
+  return { key, id: await laptopId(farm, cookie) };
+}
+
+describe("by mcp: a new sign-in while it runs (docs/decisions/cli.md)", () => {
+  it("reads the file's new token after an unauthorized answer and sends that request once more", async () => {
+    const { farm, cookie, key, home } = await signedInFarm();
+    const { call, fail } = await agent(farm, key, undefined, home);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const { id } = await signInAgain(farm, cookie, home);
+    expect(LeaseSchema.parse(await call("get_lease", { leaseId }, LeaseSchema)).id).toBe(leaseId);
+
+    // Without a way to read the file (a token from BOARDYARD_TOKEN), the old token stays refused.
+    const { fail: stale } = await agent(farm, key);
+    expect((await stale("get_lease", { leaseId })).code).toBe("unauthorized");
+    // The file has not changed since: nothing to send again, and the hint says to sign in.
+    await rawCall(farm.server, `/api/v1/tokens/${id}`, {
+      method: "DELETE",
+      origin: "same",
+      cookie,
+    });
+    const refused = await fail("get_lease", { leaseId });
+    expect(refused).toMatchObject({ code: "unauthorized" });
+    expect(refused.hint).toContain("The token in ~/.config/boardyard/config.toml was not accepted");
+  });
+
+  it("finishes a waiting acquire with the new token: one ticket and one lease, not two", async () => {
+    const { farm, cookie, key, bob, home } = await signedInFarm();
+    const held = await farm.lease(bob, { chip: "esp32c6" });
+    const { client, mcp } = await agent(farm, key, undefined, home);
+    const waiting = client.callTool({ name: "acquire", arguments: { selector: { chip: "esp32c6" }, wait: 30 } });
+    const ticketId = await until(() => mcp.session.ticketIds()[0], 5000);
+    const { key: fresh, id } = await signInAgain(farm, cookie, home);
+    // The event stream the acquire waits on was closed for the old key and reconnects with the new one.
+    await until(() => (farm.server.sockets.count({ kind: "token", id }) > 0 ? true : undefined), 5000);
+    await farm.api("DELETE", `/leases/${held.id}`, bob);
+    const result = await waiting;
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    const lease = LeaseSchema.parse(AcquireResultSchema.parse(result.structuredContent).lease);
+    expect((await ticketOf(farm, ticketId, fresh)).leaseId).toBe(lease.id);
+    const mine = LeaseListSchema.parse((await farm.api("GET", "/leases?owner=me", fresh)).body).leases;
+    expect(mine.map((each) => each.id)).toEqual([lease.id]);
+  });
+
+  it("reconnects an open_tunnel tunnel with the new token on the same local port", async () => {
+    const { farm, cookie, key, id: old, home } = await signedInFarm();
+    const { call, notes } = await agent(farm, key, undefined, home);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const tunnel = await call("open_tunnel", { leaseId }, TunnelResultSchema);
+    const local = connect(tunnel.port, "127.0.0.1");
+    local.on("error", () => {});
+    // The tunnel's WebSocket and the lease watch's event stream, both of the old key.
+    await until(() => (farm.server.sockets.count({ kind: "token", id: old }) >= 2 ? true : undefined), 5000);
+    const { id } = await signInAgain(farm, cookie, home);
+    await until(() => (notes.join("").includes("is open again") ? true : undefined), 5000);
+    expect(farm.server.sockets.count({ kind: "token", id })).toBeGreaterThan(0);
+    expect(await call("open_tunnel", { leaseId }, TunnelResultSchema)).toEqual(tunnel);
+    local.destroy();
   });
 });

@@ -6,7 +6,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { type FarmIdentity, farmProofMessage } from "@boardyard/shared";
-import type { ClientInfo } from "./request-guard.ts";
+import { type ClientInfo, hostnameOf } from "./request-guard.ts";
 
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|::1)$/;
 
@@ -15,19 +15,21 @@ const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|::1)$/;
  * checked the host name only, so a relay could still set a port the farm does not serve, or a loopback name that, on
  * the client's machine, is the relay itself. So the port of `host` must be the one the request reached the farm on:
  * the socket's local port, or through a trusted proxy its `X-Forwarded-Port`, else 443 or 80 by the protocol it
- * reported. A loopback name is signed only for a client on the farm's own machine, with no proxy between. Without
- * the guard's facts (an app without the guard, in tests of single routes) the host is signed as it is.
+ * reported. A loopback name is signed only for a client on the farm's own machine, with no proxy between; the name is
+ * read as the guard reads it (`hostnameOf`: no brackets, no trailing dot), so `localhost.` is a loopback name too.
+ * Without the guard's facts about the socket (an app built without the guard) nothing is signed.
  */
 export function signableHost(host: string, client: ClientInfo | undefined): string | null {
   const lower = host.toLowerCase();
-  if (client?.localPort === undefined) return lower;
+  if (client?.localPort === undefined || client.localPort === null) return null;
   let url: URL;
   try {
     url = new URL(`http://${lower}`);
   } catch {
     return null;
   }
-  const name = url.hostname.replace(/^\[(.*)\]$/, "$1");
+  const name = hostnameOf(lower);
+  if (name === null) return null;
   if (client.fromProxy === true) {
     const expected = client.forwardedPort ?? (client.tls ? "443" : "80");
     const port = url.port === "" ? (client.tls ? "443" : "80") : url.port;
@@ -35,7 +37,7 @@ export function signableHost(host: string, client: ClientInfo | undefined): stri
     return lower;
   }
   const port = url.port === "" ? 80 : Number(url.port);
-  if (client.localPort === null || port !== client.localPort) return null;
+  if (port !== client.localPort) return null;
   if (LOOPBACK.test(name) && !(client.socketIp != null && LOOPBACK.test(client.socketIp))) return null;
   return lower;
 }

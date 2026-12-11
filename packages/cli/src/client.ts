@@ -151,7 +151,10 @@ export class Client {
       try {
         const token = await reload();
         if (token !== null && token !== this.#token) {
+          // Read from the configuration file: a refusal of it gets the hint to run `by login`.
           this.#token = token;
+          this.#tokenSource = "config";
+          this.#withheldFor = undefined;
           this.#generation++;
         }
       } catch {

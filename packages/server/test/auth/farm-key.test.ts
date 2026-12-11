@@ -114,7 +114,12 @@ describe("the farm's key", () => {
     expect(signableHost("farm.example:9999", proxied(true, null))).toBeNull();
     expect(signableHost("farm.example:8443", proxied(true, "8443"))).toBe("farm.example:8443");
     expect(signableHost("localhost", proxied(true, null))).toBeNull();
-    // Without the guard's facts (an app built without the guard), as it is.
-    expect(signableHost("Anything:1", undefined)).toBe("anything:1");
+    // A trailing dot is still a loopback name, as the guard reads it.
+    expect(signableHost("localhost.", lan)).toBeNull();
+    expect(signableHost("LOCALHOST.:80", lan)).toBeNull();
+    expect(signableHost("localhost.", direct("127.0.0.1"))).toBe("localhost.");
+    // Without the guard's facts about the socket, nothing.
+    expect(signableHost("boardyard.local", undefined)).toBeNull();
+    expect(signableHost("boardyard.local", { ...lan, localPort: null })).toBeNull();
   });
 });

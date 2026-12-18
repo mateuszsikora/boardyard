@@ -44,7 +44,7 @@ import {
   parsePartSpec,
   partitionTableOf,
 } from "../image.ts";
-import { acquire, describeLease, releaseLease } from "../lease.ts";
+import { acquire, describeLease, releasedNote, releaseLease } from "../lease.ts";
 import { logText } from "../output.ts";
 import { describeFlash, flashImage } from "./flash.ts";
 import { resetBoard } from "./reset.ts";
@@ -210,7 +210,18 @@ async function emitRound(ctx: Context, plan: Plan, round: Round): Promise<void> 
   ctx.out.stream(text);
 }
 
-async function runRounds(ctx: Context, plan: Plan, images: Images, lease: Lease, result: RunResult): Promise<void> {
+/**
+ * Runs the rounds, adding each to `result.rounds` before it is printed, and counting it in `progress.completed`
+ * only once it is printed or written to --out, so that a capture --out cannot write is the round that failed.
+ */
+async function runRounds(
+  ctx: Context,
+  plan: Plan,
+  images: Images,
+  lease: Lease,
+  result: RunResult,
+  progress: { completed: number },
+): Promise<void> {
   if (images.coldEnd !== null) await checkFlashSize(ctx, lease, images.coldEnd);
   ctx.out.note(`Round 1/${plan.repeat}: flashing ${describeImage(images.image)}…`);
   const flashed = await flashImage(ctx, lease.id, images.first, plan.capture);
@@ -225,6 +236,7 @@ async function runRounds(ctx: Context, plan: Plan, images: Images, lease: Lease,
   };
   result.rounds.push(firstRound);
   await emitRound(ctx, plan, firstRound);
+  progress.completed = 1;
   for (let n = 2; n <= plan.repeat; n++) {
     let round: Round;
     if (images.erase !== null) {
@@ -250,7 +262,26 @@ async function runRounds(ctx: Context, plan: Plan, images: Images, lease: Lease,
     }
     result.rounds.push(round);
     await emitRound(ctx, plan, round);
+    progress.completed = n;
   }
+}
+
+/**
+ * How the last note of `by run` says the run ended, given the rounds that completed: `3 of 3 rounds completed`
+ * (`the run completed` without --repeat), `round 2/3 failed: operation_failed` (`the run failed: …`), or
+ * `interrupted by SIGINT in round 1/3` (`interrupted by SIGINT`).
+ */
+export function runOutcome(
+  repeat: number,
+  completed: number,
+  failure: Interrupted | BoardyardError | undefined,
+): string {
+  const round = `${completed + 1}/${repeat}`;
+  if (failure === undefined) return repeat > 1 ? `${completed} of ${repeat} rounds completed` : "the run completed";
+  if (failure instanceof Interrupted) {
+    return repeat > 1 ? `interrupted by ${failure.signal} in round ${round}` : `interrupted by ${failure.signal}`;
+  }
+  return repeat > 1 ? `round ${round} failed: ${failure.code}` : `the run failed: ${failure.code}`;
 }
 
 /** A failure as `by run` reports it: an Interrupted or a BoardyardError as they are, anything else as a bug. */
@@ -276,6 +307,7 @@ async function run(ctx: Context, plan: Plan, wish: ReturnType<typeof leaseWish>)
   }
   const lease = await acquire(ctx, wish);
   ctx.out.note(describeLease(lease));
+  const leasedAt = Date.now();
   const result: RunResult = {
     lease,
     boardId: lease.items[0]?.board.id ?? "",
@@ -288,30 +320,34 @@ async function run(ctx: Context, plan: Plan, wish: ReturnType<typeof leaseWish>)
     interrupted: null,
   };
   let failure: Interrupted | BoardyardError | undefined;
+  const progress = { completed: 0 };
   try {
-    await runRounds(ctx, plan, images, lease, result);
+    await runRounds(ctx, plan, images, lease, result, progress);
   } catch (error) {
     failure = asReported(error);
   }
   // Released on every way out, before the command ends: after an error, and after Ctrl+C, whose signal this does
-  // not use.
+  // not use. The last note names the board, the time held and how the run ended, as by exec's does.
   try {
     await releaseLease(ctx, lease.id);
     result.released = true;
-    ctx.out.note(`Released lease ${lease.id}.`);
+    ctx.out.note(
+      releasedNote(
+        lease.id,
+        result.boardId,
+        Date.now() - leasedAt,
+        runOutcome(plan.repeat, progress.completed, failure),
+      ),
+    );
   } catch (error) {
-    ctx.out.note(`Could not release lease ${lease.id}: ${(error as Error).message}`);
+    // A lease that ended for another reason is reported by its own error, not as a failed release, as by exec does.
+    if (!(error instanceof BoardyardError && error.code === "lease_ended")) {
+      ctx.out.note(`Could not release lease ${lease.id}: ${(error as Error).message}`);
+    }
     failure ??= asReported(error);
   }
-  if (failure !== undefined) {
-    const completed = result.rounds.length;
-    if (plan.repeat > 1) {
-      const done = completed === 0 ? "no round" : completed === 1 ? "round 1" : `rounds 1 to ${completed}`;
-      ctx.out.note(`Round ${completed + 1}/${plan.repeat} did not complete; ${done} completed.`);
-    }
-    if (failure instanceof Interrupted) result.interrupted = failure.signal;
-    else result.error = failure.toBody().error;
-  }
+  if (failure instanceof Interrupted) result.interrupted = failure.signal;
+  else if (failure !== undefined) result.error = failure.toBody().error;
   ctx.out.result(result, () => "");
   if (failure !== undefined) throw failure;
   return 0;

@@ -10,7 +10,7 @@ import { BoardyardError, ErrorDetailSchema, type Lease, LeaseSchema } from "@boa
 import { z } from "zod";
 import { leaseWish, parseCommand, SELECTOR_HELP, SELECTOR_OPTIONS, usage } from "../args.ts";
 import { type Command, type Context, Interrupted } from "../context.ts";
-import { acquire, describeLease, releaseLease } from "../lease.ts";
+import { acquire, describeLease, releasedNote, releaseLease } from "../lease.ts";
 import { openTunnel, type Tunnel } from "../tunnel/local-listener.ts";
 import { portFlag } from "./attach.ts";
 
@@ -68,33 +68,14 @@ function signalExitCode(signal: NodeJS.Signals): number {
   return 128 + (constants.signals[signal] ?? 0);
 }
 
-/** A duration as the last note of `by exec` gives it: `14s`, `2m14s`, `1h2m14s`. */
-export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  if (hours > 0) return `${hours}h${minutes}m${seconds}s`;
-  if (minutes > 0) return `${minutes}m${seconds}s`;
-  return `${seconds}s`;
-}
-
 /**
- * The last note of `by exec` after a release: the lease, its board, how long it was held and how the command
- * ended, so that the stderr of parallel sessions interleaved in one log can be read line by line, e.g.
- * `Released lease l-… (c6-a1b2c3) after 2m14s; esptool exited 0.`
+ * How the last note of `by exec` says the command ended: `esptool exited 0`, `esptool was ended by SIGTERM`, or
+ * `esptool did not run`, the command named by the last part of its path.
  */
-export function releasedNote(
-  leaseId: string,
-  boardId: string,
-  heldMs: number,
-  command: readonly string[],
-  exitCode: number | null,
-  signal: string | null,
-): string {
+export function execOutcome(command: readonly string[], exitCode: number | null, signal: string | null): string {
   const name = basename(command[0] ?? "command");
   const outcome = exitCode !== null ? `exited ${exitCode}` : signal !== null ? `was ended by ${signal}` : "did not run";
-  return `Released lease ${leaseId} (${boardId}) after ${formatElapsed(heldMs)}; ${name} ${outcome}.`;
+  return `${name} ${outcome}`;
 }
 
 /** A failure as `by exec` reports it: an Interrupted or a BoardyardError as they are, anything else as a bug. */
@@ -292,7 +273,12 @@ async function exec(ctx: Context, argv: readonly string[], wish: ReturnType<type
   // that the note can say how it ended.
   if (releasedAt !== undefined) {
     ctx.out.note(
-      releasedNote(lease.id, boardId, releasedAt - leasedAt, result.command, result.exitCode, result.signal),
+      releasedNote(
+        lease.id,
+        boardId,
+        releasedAt - leasedAt,
+        execOutcome(result.command, result.exitCode, result.signal),
+      ),
     );
   }
   if (releaseError !== undefined && failure === undefined && result.exitCode === 0) failure = releaseError;

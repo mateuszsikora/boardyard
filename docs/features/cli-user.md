@@ -179,7 +179,17 @@ Only round 1 is a first boot: the firmware initialises NVS, calibrates the PHY a
 
 Without `--out`, the captures go to stdout; with `--repeat` above 1, each comes after a line `--- round N/M ---`. With `--out DIR`, each round is written to `DIR/round-N.log` (`round-N.bin` for `--format raw`) and stdout lists the files.
 
-When a round fails, `by run` still releases the lease, says which rounds completed (`Round 2/3 did not complete; round 1 completed.`), prints the error, and exits with the error's code.
+When a round fails, `by run` still releases the lease, prints the error, and exits with the error's code.
+
+On stderr, once the run has ended and the lease is released, `by run`'s last note names the lease, its board, how long it was held and how the run ended, in the same shape as [`by exec`'s](#by-exec), so the stderr of parallel sessions interleaved in one log can be read line by line:
+
+| The run | Last note |
+|---|---|
+| completed | `Released lease <lease> (<board>) after 41s; the run completed.`, with `--repeat 3`: `…; 3 of 3 rounds completed.` |
+| failed (the flash, a reset, a capture, writing a capture to `--out`, or a check before the first flash) | `…; the run failed: <error code>.`, with `--repeat 3`: `…; round 2/3 failed: <error code>.` (rounds before it completed) |
+| was interrupted | `…; interrupted by SIGINT.`, with `--repeat 3`: `…; interrupted by SIGINT in round 1/3.` |
+
+The time held is counted on your machine, from the grant to the release's answer (`14s`, `1m2s`, `1h2m14s`). A release that fails is noted instead as `Could not release lease <lease>: …`, except when the lease had already ended for another reason (exit 5), which the error says itself. `--json` says the same in `rounds`, `error` and `interrupted`.
 
 ## The board's serial port on your machine
 

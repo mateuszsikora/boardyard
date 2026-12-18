@@ -237,7 +237,7 @@ describe("noMatchingBoardDetails", () => {
     expect(allowed.available.chips).toEqual(["esp32c6"]);
   });
 
-  it("lists what exists and the closest boards first", () => {
+  it("lists what can be leased and the closest boards first", () => {
     const boards = [
       board({ id: "c6-a1b2c3", tags: ["psram"] }),
       board({ id: "s3-0a0b0c", chip: "esp32s3", tags: ["psram", "lcd"], interfaces: [{ type: "uart" }] }),

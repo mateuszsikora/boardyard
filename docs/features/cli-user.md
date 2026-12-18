@@ -143,15 +143,15 @@ A wait ends in one of these ways:
 
 Whenever `by` gives up, it cancels its ticket, and if a board was granted while it was cancelling, it releases that lease too and says `Released lease <lease>, granted while the ticket was being cancelled.`, so nothing is left behind. Ctrl+C that arrives before the server's answer to the lease request is covered too: `by` sends the request again with the same idempotency key, gets the lease or ticket the first one created, and gives it back (`Released lease <lease>, granted to the interrupted request.`).
 
-When nothing in the farm could ever match, `by` exits 3 at once and shows what exists and the boards that came closest, for example:
+When nothing in the farm could ever match, `by` exits 3 at once and shows the chips, families, tags and interfaces of the boards that can be leased (a board that is unplugged or out of the pool is not among them, and neither is an `efuse_writable` board unless the request allows one) and the boards that came closest, for example:
 
 ```text
 by: No board matches the selector.
-chips that exist: esp32, esp32c6
+chips that can be leased: esp32, esp32c6
 families: esp; tags: psram; interfaces: uart
 closest boards:
   c6-a1b2c3: chip is esp32c6, not esp32h2
-hint: details lists the families, chips, tags, and interfaces that exist and the closest boards; relax the selector.
+hint: details lists the families, chips, tags, and interfaces of the boards that can be leased and the closest boards; relax the selector.
 ```
 
 When the boards that match are there but cannot be leased now (unplugged, in `error`, `tainted`, `disabled`, `unreachable`, held by the owner or excluded from the pool), `by` exits 3 too, because a request does not wait for such a board, and lists them first under their own heading, with the status, when an `offline` board was last seen, and why it cannot be leased. The hint then asks to tell the user instead of changing the selector, for example for `by acquire --board esp32-8e97f7` while that board is unplugged:
@@ -160,12 +160,12 @@ When the boards that match are there but cannot be leased now (unplugged, in `er
 by: Board esp32-8e97f7 is offline (last seen 2026-12-16T09:12:00.000Z); a request does not wait for an offline board.
 boards that match but cannot be leased now:
   esp32-8e97f7 (offline, last seen 2026-12-16T09:12:00.000Z): The board is unplugged.
-chips that exist: esp32c6, esp32s3
+chips that can be leased: esp32c6, esp32s3
 families: esp; tags: none; interfaces: uart, usb-serial-jtag
 hint: details.unavailable names the boards that match but cannot be leased now, and why; a request does not wait for them. Tell the user which board needs the owner (unplugged, in error, tainted …) instead of retrying or changing the selector, unless another board will do.
 ```
 
-With `--chip esp32` and every ESP32 out of the pool, the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` The same section follows a ticket that ended unsatisfiable while `by` waited.
+With `--chip esp32` and every ESP32 out of the pool, the ESP32 is missing from `chips that can be leased:`, and the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` The same section follows a ticket that ended unsatisfiable while `by` waited.
 
 ## `by run`
 

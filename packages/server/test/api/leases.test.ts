@@ -103,7 +103,7 @@ describe("POST /leases", () => {
     expect(ticket.heartbeatExpiresAt).not.toBeNull();
   });
 
-  it("refuses a selector no board can serve with no_matching_board and the chips that exist", async () => {
+  it("refuses a selector no board can serve with no_matching_board and the chips that can be leased", async () => {
     const { call, addBoard } = await apiSetup();
     addBoard({ id: "c6-aaaaaa" });
     const res = await call("POST", "/leases", { body: { selector: { chip: "esp32h2" } } });

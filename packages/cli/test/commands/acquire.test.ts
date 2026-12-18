@@ -32,13 +32,13 @@ describe("by acquire", () => {
     expect(result.stdout).toBe(`${lease?.id}\n`);
   });
 
-  it("exits 3 for a chip no board has and prints the chips that exist and the closest boards (AE3)", async () => {
+  it("exits 3 for a chip no board has and prints the chips that can be leased and the closest boards (AE3)", async () => {
     const farm = await startFarm();
     const result = await by(farm, ["acquire", "--chip", "esp32h2"]);
     expect(result.code).toBe(3);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("by: ");
-    expect(result.stderr).toContain("chips that exist: esp32, esp32c6");
+    expect(result.stderr).toContain("chips that can be leased: esp32, esp32c6");
     expect(result.stderr).toContain("closest boards:");
     expect(result.stderr).toMatch(/chip is esp32c6, not esp32h2/);
     const json = await by(farm, ["acquire", "--chip", "esp32h2", "--json"]);
@@ -68,7 +68,7 @@ describe("by acquire", () => {
         `boards that match but cannot be leased now:\n  ${c6.id} \\(offline, last seen \\S+Z\\): The board is unplugged\\.\n`,
       ),
     );
-    expect(result.stderr).toContain("chips that exist: esp32\n");
+    expect(result.stderr).toContain("chips that can be leased: esp32\n");
     expect(result.stderr).toContain("hint: details.unavailable names the boards");
     expect(result.stderr).not.toContain("relax the selector");
   });

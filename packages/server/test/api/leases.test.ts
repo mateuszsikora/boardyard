@@ -10,6 +10,7 @@ import {
   LeaseListSchema,
   LeaseRequestResultSchema,
   LeaseSchema,
+  NoMatchingBoardDetailsSchema,
   type Ticket,
   TicketSchema,
 } from "@boardyard/shared";
@@ -111,6 +112,27 @@ describe("POST /leases", () => {
       code: "no_matching_board",
       details: { available: { chips: ["esp32c6"] } },
     });
+  });
+
+  it("names an offline board that a boardId selector asks for, in the message and details.unavailable", async () => {
+    const { call, addBoard } = await apiSetup();
+    addBoard({ id: "c6-8e97f7", status: "offline" });
+    addBoard({ id: "s3-aaaaaa", chip: "esp32s3" });
+    const res = await call("POST", "/leases", { body: { selector: { boardId: "c6-8e97f7" } } });
+    expect(res.status).toBe(409);
+    const error = errorOf(res.body);
+    expect(error).toMatchObject({
+      code: "no_matching_board",
+      retryable: false,
+      details: {
+        available: { chips: ["esp32s3"] },
+        unavailable: [{ boardId: "c6-8e97f7", status: "offline", unavailableReason: { code: "offline" } }],
+      },
+    });
+    expect(error.message).toMatch(
+      /^Board c6-8e97f7 is offline \(last seen \S+Z\); a request does not wait for an offline board\.$/,
+    );
+    expect(NoMatchingBoardDetailsSchema.parse(error.details).unavailable?.[0]?.lastSeenAt).toMatch(/Z$/);
   });
 
   it("refuses a body that does not match the schema, naming the field", async () => {

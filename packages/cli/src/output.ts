@@ -95,14 +95,26 @@ export function describeError(error: BoardyardError): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** What the farm has, and why each of the closest boards does not match (plan R22, AE3). */
+/**
+ * The boards that match but cannot be leased now, with their state and why; what the farm has; and why each of the
+ * closest boards does not match (plan R22, AE3).
+ */
 export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
   const list = (values: readonly string[]) => (values.length === 0 ? "none" : values.join(", "));
-  const { available, nearMisses } = details;
-  const lines = [
+  const { available, nearMisses, unavailable = [] } = details;
+  const lines: string[] = [];
+  if (unavailable.length > 0) {
+    lines.push("boards that match but cannot be leased now:");
+    for (const board of unavailable) {
+      const seen = board.lastSeenAt === null ? "" : `, last seen ${board.lastSeenAt}`;
+      const reason = board.unavailableReason === null ? "" : `: ${board.unavailableReason.message}`;
+      lines.push(`  ${board.boardId} (${board.status}${seen})${reason}`);
+    }
+  }
+  lines.push(
     `chips that exist: ${list(available.chips)}`,
     `families: ${list(available.families)}; tags: ${list(available.tags)}; interfaces: ${list(available.interfaces)}`,
-  ];
+  );
   if (nearMisses.length > 0) {
     lines.push("closest boards:");
     for (const miss of nearMisses) lines.push(`  ${miss.boardId}: ${miss.mismatches.map(describeMismatch).join("; ")}`);

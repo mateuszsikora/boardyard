@@ -4,6 +4,7 @@
 // concern, not this module's.
 
 import { z } from "zod";
+import { BoardStatusSchema, UnavailableReasonSchema } from "./board.ts";
 import {
   BoardIdSchema,
   ChipSchema,
@@ -13,6 +14,7 @@ import {
   InterfaceTypeSchema,
   SIM_FAMILY,
   TagSchema,
+  TimestampSchema,
 } from "./common.ts";
 
 const allowEfuseWritable = z
@@ -200,7 +202,25 @@ export function matchesSelector(selector: Selector, board: MatchableBoard): bool
   return selectorMismatches(selector, board).length === 0;
 }
 
-/** `details` of a `no_matching_board` error: what exists, and the boards that came closest (plan R22, AE3). */
+/** A board that matches the selector but cannot be leased now, so no request waits for it (plan KTD12). */
+export const UnavailableBoardSchema = z
+  .object({
+    boardId: z.string(),
+    status: BoardStatusSchema,
+    unavailableReason: UnavailableReasonSchema.nullable().describe(
+      "Why the board cannot be leased now, as `GET /boards` has it; null for an `unidentified` board.",
+    ),
+    lastSeenAt: TimestampSchema.nullable().describe(
+      "When the farm last saw an `offline` board; null in other statuses.",
+    ),
+  })
+  .meta({ id: "UnavailableBoard" });
+export type UnavailableBoard = z.infer<typeof UnavailableBoardSchema>;
+
+/**
+ * `details` of a `no_matching_board` error: what exists, the boards that came closest (plan R22, AE3), and the
+ * boards that match but cannot be leased now.
+ */
 export const NoMatchingBoardDetailsSchema = z
   .object({
     available: z.object({
@@ -210,6 +230,13 @@ export const NoMatchingBoardDetailsSchema = z
       interfaces: z.array(InterfaceTypeSchema),
     }),
     nearMisses: z.array(z.object({ boardId: z.string(), mismatches: z.array(SelectorMismatchSchema) })),
+    unavailable: z
+      .array(UnavailableBoardSchema)
+      .optional()
+      .describe(
+        "Up to 3 boards that match the selector but are offline, in error, tainted, disabled, unreachable, held or " +
+          "excluded from the pool, so no request waits for them; an older server leaves it out.",
+      ),
   })
   .meta({ id: "NoMatchingBoardDetails" });
 export type NoMatchingBoardDetails = z.infer<typeof NoMatchingBoardDetailsSchema>;

@@ -904,7 +904,7 @@ export class LeaseEngine {
       if (leaseRow !== undefined && leaseRow.endedAt === null && leaseRow.claimedAt === null) this.#touch(leaseRow.id);
       return this.#ticketView(ticketId);
     }
-    if (!isQueued(row.state)) throw ticketEndedError(row);
+    if (!isQueued(row.state)) throw ticketEndedError(this.#repo.db, row);
     const runtime = this.#tickets.get(ticketId);
     if (runtime !== undefined && runtime.heartbeatDeadline !== null) {
       const ttlMs = this.#settings(this.#repo.db).ticketTtl * 1000;
@@ -1739,7 +1739,7 @@ export class LeaseEngine {
       const row = getTicket(ctx.tx, ticketId);
       if (row === undefined) throw new BoardyardError("not_found", { message: `No ticket ${ticketId}.` });
       if (row.state === "granted") return;
-      if (!isQueued(row.state)) throw ticketEndedError(row);
+      if (!isQueued(row.state)) throw ticketEndedError(ctx.tx, row);
       this.#endTicket(ctx, row, "cancelled", "ticket_cancelled", by);
       ctx.emit({ type: "ticket.cancelled", ticketId, data: { ticketId, by } });
       if (row.state === "starving") this.#afterBoardsChanged(ctx);
@@ -1836,7 +1836,7 @@ export class LeaseEngine {
           : {
               at: row.endedAt.toISOString(),
               // The same error a heartbeat or a cancel of this ticket answers.
-              error: row.endErrorCode === null ? null : ticketEndedError(row).toBody().error,
+              error: row.endErrorCode === null ? null : ticketEndedError(db, row).toBody().error,
             },
     };
   }
@@ -1888,14 +1888,20 @@ function leaseEnd(row: LeaseRow): LeaseEnd | null {
   return { reason: row.endReason, detail: row.endDetail, boardId: row.endBoardId, at: row.endedAt.toISOString() };
 }
 
-/** The answer to a request on a ticket that left the queue without a lease. */
-function ticketEndedError(row: TicketRow): BoardyardError {
+/**
+ * The answer to a request on a ticket that left the queue without a lease. For an unsatisfiable ticket, `details`
+ * and `hint` are those of `noMatchingBoardError` for the ticket's selectors over the boards as they are now.
+ */
+function ticketEndedError(q: Queryable, row: TicketRow): BoardyardError {
   if (row.state === "cancelled") {
     return new BoardyardError("ticket_cancelled", row.endReason === null ? {} : { reason: row.endReason });
   }
   if (row.state === "unsatisfiable") {
+    const now = noMatchingBoardError(ticketSelectors(q, row.id), loadBoards(q));
     return new BoardyardError("no_matching_board", {
       message: "The ticket ended: no board could serve it for 60 s.",
+      hint: now.hint,
+      ...(now.details === undefined ? {} : { details: now.details }),
     });
   }
   if (row.endReason === "until") {

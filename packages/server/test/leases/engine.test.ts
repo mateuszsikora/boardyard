@@ -1,4 +1,4 @@
-import { BoardyardError, type FarmEvent, TicketSchema } from "@boardyard/shared";
+import { BoardyardError, type FarmEvent, NoMatchingBoardDetailsSchema, TicketSchema } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { EVENT_RETENTION_MS } from "../../src/db/repository.ts";
@@ -11,6 +11,7 @@ import {
   setting,
   ticket,
 } from "../../src/db/schema.ts";
+import { UNAVAILABLE_HINT } from "../../src/leases/allocator.ts";
 import {
   ACTIVITY_WRITE_INTERVAL_MS,
   LeaseEngine,
@@ -230,16 +231,44 @@ describe("tickets", () => {
     const ended = t.engine.getTicket(OWNER, waiting.id);
     expect(ended).toMatchObject({
       state: "unsatisfiable",
-      ended: { error: { code: "no_matching_board", message: "The ticket ended: no board could serve it for 60 s." } },
+      ended: {
+        error: {
+          code: "no_matching_board",
+          message: "The ticket ended: no board could serve it for 60 s.",
+          hint: UNAVAILABLE_HINT,
+          details: { unavailable: [{ boardId: "c6-000001", status: "offline" }] },
+        },
+      },
     });
     const event = t.events.find((e) => e.type === "ticket.ended");
     expect(event).toMatchObject({
       data: {
         ticketId: waiting.id,
-        error: { code: "no_matching_board", details: { available: { chips: ["esp32s3"] } } },
+        error: {
+          code: "no_matching_board",
+          message: "No board that can be leased matches the selector; 1 matching board is offline.",
+          details: {
+            available: { chips: ["esp32s3"] },
+            unavailable: [{ boardId: "c6-000001", status: "offline", unavailableReason: { code: "offline" } }],
+          },
+        },
       },
     });
+    const details = NoMatchingBoardDetailsSchema.parse(
+      (event?.data as { error: { details: unknown } } | undefined)?.error.details,
+    );
+    expect(details.unavailable?.[0]?.lastSeenAt).toMatch(/Z$/);
     expect(caught(() => t.engine.heartbeatTicket(OWNER, waiting.id)).code).toBe("no_matching_board");
+    // ended.error describes the boards as they are now: once the board is back, it no longer lists it, while the
+    // ticket.ended event keeps what was true when the ticket ended.
+    t.engine.setBoardStatus("c6-000001", "free");
+    const later = t.engine.getTicket(OWNER, waiting.id).ended?.error;
+    expect(later).toMatchObject({
+      code: "no_matching_board",
+      message: "The ticket ended: no board could serve it for 60 s.",
+      details: { unavailable: [] },
+    });
+    expect(later?.hint).not.toBe(UNAVAILABLE_HINT);
     expectValidEvents(t.events);
   });
 

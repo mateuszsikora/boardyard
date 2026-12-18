@@ -1,4 +1,11 @@
-import { ErrorBodySchema, LeaseSchema, TicketSchema } from "@boardyard/shared";
+import {
+  BoardDetailSchema,
+  BoardListSchema,
+  ErrorBodySchema,
+  LeaseSchema,
+  NoMatchingBoardDetailsSchema,
+  TicketSchema,
+} from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { Client } from "../../src/client.ts";
 import { Interrupted } from "../../src/context.ts";
@@ -37,6 +44,33 @@ describe("by acquire", () => {
     const json = await by(farm, ["acquire", "--chip", "esp32h2", "--json"]);
     expect(json.code).toBe(3);
     expect(ErrorBodySchema.parse(JSON.parse(json.stdout)).error.code).toBe("no_matching_board");
+  });
+
+  it("exits 3 for an unplugged board asked for by ID, naming it under its own heading", async () => {
+    const farm = await startFarm();
+    const { body } = await farm.api("GET", "/boards", "alice");
+    const c6 = BoardListSchema.parse(body).boards.find((board) => board.chip === "esp32c6");
+    if (c6 === undefined) throw new Error("no C6 board");
+    farm.devices.unplug("1-2.4");
+    await eventually(
+      async () =>
+        BoardDetailSchema.parse((await farm.api("GET", `/boards/${c6.id}`, "alice")).body).status === "offline",
+    );
+    const result = await by(farm, ["acquire", "--board", c6.id]);
+    expect(result.code).toBe(3);
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `by: Board ${c6.id} is offline \\(last seen \\S+Z\\); a request does not wait for an offline board\\.`,
+      ),
+    );
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `boards that match but cannot be leased now:\n  ${c6.id} \\(offline, last seen \\S+Z\\): The board is unplugged\\.\n`,
+      ),
+    );
+    expect(result.stderr).toContain("chips that exist: esp32\n");
+    expect(result.stderr).toContain("hint: details.unavailable names the boards");
+    expect(result.stderr).not.toContain("relax the selector");
   });
 
   it("exits 2 for a malformed selector before sending anything", async () => {
@@ -129,6 +163,9 @@ describe("by acquire", () => {
     expect(result.code).toBe(3);
     const body = ErrorBodySchema.parse(JSON.parse(result.stdout));
     expect(body.error.code).toBe("no_matching_board");
+    // The board that went away is named, so the agent can tell the user it is unplugged.
+    expect(NoMatchingBoardDetailsSchema.parse(body.error.details).unavailable).toMatchObject([{ status: "offline" }]);
+    expect(result.stderr).toContain("boards that match but cannot be leased now:");
   });
 
   it("exits 1 with server_unreachable when nothing answers", async () => {

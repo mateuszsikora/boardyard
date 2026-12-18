@@ -24,6 +24,8 @@ function candidate(id: string, overrides: Partial<CandidateBoard> = {}): Candida
     interfaces: [{ type: "uart" }],
     capabilities: { efuse_writable: false },
     status: "free",
+    statusDetail: null,
+    lastSeenAt: Date.parse("2026-12-16T09:12:00Z"),
     recoverable: false,
     excluded: false,
     needsCleanup: false,
@@ -159,6 +161,111 @@ describe("noMatchingBoardError", () => {
 
   it("keeps the shared default message for a single selector", () => {
     expect(noMatchingBoardError([{ chip: "esp32h2" }], []).message).toBe("No board matches the selector.");
+  });
+
+  it("names an offline board a boardId selector asks for, with when it was last seen", () => {
+    const boards = [candidate("c6-8e97f7", { status: "offline" }), candidate("c6-000002")];
+    const error = noMatchingBoardError([{ boardId: "c6-8e97f7" }], boards);
+    expect(error.code).toBe("no_matching_board");
+    expect(error.retryable).toBe(false);
+    expect(error.message).toBe(
+      "Board c6-8e97f7 is offline (last seen 2026-12-16T09:12:00.000Z); a request does not wait for an offline board.",
+    );
+    expect(error.hint).toContain("details.unavailable");
+    expect(error.hint).not.toContain("relax the selector");
+    expect(error.details).toMatchObject({
+      nearMisses: [],
+      unavailable: [
+        {
+          boardId: "c6-8e97f7",
+          status: "offline",
+          unavailableReason: { code: "offline", message: "The board is unplugged." },
+          lastSeenAt: "2026-12-16T09:12:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("keeps today's answer for a boardId no board has", () => {
+    const error = noMatchingBoardError([{ boardId: "c6-ffffff" }], [candidate("c6-8e97f7", { status: "offline" })]);
+    expect(error.message).toBe("No board matches the selector.");
+    expect(error.hint).toContain("relax the selector");
+    expect(error.details).toMatchObject({ unavailable: [] });
+  });
+
+  it("lists the matching boards that are offline or in error, leaving what exists unchanged", () => {
+    const boards = [
+      candidate("c6-000001", { chip: "esp32", status: "offline" }),
+      candidate("c6-000002", { chip: "esp32", status: "error", statusDetail: "flash_worn" }),
+      candidate("c6-000003", { chip: "esp32s3" }),
+      candidate("c6-000004"),
+    ];
+    const error = noMatchingBoardError([{ chip: "esp32" }], boards);
+    expect(error.message).toBe(
+      "No board that can be leased matches the selector; 2 matching boards cannot be leased now (1 offline, 1 in error).",
+    );
+    expect(error.details).toMatchObject({
+      available: { chips: ["esp32c6", "esp32s3"] },
+      unavailable: [
+        { boardId: "c6-000001", status: "offline", unavailableReason: { code: "offline" } },
+        { boardId: "c6-000002", status: "error", unavailableReason: { code: "flash_worn" }, lastSeenAt: null },
+      ],
+    });
+  });
+
+  it("counts the matching boards of one state, and lists at most three", () => {
+    const boards = ["1", "2", "3", "4"].map((n) => candidate(`c6-00000${n}`, { status: "tainted" }));
+    const error = noMatchingBoardError([{ chip: "esp32c6" }, C6], boards);
+    expect(error.message).toBe(
+      "No board that can be leased matches item 1 of the request; 4 matching boards are tainted.",
+    );
+    expect((error.details as { unavailable: unknown[] }).unavailable).toHaveLength(3);
+  });
+
+  it("names the board of a boardId item in a request of several items", () => {
+    const boards = [candidate("c6-000001"), candidate("c6-8e97f7", { status: "unreachable" })];
+    expect(noMatchingBoardError([C6, { boardId: "c6-8e97f7" }], boards).message).toBe(
+      "Item 2 of the request: board c6-8e97f7 is unreachable; a request does not wait for an unreachable board.",
+    );
+  });
+
+  it("keeps the too-few message and describes the first item when each item matches alone", () => {
+    const boards = [candidate("c6-000001", { tags: ["psram"] }), candidate("c6-000002", { status: "offline" })];
+    const error = noMatchingBoardError([C6, { tags: ["psram"] }], boards);
+    expect(error.message).toBe("The farm has too few boards to serve all 2 items at once.");
+    expect(error.hint).toContain("details.unavailable");
+    expect(error.details).toMatchObject({ item: 0, unavailable: [{ boardId: "c6-000002", status: "offline" }] });
+  });
+
+  it("names a board excluded from the pool or held by the owner as such", () => {
+    expect(noMatchingBoardError([{ boardId: "c6-000001" }], [candidate("c6-000001", { excluded: true })]).message).toBe(
+      "Board c6-000001 is excluded from the pool; a request does not wait for a board excluded from the pool.",
+    );
+    expect(
+      noMatchingBoardError([{ boardId: "c6-000001" }], [candidate("c6-000001", { excluded: true, status: "disabled" })])
+        .message,
+    ).toBe("Board c6-000001 is disabled; a request does not wait for a disabled board.");
+    expect(
+      noMatchingBoardError([{ boardId: "c6-000001" }], [candidate("c6-000001", { excluded: true, status: "offline" })])
+        .message,
+    ).toBe(
+      "Board c6-000001 is offline (last seen 2026-12-16T09:12:00.000Z); a request does not wait for an offline board. " +
+        "It is also excluded from the pool.",
+    );
+    expect(
+      noMatchingBoardError([{ boardId: "c6-000001" }], [candidate("c6-000001", { excluded: true, status: "error" })])
+        .message,
+    ).toBe(
+      "Board c6-000001 is in error; a request does not wait for a board in error. It is also excluded from the pool.",
+    );
+    const held = candidate("c6-000001", { status: "leased", lease: { id: "l1", mode: "hold" } });
+    const error = noMatchingBoardError([C6], [held]);
+    expect(error.message).toBe(
+      "No board that can be leased matches the selector; 1 matching board is held by the owner.",
+    );
+    expect(error.details).toMatchObject({
+      unavailable: [{ boardId: "c6-000001", unavailableReason: { code: "held" } }],
+    });
   });
 });
 

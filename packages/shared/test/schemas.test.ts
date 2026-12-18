@@ -88,6 +88,7 @@ const board = {
     hardExpiresAt: "2026-11-27T12:00:00Z",
     until: null,
     note: null,
+    label: null,
   },
   queueLength: 1,
   health: {
@@ -226,6 +227,15 @@ describe("LeaseRequestSchema", () => {
     expect(LeaseRequestSchema.safeParse({ selector: {}, label: "x".repeat(100) }).success).toBe(true);
     expect(LeaseRequestSchema.safeParse({ selector: {}, label: "x".repeat(101) }).success).toBe(false);
     expect(LeaseRequestSchema.safeParse({ selector: {}, label: "" }).success).toBe(false);
+    // Every token sees a holder's label, and by boards prints it in a table: no newline or terminal escape.
+    expect(LeaseRequestSchema.safeParse({ selector: {}, label: "uart-tout-c6 · ok" }).success).toBe(true);
+    expect(LeaseRequestSchema.safeParse({ selector: {}, label: "x\nc3-ffffff free" }).success).toBe(false);
+    expect(LeaseRequestSchema.safeParse({ selector: {}, label: "\u001b[31mred" }).success).toBe(false);
+    expect(LeaseRequestSchema.safeParse({ selector: {}, label: "a\u009bb" }).success).toBe(false);
+    for (const mark of ["\u2028", "\u2029", "\u202e", "\u2066", "\u200f", "\u061c"]) {
+      expect(LeaseRequestSchema.safeParse({ selector: {}, label: `a${mark}b` }).success).toBe(false);
+    }
+    expect(LeaseRequestSchema.safeParse({ selector: {}, label: "żółw ✓ 🐢" }).success).toBe(true);
   });
 
   it("caps idleTimeout at 30 minutes", () => {

@@ -31,7 +31,10 @@ for (const chip of chipsUnderTest()) {
     ]);
     assert.equal(exec.code, 0, `${exec.stdout}\n${exec.stderr}`);
     const first = leasedId(exec.stderr, farm.boardId, chip);
-    assert.match(exec.stderr, new RegExp(`Released lease ${first}\\.`));
+    assert.match(
+      exec.stderr,
+      new RegExp(`Released lease ${first} \\(${farm.boardId}\\) after [\\dhms]+; esptool exited 0\\.`),
+    );
     const released = Date.now();
 
     const cleaned = await farm.waitForBoard("free");

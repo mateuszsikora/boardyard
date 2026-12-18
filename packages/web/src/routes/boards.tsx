@@ -48,6 +48,12 @@ export function hubsOf(slots: readonly Slot[]): Hub[] {
     .map((hub) => ({ ...hub, slots: hub.slots.sort((a, b) => a.port - b.port) }));
 }
 
+/** What follows the holder's name on a card: its lease's label and its mode unless `normal`, in one pair of parentheses. */
+export function holderDetail(holder: NonNullable<Board["holder"]>): string {
+  const parts = [...(holder.label === null ? [] : [holder.label]), ...(holder.mode === "normal" ? [] : [holder.mode])];
+  return parts.length === 0 ? "" : ` (${parts.join(", ")})`;
+}
+
 function Expiry({ board, now }: { board: Board; now: number }) {
   if (board.holder === null) return null;
   const deadline = hardDeadline(board.holder);
@@ -127,13 +133,13 @@ export function BoardSummary({
       <div className="mt-auto grid gap-2">
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
           <dt className="text-muted-foreground">Holder</dt>
-          <dd data-field="holder">
+          <dd data-field="holder" className="min-w-0 [overflow-wrap:anywhere]">
             {board.holder === null ? (
               "–"
             ) : (
               <>
                 {formatOwner(board.holder.owner)}
-                {board.holder.mode === "normal" ? "" : ` (${board.holder.mode})`} · <Expiry board={board} now={now} />
+                {holderDetail(board.holder)} · <Expiry board={board} now={now} />
               </>
             )}
           </dd>

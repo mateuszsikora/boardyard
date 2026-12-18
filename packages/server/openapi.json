@@ -1522,6 +1522,13 @@
               "null"
             ],
             "description": "The owner's note on a manual hold, e.g. on my desk; null otherwise."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lease's label, e.g. uart-tout-c6, shown to every token; null when the lease has none."
           }
         },
         "required": [
@@ -1532,7 +1539,8 @@
           "idleExpiresAt",
           "hardExpiresAt",
           "until",
-          "note"
+          "note",
+          "label"
         ]
       },
       "Owner": {
@@ -2672,7 +2680,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100,
-            "description": "Free text to find the lease again."
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069]+$",
+            "description": "Free text to find the lease again, without control characters, line separators or text direction marks; every token sees it on the board."
           }
         },
         "additionalProperties": false

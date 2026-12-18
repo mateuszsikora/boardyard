@@ -117,6 +117,10 @@ export const HolderSchema = z
     hardExpiresAt: TimestampSchema.nullable(),
     until: TimestampSchema.nullable(),
     note: z.string().nullable().describe("The owner's note on a manual hold, e.g. on my desk; null otherwise."),
+    label: z
+      .string()
+      .nullable()
+      .describe("The lease's label, e.g. uart-tout-c6, shown to every token; null when the lease has none."),
   })
   .meta({ id: "Holder" });
 export type Holder = z.infer<typeof HolderSchema>;

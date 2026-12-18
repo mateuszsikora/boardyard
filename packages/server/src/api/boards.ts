@@ -263,6 +263,7 @@ export function boardViews(
         hardExpiresAt: active.hardExpiresAt,
         until: active.until,
         note: active.note,
+        label: active.label,
       });
     }
   }

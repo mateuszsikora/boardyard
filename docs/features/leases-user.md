@@ -19,7 +19,7 @@ The body takes:
 | `selector` | | What the board must be: `chip`, `family`, `tags`, `interface`, or one board by `boardId`. |
 | `items` | | Instead of `selector`, up to 8 selectors to get several boards at once, all or nothing. |
 | `idleTimeout` | `300` | Seconds without activity before the lease ends, from 10 to 1800. |
-| `label` | | Up to 100 characters, to recognize the lease later. |
+| `label` | | Up to 100 characters, to recognize the lease later. `GET /api/v1/boards` shows it in the `holder` of the board the lease holds, to every token, and `by boards` after the holder's name, so give parallel leases different labels; write nothing in it you would not show the rest of the farm. No control characters (a newline, a terminal escape), line separators or text direction marks: `invalid_request`, `label: must not contain control characters, line separators or text direction marks.` |
 | `mode` | `normal` | `long` for a [long lease](#long-leases) that ends at `until` instead of on idleness or `maxDuration`. |
 | `until` | | With `mode` `long` only, and required with it: when the long lease ends, an ISO 8601 time. |
 

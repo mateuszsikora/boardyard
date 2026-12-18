@@ -4,7 +4,7 @@
 
 import type { Fingerprint } from "@boardyard/shared";
 import { and, eq, sql } from "drizzle-orm";
-import { isStrong } from "../boards/identity.ts";
+import { cleanupOf, isStrong } from "../boards/identity.ts";
 import type { Queryable } from "../db/repository.ts";
 import { board, boardHealth, boardSettings, type FlashRange, lease, leaseItem } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
@@ -147,8 +147,15 @@ export function recordSelfTest(ctx: CommandContext, boardId: string, heartbeat: 
   if (heartbeat.flash === "fail") recordFailure(ctx, boardId, "self_test");
   if (heartbeat.psramMb === null) return;
   const settings = ctx.tx
-    .select({ tags: boardSettings.tags, note: boardSettings.note, efuseProtection: boardSettings.efuseProtection })
+    .select({
+      tags: boardSettings.tags,
+      note: boardSettings.note,
+      efuseProtection: boardSettings.efuseProtection,
+      cleanup: boardSettings.cleanup,
+      family: board.family,
+    })
     .from(boardSettings)
+    .innerJoin(board, eq(board.id, boardSettings.boardId))
     .where(eq(boardSettings.boardId, boardId))
     .get();
   if (settings === undefined || settings.tags.includes(PSRAM_TAG)) return;
@@ -158,7 +165,13 @@ export function recordSelfTest(ctx: CommandContext, boardId: string, heartbeat: 
   ctx.emit({
     type: "board.settings",
     boardId,
-    data: { boardId, tags, note: settings.note, efuseWritable: !settings.efuseProtection },
+    data: {
+      boardId,
+      tags,
+      note: settings.note,
+      efuseWritable: !settings.efuseProtection,
+      cleanup: cleanupOf(settings.family, settings.cleanup),
+    },
   });
 }
 

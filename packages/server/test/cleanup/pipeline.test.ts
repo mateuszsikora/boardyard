@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { countLeases, PSRAM_TAG, recordServerFlash } from "../../src/cleanup/flash-health.ts";
+import { countLeases, PSRAM_TAG, recordSelfTest, recordServerFlash } from "../../src/cleanup/flash-health.ts";
 import { RATED_ERASE_CYCLES } from "../../src/cleanup/flash-ranges.ts";
 import { HEARTBEAT_TIMEOUT_MS } from "../../src/cleanup/idle-console.ts";
 import { deepTestPattern, efuseChanges, sameBoard } from "../../src/cleanup/pipeline.ts";
@@ -430,12 +430,35 @@ describe("the cleanup pipeline", () => {
     expect(farm.health(id).lastSelfTestPsram).toBe("8MB");
     const sent = () => farm.events.filter((event) => event.type === "board.settings");
     expect(sent().map((event) => event.data)).toEqual([
-      { boardId: id, tags: ["camera", PSRAM_TAG], note: null, efuseWritable: false },
+      { boardId: id, tags: ["camera", PSRAM_TAG], note: null, efuseWritable: false, cleanup: "full" },
     ]);
     farm.consoles.set(id, mac, { psramMb: null });
     await farm.release(farm.lease(id));
     expect(tags()).toEqual(["camera", PSRAM_TAG]);
     expect(sent()).toHaveLength(1);
+  });
+
+  it("sends the board's own cleanup setting with the psram tag", async () => {
+    const farm = await cleanupFarm();
+    const { id, mac } = farm.addEsp({ id: "s3-0000ab", chip: "esp32s3" });
+    farm.repo.db.update(boardSettings).set({ cleanup: "reset" }).where(eq(boardSettings.boardId, id)).run();
+    farm.engine.scheduler.run("selfTest", (ctx) =>
+      recordSelfTest(ctx, id, {
+        version: 1,
+        chip: "esp32s3",
+        mac,
+        uptimeSeconds: 1,
+        flash: "ok",
+        flashSector: 0,
+        psramMb: 8,
+        identify: null,
+      }),
+    );
+    const sent = farm.events.filter((event) => event.type === "board.settings");
+    expect(sent.map((event) => event.data)).toEqual([
+      { boardId: id, tags: [PSRAM_TAG], note: null, efuseWritable: false, cleanup: "reset" },
+    ]);
+    expectValidEvents(farm.events);
   });
 
   it("cleans a board left needs_cleanup by a restart from the start, with the last lease's flags", async () => {

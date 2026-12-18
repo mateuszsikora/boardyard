@@ -1,9 +1,17 @@
 // Board identity (plan U6, R2, KTD4): board IDs from fingerprints, strong and weak fingerprints, the USB serials
-// that are not unique, and the rules the board registry applies when an interface goes away or a board comes back.
-// Pure, so the rules are tested without a registry. Documented in docs/features/boards-technical.md.
+// that are not unique, the rules the board registry applies when an interface goes away or a board comes back, and
+// what the cleanup after a lease does for a board's family. Pure, so the rules are tested without a registry.
+// Documented in docs/features/boards-technical.md.
 
 import { createHash } from "node:crypto";
-import type { BoardStatus, Fingerprint, Hardware, InterfaceType } from "@boardyard/shared";
+import {
+  type BoardStatus,
+  type CleanupSetting,
+  type Fingerprint,
+  type Hardware,
+  type InterfaceType,
+  SIM_FAMILY,
+} from "@boardyard/shared";
 import type { SerialDevice } from "../devices/topology.ts";
 import type { ProbeResult } from "../drivers/contract.ts";
 
@@ -15,6 +23,18 @@ export const NATIVE_INTERFACES: ReadonlySet<InterfaceType> = new Set<InterfaceTy
 
 /** The family of boards that no driver identified (docs/spec.md, "Drivers"). */
 export const GENERIC_SERIAL = "generic-serial";
+
+/**
+ * What the cleanup pipeline (cleanup/pipeline.ts, `#clean`) will do after the board's lease, as `Board.cleanup` and
+ * the `board.settings` event show it: an esp or simulated board gets its `cleanup` setting (`setting`, the default
+ * for a board without a settings row), a generic-serial board no cleanup, and any other family only a reset and a
+ * probe (`#other`). A family whose cleanup comes to follow the setting belongs with esp here.
+ */
+export function cleanupOf(family: string, setting: CleanupSetting): CleanupSetting | null {
+  if (family === GENERIC_SERIAL) return null;
+  if (family === "esp" || family === SIM_FAMILY) return setting;
+  return "reset";
+}
 
 /**
  * USB serial numbers that many devices share, so they identify nothing: CP210x bridges often report `0001`, and

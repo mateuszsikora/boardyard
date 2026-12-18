@@ -4087,6 +4087,18 @@
                   "efuseWritable": {
                     "type": "boolean",
                     "description": "The board's efuse_writable capability: eFuse protection is off."
+                  },
+                  "cleanup": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "full",
+                      "reset",
+                      null
+                    ],
+                    "description": "The board's cleanup after a lease, as Board.cleanup shows it: full, reset, or null for a generic-serial board, which gets none. Absent from events stored before the field existed, which does not mean null."
                   }
                 },
                 "required": [

@@ -20,7 +20,7 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
-import { GENERIC_SERIAL } from "../boards/identity.ts";
+import { cleanupOf } from "../boards/identity.ts";
 import type { BoardPresence } from "../boards/registry.ts";
 import { RATED_ERASE_CYCLES } from "../cleanup/flash-ranges.ts";
 import type { Queryable } from "../db/repository.ts";
@@ -161,17 +161,6 @@ function isPresent(row: BoardRow, presence: Presence): boolean {
   return presence === null ? row.board.status !== "offline" : presence.isPresent(row.board.id);
 }
 
-/**
- * What the cleanup pipeline (cleanup/pipeline.ts, `#clean`) will do after the board's lease: an esp or simulated
- * board gets its `cleanup` setting, a generic-serial board no cleanup, and any other family only a reset and a probe
- * (`#other`). A family whose cleanup comes to follow the setting belongs with esp here.
- */
-function cleanupOf(row: BoardRow): LeaseBoard["cleanup"] {
-  if (row.board.family === GENERIC_SERIAL) return null;
-  if (row.board.family === "esp" || row.board.family === SIM_FAMILY) return row.settings?.cleanup ?? DEFAULT_CLEANUP;
-  return "reset";
-}
-
 function basicsOf(
   row: BoardRow,
   own: readonly (typeof boardInterface.$inferSelect)[],
@@ -216,7 +205,7 @@ function basicsOf(
         hasRealPower(row.slot, presence?.switchesPorts?.() === true),
       ),
       tags: row.settings?.tags ?? [],
-      cleanup: cleanupOf(row),
+      cleanup: cleanupOf(row.board.family, row.settings?.cleanup ?? DEFAULT_CLEANUP),
       hardware: row.board.hardware ?? null,
     },
     tunnelInterface: tunnel?.type ?? null,

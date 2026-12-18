@@ -2,7 +2,13 @@
 
 import { z } from "zod";
 import { ErrorDetailSchema } from "../errors.ts";
-import { BoardInterfaceSchema, BoardSchema, BoardStatusSchema, UnavailableReasonSchema } from "./board.ts";
+import {
+  BoardInterfaceSchema,
+  BoardSchema,
+  BoardStatusSchema,
+  CleanupSettingSchema,
+  UnavailableReasonSchema,
+} from "./board.ts";
 import {
   BoardIdSchema,
   fromDecimalString,
@@ -93,6 +99,11 @@ export const EventSchema = z
         tags: z.array(TagSchema),
         note: z.string().nullable(),
         efuseWritable: z.boolean().describe("The board's efuse_writable capability: eFuse protection is off."),
+        cleanup: CleanupSettingSchema.nullable()
+          .optional()
+          .describe(
+            "The board's cleanup after a lease, as Board.cleanup shows it: full, reset, or null for a generic-serial board, which gets none. Absent from events stored before the field existed, which does not mean null.",
+          ),
       }),
     ),
     event(

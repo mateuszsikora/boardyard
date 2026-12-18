@@ -116,7 +116,7 @@ describe("requesting a lease", () => {
     expect(t.engine.getTicket(OWNER, newer.id)).toMatchObject({ state: "waiting", position: 1 });
   });
 
-  it("refuses a selector no matchable board serves with no_matching_board, listing what exists (AE3)", async () => {
+  it("refuses a selector no matchable board serves with no_matching_board, listing what can be leased (AE3)", async () => {
     const t = await setup();
     t.addBoard({ id: "c6-000001", tags: ["psram"] });
     t.addBoard({ id: "s3-000002", chip: "esp32s3", tags: ["bme280@i2c"] });

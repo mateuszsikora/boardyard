@@ -218,7 +218,7 @@ export const UnavailableBoardSchema = z
 export type UnavailableBoard = z.infer<typeof UnavailableBoardSchema>;
 
 /**
- * `details` of a `no_matching_board` error: what exists, the boards that came closest (plan R22, AE3), and the
+ * `details` of a `no_matching_board` error: what the boards that can be leased offer, the boards that came closest (plan R22, AE3), and the
  * boards that match but cannot be leased now.
  */
 export const NoMatchingBoardDetailsSchema = z

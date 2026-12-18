@@ -90,7 +90,7 @@ export const ERRORS = {
     exit: "no_matching_board",
     retryable: false,
     message: "No board matches the selector.",
-    hint: "details lists the families, chips, tags, and interfaces that exist and the closest boards; relax the selector.",
+    hint: "details lists the families, chips, tags, and interfaces of the boards that can be leased and the closest boards; relax the selector.",
   },
   long_lease_limit: {
     status: 409,

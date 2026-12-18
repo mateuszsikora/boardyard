@@ -71,8 +71,8 @@ export class Output {
   }
 
   /**
-   * Reports an error: on stderr as `by: <message>`, its hint and, for `no_matching_board`, what exists and the
-   * closest boards; with --json also as the error body on stdout, unless a result went there already.
+   * Reports an error: on stderr as `by: <message>`, its hint and, for `no_matching_board`, the boards that match but
+   * cannot be leased now, what the boards that can be leased offer, and the closest boards; with --json also as the error body on stdout, unless a result went there already.
    */
   error(error: BoardyardError): void {
     this.#io.stderr(describeError(error));
@@ -96,7 +96,8 @@ export function describeError(error: BoardyardError): string {
 }
 
 /**
- * The boards that match but cannot be leased now, with their state and why; what the farm has; and why each of the
+ * The boards that match but cannot be leased now, with their state and why; the chips, families, tags
+ * and interfaces of the boards that can be leased; and why each of the
  * closest boards does not match (plan R22, AE3).
  */
 export function describeNoMatch(details: NoMatchingBoardDetails): string[] {

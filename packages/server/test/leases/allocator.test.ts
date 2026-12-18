@@ -140,7 +140,7 @@ describe("matchable and allocatable boards (KTD12)", () => {
 });
 
 describe("noMatchingBoardError", () => {
-  it("describes the first item no board matches, with what exists and the near misses", () => {
+  it("describes the first item no board matches, with what the boards that can be leased offer and the near misses", () => {
     const boards = [
       candidate("c6-000001", { tags: ["psram"] }),
       candidate("s3-000002", { chip: "esp32s3" }),
@@ -193,7 +193,7 @@ describe("noMatchingBoardError", () => {
     expect(error.details).toMatchObject({ unavailable: [] });
   });
 
-  it("lists the matching boards that are offline or in error, leaving what exists unchanged", () => {
+  it("lists the matching boards that are offline or in error, leaving what can be leased unchanged", () => {
     const boards = [
       candidate("c6-000001", { chip: "esp32", status: "offline" }),
       candidate("c6-000002", { chip: "esp32", status: "error", statusDetail: "flash_worn" }),

@@ -8,6 +8,7 @@ import type {
   BoardLeaseHistoryEntry,
   BoardSettings,
   FarmEvent,
+  Holder,
   HostStatus,
   Lease,
   Notification,
@@ -25,6 +26,7 @@ import { PREVIEW_GIVE_UP, PreviewConnection } from "../src/api/preview.ts";
 import { createWebApp } from "../src/app.ts";
 import { describePreview, SerialPreview } from "../src/components/serial-preview.tsx";
 import { LogBuffer } from "../src/lib/log-buffer.ts";
+import { holderDetail } from "../src/routes/boards.tsx";
 import { checkThreshold, describeVersionCheck } from "../src/routes/settings.tsx";
 
 // Each test renders the whole app in jsdom; while the rest of the suite runs in parallel that may take seconds.
@@ -142,6 +144,7 @@ const LEASED = board("c6-a1b2c3", 1, {
     hardExpiresAt: "2099-01-01T01:00:00.000Z",
     until: null,
     note: null,
+    label: null,
   },
 });
 
@@ -635,6 +638,25 @@ describe("the Boards view", () => {
     expect(cards[4]?.textContent).toContain("esp32c3");
     // A slot whose test found that its port keeps VBUS on, as on the UH720.
     expect(cards[1]?.querySelector("[data-field=power]")?.textContent).toBe("not available");
+  });
+
+  it("shows the label of the lease that holds a board, on its card and in the Board view", async () => {
+    const labelled = (farm: ReturnType<typeof fakeFarm>) => {
+      farm.state.boards[0] = { ...LEASED, holder: { ...(LEASED.holder as Holder), label: "uart-tout-c6" } };
+    };
+    const page = await render("/", labelled);
+    await until(() => page.container.querySelector('[data-slot-id="1-1:1"] [data-field=holder]') !== null);
+    expect(page.container.querySelector('[data-slot-id="1-1:1"] [data-field=holder]')?.textContent).toMatch(
+      /^laptop-claude \(uart-tout-c6\) · ends in /,
+    );
+    const detail = await render("/boards/c6-a1b2c3", labelled);
+    await until(() => detail.container.textContent?.includes("uart-tout-c6") === true);
+    expect(detail.container.textContent).toContain("Labeluart-tout-c6");
+    // The label and a mode other than normal share one pair of parentheses.
+    const holder = LEASED.holder as Holder;
+    expect(holderDetail(holder)).toBe("");
+    expect(holderDetail({ ...holder, mode: "long" })).toBe(" (long)");
+    expect(holderDetail({ ...holder, label: "soak", mode: "long" })).toBe(" (soak, long)");
   });
 
   it("marks the statuses that need attention and colours each card by its board's status", async () => {

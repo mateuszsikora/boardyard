@@ -4,6 +4,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
+import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { BoardyardError, ErrorDetailSchema, type Lease, LeaseSchema } from "@boardyard/shared";
 import { z } from "zod";
@@ -65,6 +66,35 @@ export function substitute(args: readonly string[], variables: Variables): strin
 /** The shell's exit code for a process a signal ended: 128 plus the signal's number. */
 function signalExitCode(signal: NodeJS.Signals): number {
   return 128 + (constants.signals[signal] ?? 0);
+}
+
+/** A duration as the last note of `by exec` gives it: `14s`, `2m14s`, `1h2m14s`. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}h${minutes}m${seconds}s`;
+  if (minutes > 0) return `${minutes}m${seconds}s`;
+  return `${seconds}s`;
+}
+
+/**
+ * The last note of `by exec` after a release: the lease, its board, how long it was held and how the command
+ * ended, so that the stderr of parallel sessions interleaved in one log can be read line by line, e.g.
+ * `Released lease l-… (c6-a1b2c3) after 2m14s; esptool exited 0.`
+ */
+export function releasedNote(
+  leaseId: string,
+  boardId: string,
+  heldMs: number,
+  command: readonly string[],
+  exitCode: number | null,
+  signal: string | null,
+): string {
+  const name = basename(command[0] ?? "command");
+  const outcome = exitCode !== null ? `exited ${exitCode}` : signal !== null ? `was ended by ${signal}` : "did not run";
+  return `Released lease ${leaseId} (${boardId}) after ${formatElapsed(heldMs)}; ${name} ${outcome}.`;
 }
 
 /** A failure as `by exec` reports it: an Interrupted or a BoardyardError as they are, anything else as a bug. */
@@ -198,6 +228,7 @@ async function runChild(
 async function exec(ctx: Context, argv: readonly string[], wish: ReturnType<typeof leaseWish>, port?: number) {
   const lease = await acquire(ctx, wish);
   ctx.out.note(describeLease(lease));
+  const leasedAt = Date.now();
   const boardId = lease.items[0]?.board.id ?? "";
   const result: ExecResult = {
     lease,
@@ -213,11 +244,12 @@ async function exec(ctx: Context, argv: readonly string[], wish: ReturnType<type
   // One release, which Ctrl+C starts at once while the command is still being stopped.
   let releasing: Promise<void> | undefined;
   let releaseError: BoardyardError | Interrupted | undefined;
+  let releasedAt: number | undefined;
   const release = () => {
     releasing ??= releaseLease(ctx, lease.id).then(
       () => {
         result.released = true;
-        ctx.out.note(`Released lease ${lease.id}.`);
+        releasedAt = Date.now();
       },
       (error: unknown) => {
         // A lease that ended for another reason is reported by its own error, not as a failed release.
@@ -256,6 +288,13 @@ async function exec(ctx: Context, argv: readonly string[], wish: ReturnType<type
   // Released on every way out, before the command ends: after an error, and after Ctrl+C, whose signal this does
   // not use.
   await release();
+  // Noted once the command has ended, also after a Ctrl+C released the lease while the command was stopping, so
+  // that the note can say how it ended.
+  if (releasedAt !== undefined) {
+    ctx.out.note(
+      releasedNote(lease.id, boardId, releasedAt - leasedAt, result.command, result.exitCode, result.signal),
+    );
+  }
   if (releaseError !== undefined && failure === undefined && result.exitCode === 0) failure = releaseError;
   if (failure instanceof Interrupted) result.interrupted = failure.signal;
   else if (failure !== undefined) result.error = failure.toBody().error;

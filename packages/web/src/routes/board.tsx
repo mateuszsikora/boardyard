@@ -85,6 +85,7 @@ function LeaseSection({ board, now }: { board: Board; now: number }) {
               {holder.leaseId}
             </span>,
           ],
+          ...(holder.label === null ? [] : ([["Label", holder.label]] as [string, React.ReactNode][])),
           ["Mode", holder.mode === "hold" ? "manual hold" : holder.mode],
           ...(holder.mode === "hold" ? ([["Note", holder.note ?? "–"]] as [string, React.ReactNode][]) : []),
           ["Since", formatTime(holder.since)],

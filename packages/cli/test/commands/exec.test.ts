@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { leaseItem } from "@boardyard/server/src/db/schema.ts";
 import { describe, expect, it } from "vitest";
-import { ExecResultSchema, substitute } from "../../src/commands/exec.ts";
+import { ExecResultSchema, formatElapsed, releasedNote, substitute } from "../../src/commands/exec.ts";
 import { Interrupted } from "../../src/context.ts";
 import { by, eventually, jsonResponse, requestsTo, startFarm, tempDir } from "../helpers.ts";
 import { PyClient } from "../tunnel/py-client.ts";
@@ -206,7 +206,10 @@ describe("by exec", () => {
     const [lease] = await farm.leasesOf("alice");
     expect(result.stdout).toBe(`lease ${lease?.id} board ${lease?.items[0]?.board.id}\n`);
     expect(lease?.ended?.reason).toBe("released");
-    expect(result.stderr).toMatch(/Released lease [\w-]+\./);
+    // The last note names the board and how the command ended, so parallel sessions' stderr can be told apart.
+    expect(result.stderr).toMatch(
+      new RegExp(`Released lease ${lease?.id} \\(${lease?.items[0]?.board.id}\\) after \\d+s; node exited 3\\.\\n$`),
+    );
   });
 
   it("keeps the lease while a silent command runs longer than its idle timeout", async () => {
@@ -251,6 +254,12 @@ describe("by exec", () => {
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");
     expect(result.stderr).toContain("by: interrupted by SIGINT");
+    // Released at once, noted when the command has ended, with the signal that ended it.
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `Released lease ${lease?.id} \\(${lease?.items[0]?.board.id}\\) after \\d+s; node was ended by SIGINT\\.`,
+      ),
+    );
   });
 
   it("does not start the command after a Ctrl+C that came once the lease was granted, and releases", async () => {
@@ -332,6 +341,19 @@ describe("by exec", () => {
     expect(missing.stderr).toContain("Cannot run /nonexistent/command");
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");
+  });
+
+  it("ends with a note that names the lease, the board, the time held and how the command ended", () => {
+    expect(releasedNote("l-1", "c6-a1b2c3", 134_400, ["/usr/bin/esptool", "chip-id"], 0, null)).toBe(
+      "Released lease l-1 (c6-a1b2c3) after 2m14s; esptool exited 0.",
+    );
+    expect(releasedNote("l-1", "c6-a1b2c3", 900, ["sh", "-c", "sleep 9"], null, "SIGTERM")).toBe(
+      "Released lease l-1 (c6-a1b2c3) after 1s; sh was ended by SIGTERM.",
+    );
+    expect(releasedNote("l-1", "c6-a1b2c3", 0, ["/nonexistent/flasher"], null, null)).toBe(
+      "Released lease l-1 (c6-a1b2c3) after 0s; flasher did not run.",
+    );
+    expect(formatElapsed(3_723_000)).toBe("1h2m3s");
   });
 
   it("replaces $BY_PORT, $BY_LEASE and $BY_BOARD, also in braces, but not longer names", () => {

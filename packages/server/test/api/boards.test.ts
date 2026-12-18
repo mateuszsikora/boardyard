@@ -11,24 +11,28 @@ describe("GET /boards views", () => {
     const { engine, repo, addBoard } = await setup();
     addBoard({ id: "c6-aaaaaa", tags: ["psram"] });
     addBoard({ id: "serial-bbbbbb", family: "generic-serial", chip: null });
+    addBoard({ id: "c6-cccccc" });
     const granted = engine.requestLease(OTHER, { selector: { boardId: "c6-aaaaaa" } });
+    const labelled = engine.requestLease(OTHER, { selector: { boardId: "c6-cccccc" }, label: "uart-tout-c6" });
+    if (labelled.kind !== "lease") throw new Error("expected a lease");
     if (granted.kind !== "lease") throw new Error("expected a lease");
     engine.requestLease(OTHER, { selector: { chip: "esp32c6" } });
 
-    const [esp, serial] = boardViews(repo.db, engine);
-    for (const view of [esp, serial]) expect(BoardSchema.safeParse(view).success).toBe(true);
+    const [esp, other, serial] = boardViews(repo.db, engine);
+    for (const view of [esp, other, serial]) expect(BoardSchema.safeParse(view).success).toBe(true);
     expect(esp).toMatchObject({
       id: "c6-aaaaaa",
       status: "leased",
       unavailableReason: { code: "leased" },
       tags: ["psram"],
       queueLength: 1,
-      holder: { leaseId: granted.lease.id, owner: OTHER, mode: "normal" },
+      holder: { leaseId: granted.lease.id, owner: OTHER, mode: "normal", label: null },
       capabilities: { reset: true, flash: true, power: false, power_cycle: "emulated", efuse_writable: false },
       power: { backend: "none", verdict: "unverified", state: "unknown" },
       interfaces: [{ type: "uart", slot: "1-2:1", present: true, tty: null }],
       health: { flashWear: { estimatedPercent: 0, ratedCycles: 100000, lowerBound: true } },
     });
+    expect(other?.holder).toMatchObject({ leaseId: labelled.lease.id, label: "uart-tout-c6" });
     expect(serial).toMatchObject({
       id: "serial-bbbbbb",
       status: "free",
@@ -39,7 +43,7 @@ describe("GET /boards views", () => {
     });
 
     repo.db.update(boardSettings).set({ excluded: true }).where(eq(boardSettings.boardId, "serial-bbbbbb")).run();
-    expect(boardViews(repo.db, engine)[1]?.unavailableReason).toMatchObject({ code: "disabled" });
+    expect(boardViews(repo.db, engine)[2]?.unavailableReason).toMatchObject({ code: "disabled" });
   });
 
   it("shows the cleanup the pipeline will run: the setting, none, or a reset for another family", async () => {

@@ -27,7 +27,10 @@ for (const chip of chipsUnderTest()) {
     assert.equal(identity.mac, farm.mac);
     assert.match(exec.stdout, /Connected to ESP32/);
     const leaseId = leasedId(exec.stderr, farm.boardId, chip);
-    assert.match(exec.stderr, new RegExp(`Released lease ${leaseId}\\.`));
+    assert.match(
+      exec.stderr,
+      new RegExp(`Released lease ${leaseId} \\(${farm.boardId}\\) after [\\dhms]+; esptool exited 0\\.`),
+    );
     const lease = await farm.lease(leaseId);
     assert.equal(lease.state, "ended");
     assert.equal(lease.ended?.reason, "released");

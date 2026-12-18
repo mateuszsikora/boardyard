@@ -144,6 +144,16 @@ describe("POST /leases", () => {
       details: { target: "json", issues: [{ path: ["idleTimeout"] }] },
     });
   });
+
+  it("refuses a label with a newline, with the message the documentation quotes", async () => {
+    const { call } = await apiSetup();
+    const res = await call("POST", "/leases", { body: { selector: { chip: "esp32c6" }, label: "a\nb" } });
+    expect(res.status).toBe(400);
+    expect(errorOf(res.body)).toMatchObject({
+      code: "invalid_request",
+      message: "label: must not contain control characters, line separators or text direction marks.",
+    });
+  });
 });
 
 describe("POST /leases with Idempotency-Key", () => {

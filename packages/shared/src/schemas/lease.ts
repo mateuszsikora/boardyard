@@ -45,6 +45,16 @@ export const LeaseStateSchema = z.enum(["active", "busy", "power_cycling", "reen
 export type LeaseState = z.infer<typeof LeaseStateSchema>;
 
 /** Body of `POST /leases`: one `selector`, or several `items` allocated all or nothing. */
+/**
+ * What a lease label may not contain, as the inside of a regex character class: C0 and C1 control characters and
+ * DEL (a newline would add a row to the table of `by boards`, an escape would reach a terminal), the line and
+ * paragraph separators U+2028 and U+2029, and the marks that change the direction of text (U+061C, U+200E, U+200F,
+ * U+202A to U+202E, U+2066 to U+2069), which can make a label read as something else. Every token sees the label of
+ * a board's holder, and agents read it. Plain escapes, not `\p{…}`, so the JSON Schema of an MCP tool keeps a
+ * pattern every function-calling backend accepts.
+ */
+export const LABEL_UNSAFE_CLASS = "\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069";
+
 export const LeaseRequestSchema = z
   .strictObject({
     selector: SelectorSchema.optional(),
@@ -57,7 +67,18 @@ export const LeaseRequestSchema = z
       .describe("Seconds without activity before the lease ends, and before a granted lease must be claimed."),
     mode: z.enum(["normal", "long"]).default("normal"),
     until: TimestampSchema.optional().describe("End of a long lease; required with mode long, refused otherwise."),
-    label: z.string().min(1).max(100).optional().describe("Free text to find the lease again."),
+    label: z
+      .string()
+      .min(1)
+      .max(100)
+      .regex(
+        new RegExp(`^[^${LABEL_UNSAFE_CLASS}]+$`),
+        "must not contain control characters, line separators or text direction marks.",
+      )
+      .optional()
+      .describe(
+        "Free text to find the lease again, without control characters, line separators or text direction marks; every token sees it on the board.",
+      ),
   })
   .superRefine((request, ctx) => {
     // Each rule is skipped when one of its own fields failed, and runs whatever the other fields did.

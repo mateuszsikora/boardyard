@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { updateBoardSettings } from "@boardyard/server/src/boards/settings.ts";
 import {
+  type Board,
   BoardListSchema,
   ErrorBodySchema,
   FlashResultSchema,
@@ -11,7 +12,7 @@ import {
   ResetResultSchema,
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
-import { KEEPS_FIRMWARE } from "../../src/commands/boards.ts";
+import { boardsTable, KEEPS_FIRMWARE } from "../../src/commands/boards.ts";
 import { BANNER, by, jsonResponse, startFarm } from "../helpers.ts";
 import { appFile, appImage } from "../images.ts";
 
@@ -19,13 +20,21 @@ describe("by boards", () => {
   it("prints a table, and the board list with --json", async () => {
     const farm = await startFarm();
     await farm.lease("bob", { chip: "esp32c6" });
+    await farm.lease("bob", { chip: "esp32" }, { label: "uart-tout" });
     const human = await by(farm, ["boards"]);
+    const json = await by(farm, ["boards", "--json"]);
     expect(human.code).toBe(0);
     const lines = human.stdout.trimEnd().split("\n");
     expect(lines[0]).toMatch(/^BOARD\s+CHIP\s+SLOT\s+INTERFACES\s+STATUS\s+QUEUE\s+TAGS\s+NOTE$/);
     expect(lines).toHaveLength(4);
     expect(human.stdout).toMatch(/esp32c6 v0\.2\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
-    const json = await by(farm, ["boards", "--json"]);
+    // A lease with a label shows it after the holder's name.
+    expect(human.stdout).toMatch(/held by bob \(uart-tout\) until /);
+    // A label stored before control characters were refused cannot break the table or reach the terminal.
+    const [board] = BoardListSchema.parse(JSON.parse(json.stdout)).boards.filter((each) => each.holder?.label);
+    const forged = { ...board, holder: { ...board?.holder, label: "x\nc3-ffffff free \u001b[31m\u202e" } } as Board;
+    expect(boardsTable([forged]).trimEnd().split("\n")).toHaveLength(2);
+    expect(boardsTable([forged])).toContain("held by bob (x?c3-ffffff free ?[31m?) until ");
     expect(BoardListSchema.parse(JSON.parse(json.stdout)).boards).toHaveLength(3);
     expect(human.stdout).not.toContain(KEEPS_FIRMWARE);
   });

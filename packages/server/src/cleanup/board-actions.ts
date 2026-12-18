@@ -13,7 +13,7 @@ import { eq } from "drizzle-orm";
 import { updateBoardSettings } from "../boards/settings.ts";
 import type { Clock } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
-import { board, boardSettings, slot } from "../db/schema.ts";
+import { board, boardSettings, DEFAULT_CLEANUP, slot } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { FreeBoardHealthcheck } from "./healthcheck.ts";
 import { checkKind } from "./healthcheck.ts";
@@ -59,7 +59,7 @@ export class BoardActions {
 
   /** A cleanup by hand in `mode`, or the board's cleanup setting. */
   clean(boardId: string, mode?: CleanMode): Promise<CleanResult> {
-    const setting = this.#settings(boardId)?.cleanup ?? "full";
+    const setting = this.#settings(boardId)?.cleanup ?? DEFAULT_CLEANUP;
     return this.#options.pipeline.request(boardId, mode ?? setting);
   }
 
@@ -111,7 +111,10 @@ export class BoardActions {
         details: { status, slot: row.lastSlotId },
       });
     if (row.status !== "free" || row.needsCleanup) throw refuse(`it is ${row.status}, and only a free board blinks.`);
-    const kind = checkKind({ family: row.family, chip: row.chip, cleanup: settings?.cleanup ?? "full" }, images);
+    const kind = checkKind(
+      { family: row.family, chip: row.chip, cleanup: settings?.cleanup ?? DEFAULT_CLEANUP },
+      images,
+    );
     if (kind !== "heartbeat") throw refuse("it does not run the idle firmware.");
     const led = settings?.led ?? "auto";
     if (led === "none") throw refuse("its LED setting is none.");

@@ -1,6 +1,8 @@
 // Board settings (plan U26): the LED pin check, the owner's routes, tags and eFuse protection in matching, pool
 // exclusion, and settings that follow the fingerprint.
 
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   BoardListSchema,
   BoardSettingsSchema,
@@ -333,6 +335,55 @@ describe("the board settings routes", () => {
     const before = t.events.length;
     await t.call("PATCH", "/boards/c6-aaaaaa/settings", { as: "owner", body: { cleanup: "reset" } });
     expect(t.events.length).toBe(before);
+  });
+
+  it("shows each board's cleanup in GET /boards and a lease's board, following PATCH", async () => {
+    const t = await apiSetup();
+    await mkdir(join(t.dataDir, "sim-images"));
+    await writeFile(join(t.dataDir, "sim-images", "idle.bin"), "");
+    t.addBoard({ id: "c6-aaaaaa" });
+    t.addBoard({ id: "c6-bbbbbb" });
+    t.addBoard({ id: "serial-cccccc", family: "generic-serial", chip: null });
+    const sim = await t.call("POST", "/sim-boards", {
+      as: "owner",
+      body: { chip: "esp32c6", mac: "02:00:00:00:00:01", image: "idle.bin" },
+    });
+    const simId = (sim.body as { id: string }).id;
+    const cleanups = async () =>
+      Object.fromEntries(
+        BoardListSchema.parse((await t.call("GET", "/boards")).body).boards.map((each) => [each.id, each.cleanup]),
+      );
+    expect(await cleanups()).toEqual({
+      "c6-aaaaaa": "full",
+      "c6-bbbbbb": "full",
+      "serial-cccccc": null,
+      [simId]: "full",
+    });
+
+    for (const id of ["c6-bbbbbb", simId]) {
+      await t.call("PATCH", `/boards/${id}/settings`, { as: "owner", body: { cleanup: "reset" } });
+    }
+    expect(await cleanups()).toMatchObject({ "c6-aaaaaa": "full", "c6-bbbbbb": "reset", [simId]: "reset" });
+
+    const leased = async (boardId: string) => {
+      const answer = LeaseRequestResultSchema.parse(
+        (await t.call("POST", "/leases", { body: { selector: { boardId } } })).body,
+      );
+      if (answer.kind !== "lease") throw new Error("expected a lease");
+      return answer.lease.items[0]?.board.cleanup;
+    };
+    expect(await leased("c6-aaaaaa")).toBe("full");
+    expect(await leased("c6-bbbbbb")).toBe("reset");
+    expect(await leased(simId)).toBe("reset");
+
+    // Changed during the lease, it is the setting the cleanup after this lease will apply.
+    await t.call("PATCH", "/boards/c6-bbbbbb/settings", { as: "owner", body: { cleanup: "full" } });
+    expect((await cleanups())["c6-bbbbbb"]).toBe("full");
+    const { leases } = (await t.call("GET", "/leases?owner=me")).body as { leases: unknown };
+    const items = LeaseSchema.array()
+      .parse(leases)
+      .flatMap((each) => each.items);
+    expect(items.find((item) => item.board.id === "c6-bbbbbb")?.board.cleanup).toBe("full");
   });
 
   it("says the settings stay with the slot for a weak fingerprint", async () => {

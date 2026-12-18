@@ -1,6 +1,6 @@
 # Cleanup and board health
 
-After every lease the farm wipes the board and puts its idle firmware back before anyone else gets it, so the next agent starts from a known board. While that runs the board is `cleaning`. The idle firmware's heartbeat is also how the farm checks free boards, reports flash wear, and makes a board blink so you can find it. This document is for the owner; agents only see a board go `cleaning` and come back `free`.
+After every lease the farm wipes the board and puts its idle firmware back before anyone else gets it, so the next agent starts from a known board. While that runs the board is `cleaning`. The idle firmware's heartbeat is also how the farm checks free boards, reports flash wear, and makes a board blink so you can find it. This document is for the owner; agents see a board go `cleaning` and come back `free`, and read which cleanup a board gets in its `cleanup` field (`full` or `reset`, null for a generic-serial board) in `by boards --json`, `list_boards` and the board of a lease, so an agent knows whether the next user gets its firmware and flash. `by boards` notes `keeps firmware` on a board set to reset only.
 
 ## What happens after a lease
 

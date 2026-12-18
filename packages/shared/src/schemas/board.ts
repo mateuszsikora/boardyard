@@ -199,6 +199,10 @@ export const HardwareSchema = z
   });
 export type Hardware = z.infer<typeof HardwareSchema>;
 
+/** What the cleanup after a lease does (docs/spec.md, "Cleanup after a lease"): the full wipe, or a reset only. */
+export const CleanupSettingSchema = z.enum(["full", "reset"]).meta({ id: "CleanupSetting" });
+export type CleanupSetting = z.infer<typeof CleanupSettingSchema>;
+
 export const BoardSchema = z
   .object({
     id: BoardIdSchema,
@@ -216,6 +220,9 @@ export const BoardSchema = z
     power: SlotPowerSchema.nullable().describe("Power of the board's slot; null while offline."),
     tags: z.array(TagSchema),
     note: z.string().nullable(),
+    cleanup: CleanupSettingSchema.nullable().describe(
+      "What the cleanup after the current or next lease does: `full` erases the flash and writes the idle firmware back (where the farm has an idle image for the chip), `reset` only resets the board, so the next user gets the firmware and flash as the last one left them. The board's setting on esp and simulated boards; null for generic-serial boards, which get no cleanup, and `reset` for any other family.",
+    ),
     flashSize: z.int().positive().nullable().describe("Flash size in bytes, when the probe reports it."),
     /** Null for a board no esp probe has read yet. */
     hardware: HardwareSchema.nullable(),
@@ -348,10 +355,6 @@ export const LedSettingSchema = z
   .describe("auto, none, gpio:<n> or ws2812:<n>.")
   .meta({ id: "LedSetting" });
 export type LedSetting = z.infer<typeof LedSettingSchema>;
-
-/** What the cleanup after a lease does (docs/spec.md, "Cleanup after a lease"): the full wipe, or a reset only. */
-export const CleanupSettingSchema = z.enum(["full", "reset"]).meta({ id: "CleanupSetting" });
-export type CleanupSetting = z.infer<typeof CleanupSettingSchema>;
 
 const NoteSchema = z.string().trim().max(NOTE_MAX_LENGTH);
 

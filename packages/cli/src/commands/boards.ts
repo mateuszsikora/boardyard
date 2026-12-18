@@ -9,11 +9,27 @@ import { chipOf, table } from "../output.ts";
 const HELP = `Usage: by boards [--json]
 
 List the farm's boards: ID, chip and its silicon revision, slot, interfaces, status, queue length and tags, and who
-holds each or why it cannot be leased now. --json prints {"boards": [...]}, the answer of GET /api/v1/boards, with
-each board's hardware (chip model, package, revision, features, crystal, MAC and flash) in "hardware".
+holds each or why it cannot be leased now. The note says "keeps firmware" on a board whose cleanup after a lease only
+resets it: it is not erased, so the next user gets your firmware and flash as you left them. --json prints
+{"boards": [...]}, the answer of GET /api/v1/boards, with each board's cleanup ("full", "reset", or null for a
+generic-serial board) in "cleanup" and its hardware (chip model, package, revision, features, crystal, MAC and
+flash) in "hardware".
 `;
 
+/** The note of a board whose cleanup after a lease is a reset only: the next user gets its firmware and flash. */
+export const KEEPS_FIRMWARE = "keeps firmware";
+
+/**
+ * Who holds the board or why it cannot be leased, and `keeps firmware` where its cleanup only resets it; the
+ * reason's closing full stop goes, so the two read `… out of the pool; keeps firmware`.
+ */
 function note(board: Board): string {
+  const reason = state(board);
+  if (board.cleanup !== "reset") return reason;
+  return reason === "" ? KEEPS_FIRMWARE : `${reason.replace(/\.$/, "")}; ${KEEPS_FIRMWARE}`;
+}
+
+function state(board: Board): string {
   if (board.holder !== null) {
     const until = board.holder.idleExpiresAt ?? board.holder.until ?? board.holder.hardExpiresAt;
     return `held by ${board.holder.owner.name}${until === null ? "" : ` until ${until}`}`;

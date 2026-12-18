@@ -20,7 +20,7 @@ import {
 import { and, asc, eq, ne } from "drizzle-orm";
 import { isStrong } from "../boards/identity.ts";
 import type { Queryable, Repository } from "../db/repository.ts";
-import { account, apikey, board, boardHealth, boardSettings, hub, slot, user } from "../db/schema.ts";
+import { account, apikey, board, boardHealth, boardSettings, DEFAULT_CLEANUP, hub, slot, user } from "../db/schema.ts";
 import { readHostSettings } from "../events/host-health.ts";
 import { readLeaseSettings } from "../leases/settings.ts";
 import { retentionLimits } from "../serial/retention.ts";
@@ -31,7 +31,7 @@ export const DEFAULT_BOARD_SETTINGS: BackupBoardSettings = {
   note: null,
   efuseProtection: true,
   keepPowered: false,
-  cleanup: "full",
+  cleanup: DEFAULT_CLEANUP,
   excluded: false,
   led: "auto",
 };

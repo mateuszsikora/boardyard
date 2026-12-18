@@ -14,7 +14,7 @@ import {
 import { eq } from "drizzle-orm";
 import { PSRAM_TAG } from "../cleanup/flash-health.ts";
 import type { Queryable } from "../db/repository.ts";
-import { board, boardHealth, boardSettings } from "../db/schema.ts";
+import { board, boardHealth, boardSettings, DEFAULT_CLEANUP } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { activeLeaseOn } from "../leases/hold.ts";
 import type { CommandContext } from "../leases/scheduler.ts";
@@ -149,7 +149,7 @@ function defaults(boardId: string, now: Date): SettingsRow {
     note: null,
     efuseProtection: true,
     keepPowered: false,
-    cleanup: "full",
+    cleanup: DEFAULT_CLEANUP,
     excluded: false,
     led: "auto",
     updatedAt: now,

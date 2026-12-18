@@ -49,6 +49,8 @@ export const RESOURCE_TYPES = ["wifi-ap", "ble", "sim"] as const;
 
 /** Post-lease cleanup of a board: a full wipe and idle firmware, or a reset only (docs/spec.md, "Cleanup"). */
 export const CLEANUP_MODES = ["full", "reset"] as const;
+/** The cleanup of a board without a `board_settings` row, and the column's default. */
+export const DEFAULT_CLEANUP: (typeof CLEANUP_MODES)[number] = "full";
 
 /** Server-side operations that a restart interrupts (plan U10). */
 export const OPERATION_KINDS = ["flash", "capture", "reset", "power"] as const;
@@ -178,7 +180,7 @@ export const boardSettings = sqliteTable("board_settings", {
   note: text("note"),
   efuseProtection: flag("efuse_protection").notNull().default(true),
   keepPowered: flag("keep_powered").notNull().default(false),
-  cleanup: text("cleanup", { enum: CLEANUP_MODES }).notNull().default("full"),
+  cleanup: text("cleanup", { enum: CLEANUP_MODES }).notNull().default(DEFAULT_CLEANUP),
   excluded: flag("excluded").notNull().default(false),
   /** The LED `identify` blinks (plan R35); the idle firmware's `led=` value. */
   led: text("led").$type<LedSetting>().notNull().default("auto"),

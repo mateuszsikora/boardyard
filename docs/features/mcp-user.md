@@ -24,7 +24,7 @@ It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it can
 
 | Tool | What it does | Arguments (defaults) |
 |---|---|---|
-| `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder and expiry, `unavailableReason`, and `hardware` (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). | none |
+| `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder and expiry, `unavailableReason`, `cleanup` (`full`: the cleanup after a lease erases the flash and restores the idle firmware; `reset`: the next user gets your firmware and flash; null for a generic-serial board), and `hardware` (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). | none |
 | `get_board` | One board with its health, `recoverable` and recent leases. | `boardId` |
 | `get_events` | Farm events after a cursor, oldest first. | `since`, `limit` (100, at most 1000) |
 | `acquire` | Leases a board, or one board per item; waits a bounded time, then returns a ticket. | `selector` or `items`, `idleTimeout` (300 s, 10 to 1800), `label`, `wait` (30 s, 0 to 300) |

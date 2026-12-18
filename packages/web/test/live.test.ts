@@ -60,6 +60,7 @@ function board(id: string, extra: Partial<Board> = {}): Board {
     power: null,
     tags: [],
     note: null,
+    cleanup: "full",
     flashSize: null,
     holder: null,
     queueLength: 0,

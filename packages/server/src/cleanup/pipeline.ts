@@ -10,7 +10,7 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { GENERIC_SERIAL, hardwareOf } from "../boards/identity.ts";
 import type { Clock } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
-import { board, boardSettings, type FlashRange, lease, leaseItem } from "../db/schema.ts";
+import { board, boardSettings, DEFAULT_CLEANUP, type FlashRange, lease, leaseItem } from "../db/schema.ts";
 import { type Driver, type DriverCall, DriverError, type DriverTarget, type ProbeResult } from "../drivers/contract.ts";
 import type { CleanupAborted, CleanupHandler, CleanupOutcome, CleanupRequest } from "../leases/cleanup.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
@@ -336,7 +336,7 @@ export class CleanupPipeline implements CleanupHandler {
       return { status: "unidentified" } as const;
     }
     const settings = this.#repo.db.select().from(boardSettings).where(eq(boardSettings.boardId, boardId)).get();
-    const mode: PipelineMode = requested?.mode ?? settings?.cleanup ?? "full";
+    const mode: PipelineMode = requested?.mode ?? settings?.cleanup ?? DEFAULT_CLEANUP;
     const esp = row.family === "esp" || row.family === SIM_FAMILY;
     const run: Run = {
       boardId,

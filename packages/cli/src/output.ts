@@ -112,7 +112,7 @@ export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
     }
   }
   lines.push(
-    `chips that exist: ${list(available.chips)}`,
+    `chips that can be leased: ${list(available.chips)}`,
     `families: ${list(available.families)}; tags: ${list(available.tags)}; interfaces: ${list(available.interfaces)}`,
   );
   if (nearMisses.length > 0) {

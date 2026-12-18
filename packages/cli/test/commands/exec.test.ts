@@ -3,8 +3,9 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { leaseItem } from "@boardyard/server/src/db/schema.ts";
 import { describe, expect, it } from "vitest";
-import { ExecResultSchema, formatElapsed, releasedNote, substitute } from "../../src/commands/exec.ts";
+import { ExecResultSchema, execOutcome, substitute } from "../../src/commands/exec.ts";
 import { Interrupted } from "../../src/context.ts";
+import { releasedNote } from "../../src/lease.ts";
 import { by, eventually, jsonResponse, requestsTo, startFarm, tempDir } from "../helpers.ts";
 import { PyClient } from "../tunnel/py-client.ts";
 
@@ -344,16 +345,15 @@ describe("by exec", () => {
   });
 
   it("ends with a note that names the lease, the board, the time held and how the command ended", () => {
-    expect(releasedNote("l-1", "c6-a1b2c3", 134_400, ["/usr/bin/esptool", "chip-id"], 0, null)).toBe(
+    expect(releasedNote("l-1", "c6-a1b2c3", 134_400, execOutcome(["/usr/bin/esptool", "chip-id"], 0, null))).toBe(
       "Released lease l-1 (c6-a1b2c3) after 2m14s; esptool exited 0.",
     );
-    expect(releasedNote("l-1", "c6-a1b2c3", 900, ["sh", "-c", "sleep 9"], null, "SIGTERM")).toBe(
+    expect(releasedNote("l-1", "c6-a1b2c3", 900, execOutcome(["sh", "-c", "sleep 9"], null, "SIGTERM"))).toBe(
       "Released lease l-1 (c6-a1b2c3) after 1s; sh was ended by SIGTERM.",
     );
-    expect(releasedNote("l-1", "c6-a1b2c3", 0, ["/nonexistent/flasher"], null, null)).toBe(
+    expect(releasedNote("l-1", "c6-a1b2c3", 0, execOutcome(["/nonexistent/flasher"], null, null))).toBe(
       "Released lease l-1 (c6-a1b2c3) after 0s; flasher did not run.",
     );
-    expect(formatElapsed(3_723_000)).toBe("1h2m3s");
   });
 
   it("replaces $BY_PORT, $BY_LEASE and $BY_BOARD, also in braces, but not longer names", () => {

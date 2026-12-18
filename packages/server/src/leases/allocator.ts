@@ -349,7 +349,7 @@ export function planQueue(
   }
 }
 
-/** Whether the selectors could ever be served together by the boards that exist (plan KTD12). */
+/** Whether the selectors could ever be served together by the boards that can be leased, busy ones included (plan KTD12). */
 export function isSatisfiable(selectors: readonly Selector[], boards: readonly CandidateBoard[]): boolean {
   return hasAssignment(selectors, boards, isMatchable);
 }

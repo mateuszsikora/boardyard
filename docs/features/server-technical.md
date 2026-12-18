@@ -11,7 +11,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 | `src/app.ts` | `createApp(options)`, the HTTP app, and the types `AppEnv`, `Services` and `AppOptions`. |
 | `src/web.ts` | `webUi(options)`, the middleware that serves the built web UI, `DEFAULT_WEB_DIR`, `fileOf`, `notModified`, `webNotBuilt`, and the `WebOptions` type (see [The web UI](#the-web-ui)). |
 | `src/log.ts` | `Logger` (`info`, `warn`, `error(message, error?)`) and `consoleLogger`. |
-| `src/db/schema.ts` | The Drizzle schema: one `sqliteTable` per table below, and the value lists `ITEM_KINDS`, `RESOURCE_TYPES`, `CLEANUP_MODES`, `OPERATION_KINDS` and `OPERATION_STATES`, with the JSON column types `EraseRegion` and `TelnetState`. |
+| `src/db/schema.ts` | The Drizzle schema: one `sqliteTable` per table below, and the value lists `ITEM_KINDS`, `RESOURCE_TYPES`, `CLEANUP_MODES` with `DEFAULT_CLEANUP` (`full`, the `board_settings.cleanup` column's default, which the cleanup pipeline, the free-board healthcheck, the owner's board actions, the board settings, the backup and `GET /boards` also take for a board without a settings row), `OPERATION_KINDS` and `OPERATION_STATES`, with the JSON column types `EraseRegion` and `TelnetState`. |
 | `src/db/client.ts` | `openSqlite` (a connection with the server's pragmas), `openDatabase` (directory, file, migrations, Drizzle handle), `DATABASE_FILE`, `BUSY_TIMEOUT_MS`, and the `Database` type. |
 | `src/db/migrate.ts` | `migrateDatabase`, `pendingMigrations`, `MigrationError`, `MIGRATIONS_FOLDER`, `MIGRATIONS_TABLE`. |
 | `src/db/backup.ts` | `backupDatabase`, `listBackups`, `pruneBackups`, `backupFileName`, `BACKUP_DIR`, `KEPT_BACKUPS`. |

@@ -42,6 +42,22 @@ describe("GET /boards views", () => {
     expect(boardViews(repo.db, engine)[1]?.unavailableReason).toMatchObject({ code: "disabled" });
   });
 
+  it("shows the cleanup the pipeline will run: the setting, none, or a reset for another family", async () => {
+    const { engine, repo, addBoard } = await setup();
+    addBoard({ id: "c6-aaaaaa" });
+    addBoard({ id: "other-bbbbbb", family: "other", chip: null });
+    addBoard({ id: "serial-cccccc", family: "generic-serial", chip: null });
+    const set = (id: string, cleanup: "full" | "reset") =>
+      repo.db.update(boardSettings).set({ cleanup }).where(eq(boardSettings.boardId, id)).run();
+    set("c6-aaaaaa", "reset");
+    set("other-bbbbbb", "full");
+    expect(boardViews(repo.db, engine).map((view) => [view.id, view.cleanup])).toEqual([
+      ["c6-aaaaaa", "reset"],
+      ["other-bbbbbb", "reset"],
+      ["serial-cccccc", null],
+    ]);
+  });
+
   it("gives an unreachable board the hint of its interface", async () => {
     const { engine, repo, addBoard } = await setup();
     addBoard({ id: "c6-aaaaaa", status: "unreachable", interfaces: ["usb-serial-jtag"] });

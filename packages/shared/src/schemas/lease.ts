@@ -102,6 +102,7 @@ export const LeaseBoardSchema = BoardSchema.pick({
   recoverable: true,
   capabilities: true,
   tags: true,
+  cleanup: true,
   hardware: true,
 }).meta({ id: "LeaseBoard" });
 export type LeaseBoard = z.infer<typeof LeaseBoardSchema>;

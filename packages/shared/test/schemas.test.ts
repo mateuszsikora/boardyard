@@ -63,6 +63,7 @@ const board = {
   power: { backend: "none", verdict: "unverified", state: "unknown" },
   tags: ["psram"],
   note: null,
+  cleanup: "full",
   flashSize: 4194304,
   hardware: {
     description: "ESP32-C6FH4 (QFN32) (revision v0.2)",
@@ -281,6 +282,7 @@ describe("LeaseSchema", () => {
             recoverable: board.recoverable,
             capabilities: board.capabilities,
             tags: board.tags,
+            cleanup: board.cleanup,
             hardware: board.hardware,
           },
           selector: { chip: "esp32c6", resource: "future field" },

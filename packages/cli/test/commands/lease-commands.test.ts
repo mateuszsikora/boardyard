@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { updateBoardSettings } from "@boardyard/server/src/boards/settings.ts";
 import {
   BoardListSchema,
   ErrorBodySchema,
@@ -10,6 +11,7 @@ import {
   ResetResultSchema,
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
+import { KEEPS_FIRMWARE } from "../../src/commands/boards.ts";
 import { BANNER, by, jsonResponse, startFarm } from "../helpers.ts";
 import { appFile, appImage } from "../images.ts";
 
@@ -25,6 +27,28 @@ describe("by boards", () => {
     expect(human.stdout).toMatch(/esp32c6 v0\.2\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
     const json = await by(farm, ["boards", "--json"]);
     expect(BoardListSchema.parse(JSON.parse(json.stdout)).boards).toHaveLength(3);
+    expect(human.stdout).not.toContain(KEEPS_FIRMWARE);
+  });
+
+  it("notes a board whose cleanup only resets it, and has the cleanup in --json", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("bob", { chip: "esp32c6" });
+    const leased = lease.items[0]?.board.id ?? "";
+    const [free, broken] = BoardListSchema.parse(
+      JSON.parse((await by(farm, ["boards", "--json"])).stdout),
+    ).boards.filter((each) => each.chip === "esp32");
+    for (const id of [leased, free?.id ?? "", broken?.id ?? ""]) {
+      updateBoardSettings(farm.server.engine, id, { cleanup: "reset" });
+    }
+    farm.server.engine.setBoardStatus(broken?.id ?? "", "error");
+
+    const human = await by(farm, ["boards"]);
+    expect(human.stdout).toMatch(new RegExp(`held by bob until \\S+; ${KEEPS_FIRMWARE}\n`));
+    expect(human.stdout).toMatch(new RegExp(`^${free?.id}\\s.*\\s-\\s+${KEEPS_FIRMWARE}$`, "m"));
+    // The reason loses its full stop before the note.
+    expect(human.stdout).toMatch(new RegExp(`^${broken?.id}\\s.*out of the pool; ${KEEPS_FIRMWARE}$`, "m"));
+    const boards = BoardListSchema.parse(JSON.parse((await by(farm, ["boards", "--json"])).stdout)).boards;
+    expect(boards.map((each) => each.cleanup)).toEqual(["reset", "reset", "reset"]);
   });
 
   it("exits 2 for an unknown flag and for an unknown command", async () => {

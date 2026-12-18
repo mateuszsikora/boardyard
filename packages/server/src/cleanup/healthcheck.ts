@@ -12,7 +12,7 @@ import { SIM_FAMILY } from "@boardyard/shared";
 import { and, eq } from "drizzle-orm";
 import type { Clock, TimeoutHandle } from "../clock.ts";
 import type { Repository } from "../db/repository.ts";
-import { board, boardSettings } from "../db/schema.ts";
+import { board, boardSettings, DEFAULT_CLEANUP } from "../db/schema.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import type { Logger } from "../log.ts";
 import { recordFailure } from "./flash-health.ts";
@@ -79,7 +79,8 @@ type BoardRow = Pick<typeof board.$inferSelect, "family" | "chip"> & { cleanup: 
 export function checkKind(row: BoardRow, images: IdleImages): CheckKind {
   // A simulated board's simulator stops after its cleanup, so a free one has nothing to listen to.
   if (row.family === "generic-serial" || row.family === SIM_FAMILY) return null;
-  if (row.family === "esp" && (row.cleanup ?? "full") === "full" && images.supports(row.chip)) return "heartbeat";
+  if (row.family === "esp" && (row.cleanup ?? DEFAULT_CLEANUP) === "full" && images.supports(row.chip))
+    return "heartbeat";
   return "probe";
 }
 

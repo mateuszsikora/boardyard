@@ -20,7 +20,7 @@ export const farmTools: Tool[] = [
   defineTool({
     name: "list_boards",
     description:
-      "List the farm's boards: chip, family, slot, interfaces, tags, status, queue length, who holds each and until when, why a board cannot be leased now (unavailableReason), and its hardware (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). Check it before acquire to pick a selector.",
+      "List the farm's boards: chip, family, slot, interfaces, tags, status, queue length, who holds each and until when, why a board cannot be leased now (unavailableReason), what the cleanup after a lease does (cleanup: full erases the flash and restores the idle firmware, reset leaves your firmware and flash to the next user, null for generic-serial), and its hardware (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). Check it before acquire to pick a selector.",
     input: z.strictObject({}),
     output: BoardListSchema,
     annotations: READ_ONLY,

@@ -1135,6 +1135,18 @@
               "null"
             ]
           },
+          "cleanup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "full",
+              "reset",
+              null
+            ],
+            "description": "What the cleanup after the current or next lease does: `full` erases the flash and writes the idle firmware back (where the farm has an idle image for the chip), `reset` only resets the board, so the next user gets the firmware and flash as the last one left them. The board's setting on esp and simulated boards; null for generic-serial boards, which get no cleanup, and `reset` for any other family."
+          },
           "flashSize": {
             "type": [
               "integer",
@@ -1172,6 +1184,7 @@
           "power",
           "tags",
           "note",
+          "cleanup",
           "flashSize",
           "hardware",
           "holder",
@@ -1879,6 +1892,18 @@
               "null"
             ]
           },
+          "cleanup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "full",
+              "reset",
+              null
+            ],
+            "description": "What the cleanup after the current or next lease does: `full` erases the flash and writes the idle firmware back (where the farm has an idle image for the chip), `reset` only resets the board, so the next user gets the firmware and flash as the last one left them. The board's setting on esp and simulated boards; null for generic-serial boards, which get no cleanup, and `reset` for any other family."
+          },
           "flashSize": {
             "type": [
               "integer",
@@ -1923,6 +1948,7 @@
           "power",
           "tags",
           "note",
+          "cleanup",
           "flashSize",
           "hardware",
           "holder",
@@ -2275,6 +2301,18 @@
               "description": "Tag, e.g. psram or bme280@i2c."
             }
           },
+          "cleanup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "full",
+              "reset",
+              null
+            ],
+            "description": "What the cleanup after the current or next lease does: `full` erases the flash and writes the idle firmware back (where the farm has an idle image for the chip), `reset` only resets the board, so the next user gets the firmware and flash as the last one left them. The board's setting on esp and simulated boards; null for generic-serial boards, which get no cleanup, and `reset` for any other family."
+          },
           "hardware": {
             "$ref": "#/components/schemas/Hardware"
           }
@@ -2288,6 +2326,7 @@
           "recoverable",
           "capabilities",
           "tags",
+          "cleanup",
           "hardware"
         ]
       },

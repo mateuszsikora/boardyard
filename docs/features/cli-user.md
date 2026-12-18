@@ -59,7 +59,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 
 | Command | What it does | stdout without `--json` |
 |---|---|---|
-| `by boards` | Lists the boards: ID, chip with its silicon revision (`esp32c6 v0.2`) when the farm's probe read one, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. With `--json`, each board's `hardware` holds the chip model, package, revision, features, crystal, MAC and flash ([the API](api-user.md#boards-settings-and-holds)). | the table |
+| `by boards` | Lists the boards: ID, chip with its silicon revision (`esp32c6 v0.2`) when the farm's probe read one, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now; the note adds `keeps firmware` on a board whose cleanup after a lease only resets it, so the next user gets your firmware and flash as you left them. With `--json`, each board's `cleanup` is `full`, `reset` or null (a generic-serial board, no cleanup), and its `hardware` holds the chip model, package, revision, features, crystal, MAC and flash ([the API](api-user.md#boards-settings-and-holds)). | the table |
 | `by acquire [selector \| --item SELECTOR…] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once. | the lease ID |
 | `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |

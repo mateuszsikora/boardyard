@@ -11,7 +11,7 @@ How the backup export and import work (plan U31, R29; docs/spec.md, "Backup"): `
 - `settings.lease`: `readLeaseSettings(repo, tx)` ([leases](leases-technical.md)), the values in force (stored or default);
 - `settings.logs`: `retentionLimits(repo)` ([session logs](serial-logs-technical.md)), likewise;
 - `settings.host`: `readHostSettings(repo, tx)` (`events/host-health.ts`, [the API technical document](api-technical.md#notifications-host-health-and-the-version-check)), likewise;
-- `boards`: every `board` row whose family is not `sim` (`SIM_FAMILY`), by ID, with its `board_settings` row (`DEFAULT_BOARD_SETTINGS` when it has none) and its `board_health` row as `odometerOf(row)` (`emptyOdometer(scope, firstSeenAt)` when it has none);
+- `boards`: every `board` row whose family is not `sim` (`SIM_FAMILY`), by ID, with its `board_settings` row (`DEFAULT_BOARD_SETTINGS` when it has none, whose `cleanup` is the schema's `DEFAULT_CLEANUP`) and its `board_health` row as `odometerOf(row)` (`emptyOdometer(scope, firstSeenAt)` when it has none);
 - `slots`: every `slot` row with its `hub` row, by ID;
 - `tokens`: every `apikey` row, oldest first, with `key` (the plugin's SHA-256 of the token) as `keyHash`;
 - `account`: the `user` row with its `credential` `account` row, the scrypt hash in `passwordHash`; null without an account or without a password.

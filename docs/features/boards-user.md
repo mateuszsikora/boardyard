@@ -74,7 +74,7 @@ board removed: c6-1a2b3c from slot 1-2.1:3
 
 ## Board settings
 
-Each board has settings, which the owner changes in the Settings section of the Board view of the web UI ([the web UI](web-ui-user.md#a-board)) or with `PATCH /api/v1/boards/<id>/settings` ([the API](api-user.md#boards-settings-and-holds)). An agent token can neither read nor change them; the `board.settings` event every token sees carries only the tags, the note and whether the board is `efuse_writable`, which `GET /boards` shows anyway.
+Each board has settings, which the owner changes in the Settings section of the Board view of the web UI ([the web UI](web-ui-user.md#a-board)) or with `PATCH /api/v1/boards/<id>/settings` ([the API](api-user.md#boards-settings-and-holds)). An agent token can neither read nor change them; the `board.settings` event every token sees carries only the tags, the note, whether the board is `efuse_writable` and its cleanup after a lease, which `GET /boards` shows anyway.
 
 | Setting | Default | What it does |
 |---|---|---|

@@ -18,7 +18,7 @@ import { board, boardHealth, boardSettings, DEFAULT_CLEANUP } from "../db/schema
 import type { LeaseEngine } from "../leases/engine.ts";
 import { activeLeaseOn } from "../leases/hold.ts";
 import type { CommandContext } from "../leases/scheduler.ts";
-import { GENERIC_SERIAL } from "./identity.ts";
+import { cleanupOf, GENERIC_SERIAL } from "./identity.ts";
 
 type EspChip = (typeof ESP_CHIPS)[number];
 
@@ -319,7 +319,13 @@ export function updateBoardSettingsIn(
     ctx.emit({
       type: "board.settings",
       boardId,
-      data: { boardId, tags: settings.tags, note: settings.note, efuseWritable: !settings.efuseProtection },
+      data: {
+        boardId,
+        tags: settings.tags,
+        note: settings.note,
+        efuseWritable: !settings.efuseProtection,
+        cleanup: cleanupOf(row.family, settings.cleanup),
+      },
     });
   }
   return settings;

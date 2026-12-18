@@ -307,8 +307,36 @@ describe("the board settings routes", () => {
     });
     const sent = t.events.filter((event) => event.type === "board.settings");
     expect(sent.map((event) => event.data)).toEqual([
-      { boardId: "c6-aaaaaa", tags: [], note: "desk", efuseWritable: true },
+      { boardId: "c6-aaaaaa", tags: [], note: "desk", efuseWritable: true, cleanup: "reset" },
     ]);
+    expectValidEvents(t.events);
+  });
+
+  it("sends the cleanup in board.settings when only the cleanup changes, and with any other change", async () => {
+    const t = await apiSetup();
+    t.addBoard({ id: "c6-aaaaaa" });
+    await t.call("PATCH", "/boards/c6-aaaaaa/settings", { as: "owner", body: { cleanup: "reset" } });
+    await t.call("PATCH", "/boards/c6-aaaaaa/settings", { as: "owner", body: { tags: ["lab"] } });
+    await t.call("PATCH", "/boards/c6-aaaaaa/settings", { as: "owner", body: { cleanup: "full" } });
+    const sent = t.events.filter((event) => event.type === "board.settings");
+    expect(sent.map((event) => event.data)).toEqual([
+      { boardId: "c6-aaaaaa", tags: [], note: null, efuseWritable: false, cleanup: "reset" },
+      { boardId: "c6-aaaaaa", tags: ["lab"], note: null, efuseWritable: false, cleanup: "reset" },
+      { boardId: "c6-aaaaaa", tags: ["lab"], note: null, efuseWritable: false, cleanup: "full" },
+    ]);
+    const boards = BoardListSchema.parse((await t.call("GET", "/boards")).body).boards;
+    expect(boards.find((each) => each.id === "c6-aaaaaa")?.cleanup).toBe("full");
+  });
+
+  it("sends cleanup null in board.settings for a generic-serial board", async () => {
+    const t = await apiSetup();
+    t.addBoard({ id: "serial-aaaaaa", family: "generic-serial", chip: null, status: "unidentified" });
+    await t.call("PATCH", "/boards/serial-aaaaaa/settings", { as: "owner", body: { cleanup: "reset", note: "probe" } });
+    const sent = t.events.filter((event) => event.type === "board.settings");
+    expect(sent.map((event) => event.data)).toEqual([
+      { boardId: "serial-aaaaaa", tags: [], note: "probe", efuseWritable: false, cleanup: null },
+    ]);
+    expectValidEvents(t.events);
   });
 
   it("excludes a free board from the pool and returns it, like disable and enable", async () => {

@@ -10,6 +10,7 @@ import {
   DEFAULT_LEASE_LIST,
   EVENT_TYPES,
   EventListQuerySchema,
+  EventListSchema,
   EventSchema,
   FLASH_FILE_FIELDS,
   FLASH_IMAGE_FIELD,
@@ -358,6 +359,26 @@ describe("events", () => {
     const bad = safeParseEvent({ ...granted, data: {} });
     expect(bad.kind).toBe("invalid");
     expect(bad.kind === "invalid" && bad.error).toBeInstanceOf(z.ZodError);
+  });
+
+  it("reads board.settings with the board's cleanup, and a stored one from before the field", () => {
+    const settings = (data: object) => ({
+      id: "e46",
+      type: "board.settings",
+      at: "2026-11-27T10:00:00Z",
+      level: "info",
+      data: { boardId: "c6-a1b2c3", tags: ["psram"], note: null, efuseWritable: false, ...data },
+    });
+    const stored = settings({});
+    expect(EventListSchema.parse({ events: [stored], cursor: "e46" }).events).toEqual([stored]);
+    expect(parseEventList({ events: [stored], cursor: "e46" })).toEqual({
+      events: [stored],
+      cursor: "e46",
+      invalid: [],
+    });
+    expect(EventSchema.parse(settings({ cleanup: "reset" })).data).toMatchObject({ cleanup: "reset" });
+    expect(EventSchema.parse(settings({ cleanup: null })).data).toMatchObject({ cleanup: null });
+    expect(EventSchema.safeParse(settings({ cleanup: "erase" })).success).toBe(false);
   });
 
   it("names a ticket cancelled by token expiry", () => {

@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { BoardyardError } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
-import { RunResultSchema } from "../../src/commands/run.ts";
+import { RunResultSchema, runOutcome } from "../../src/commands/run.ts";
 import { Interrupted } from "../../src/context.ts";
 import {
   BANNER,
@@ -31,7 +32,7 @@ describe("by run", () => {
     expect(result.stdout).toContain(BANNER);
     expect(result.stdout).toContain(FIRST_BOOT);
     expect(result.stderr).toMatch(/Flashed \w+-[0-9a-f]{6}: 0x10000 \(4096 bytes\); verified\./);
-    expect(result.stderr).toMatch(/Released lease [\w-]+\./);
+    expect(result.stderr).toMatch(/Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; the run completed\.\n$/);
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");
     expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
@@ -60,6 +61,41 @@ describe("by run", () => {
     expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
     expect(run.released).toBe(true);
     expect(run.error).toBeNull();
+    expect(result.stderr).toMatch(/Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; 3 of 3 rounds completed\.\n$/);
+  });
+
+  it("names the failed round in the last note when the flash of round 1 fails", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "5s", "--repeat", "3", "--json"], {
+      intercept: (request) =>
+        request.method === "POST" && request.path.endsWith("/flash")
+          ? jsonResponse(502, {
+              error: {
+                code: "operation_failed",
+                message: "The flash failed.",
+                reason: "flash_failed",
+                retryable: true,
+                hint: "",
+              },
+            })
+          : undefined,
+    });
+    expect(result.code).toBe(6);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run).toMatchObject({ rounds: [], released: true, error: { code: "operation_failed" } });
+    expect(result.stderr).toMatch(
+      /Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; round 1\/3 failed: operation_failed\.\n/,
+    );
+  });
+
+  it("says in the last note how the run ended", () => {
+    const failed = new BoardyardError("operation_failed", { message: "The reset timed out." });
+    expect(runOutcome(1, 1, undefined)).toBe("the run completed");
+    expect(runOutcome(3, 3, undefined)).toBe("3 of 3 rounds completed");
+    expect(runOutcome(1, 0, failed)).toBe("the run failed: operation_failed");
+    expect(runOutcome(3, 1, failed)).toBe("round 2/3 failed: operation_failed");
+    expect(runOutcome(1, 0, new Interrupted("SIGINT"))).toBe("interrupted by SIGINT");
+    expect(runOutcome(3, 0, new Interrupted("SIGTERM"))).toBe("interrupted by SIGTERM in round 1/3");
   });
 
   it("prints each round after a separator line, or writes it to --out", async () => {
@@ -106,7 +142,10 @@ describe("by run", () => {
     expect(run.rounds.map((round) => round.round)).toEqual([1]);
     expect(run.error).toMatchObject({ code: "operation_failed", reason: "timeout" });
     expect(run.released).toBe(true);
-    expect(result.stderr).toContain("Round 2/3 did not complete; round 1 completed.");
+    expect(result.stderr).toMatch(
+      /Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; round 2\/3 failed: operation_failed\.\n/,
+    );
+    expect(result.stderr).not.toContain("did not complete");
     expect(result.stderr).toContain("by: The reset timed out. (timeout)");
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");
@@ -250,6 +289,43 @@ describe("by run", () => {
     expect(lease?.ended?.reason).toBe("released");
   });
 
+  it("names the round whose capture --out cannot write as the one that failed", async () => {
+    const farm = await startFarm();
+    const out = tempDir("by-run-out-");
+    mkdirSync(join(out, "round-2.log"));
+    const result = await by(farm, [
+      "run",
+      "--chip",
+      "esp32",
+      appFile(),
+      "--capture",
+      "1s",
+      "--repeat",
+      "3",
+      "--out",
+      out,
+      "--json",
+    ]);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout).error.code).toBe("internal_error");
+    expect(result.stderr).toMatch(
+      /Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; round 2\/3 failed: internal_error\.\n/,
+    );
+  });
+
+  it("does not note a failed release when the lease ended for another reason", async () => {
+    const ended = { error: { code: "lease_ended", message: "The lease has ended.", reason: "expired" } };
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "1s", "--repeat", "2", "--json"], {
+      intercept: (request) =>
+        request.path.endsWith("/reset") || request.method === "DELETE" ? jsonResponse(410, ended) : undefined,
+    });
+    expect(result.code).toBe(5);
+    expect(JSON.parse(result.stdout)).toMatchObject({ released: false, error: { code: "lease_ended" } });
+    expect(result.stderr).not.toContain("Could not release");
+    expect(result.stderr).not.toContain("Released lease");
+  });
+
   it("refuses an --out that is a file before leasing", async () => {
     const farm = await startFarm();
     const file = appFile();
@@ -347,6 +423,7 @@ describe("by run", () => {
     expect(result.code).toBe(130);
     const run = RunResultSchema.parse(JSON.parse(result.stdout));
     expect(run).toMatchObject({ interrupted: "SIGINT", released: true, rounds: [] });
+    expect(result.stderr).toMatch(/Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; interrupted by SIGINT\.\n/);
     expect(requestsTo(result, "DELETE", "/api/v1/leases/")).toHaveLength(1);
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");
@@ -372,7 +449,7 @@ describe("by run", () => {
     }, 10_000);
     child.kill("SIGINT");
     expect(await exited).toBe(130);
-    expect(stderr).toMatch(/Released lease [\w-]+\./);
+    expect(stderr).toMatch(/Released lease [\w-]+ \(\w+-[0-9a-f]{6}\) after \d+s; interrupted by SIGINT\.\n/);
     expect(stderr).toContain("by: interrupted by SIGINT");
     const [lease] = await farm.leasesOf("alice");
     expect(lease?.ended?.reason).toBe("released");

@@ -37,6 +37,26 @@ export function describeLease(lease: Lease): string {
   return `Leased ${boards} as ${lease.id}${idle}${hard}.`;
 }
 
+/** A duration as the last note of `by run` and `by exec` gives it: `14s`, `2m14s`, `1h2m14s`. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}h${minutes}m${seconds}s`;
+  if (minutes > 0) return `${minutes}m${seconds}s`;
+  return `${seconds}s`;
+}
+
+/**
+ * The last note of `by run` and `by exec` after a release: the lease, its board, how long it was held and how the
+ * command ended, so that the stderr of parallel sessions interleaved in one log can be read line by line, e.g.
+ * `Released lease l-… (c6-a1b2c3) after 2m14s; esptool exited 0.` The outcome comes without its full stop.
+ */
+export function releasedNote(leaseId: string, boardId: string, heldMs: number, outcome: string): string {
+  return `Released lease ${leaseId} (${boardId}) after ${formatElapsed(heldMs)}; ${outcome}.`;
+}
+
 /**
  * Releases a lease, also after Ctrl+C (its own signal, CLEANUP_TIMEOUT_MS). A lease that already ended `released`
  * counts as released; any other end is thrown (`lease_ended`, exit 5).

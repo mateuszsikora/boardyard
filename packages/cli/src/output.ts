@@ -5,8 +5,8 @@
 import {
   type Board,
   type BoardyardError,
-  type Capture,
   type LogEntry,
+  type LogRead,
   type NoMatchingBoardDetails,
   NoMatchingBoardDetailsSchema,
   type SelectorMismatch,
@@ -142,11 +142,10 @@ function describeMismatch(mismatch: SelectorMismatch): string {
 }
 
 /**
- * A capture as text for stdout: the board's lines (`rx`), one per line, for a `lines` capture, or the board's bytes
+ * A log read as text for stdout: the board's lines (`rx`), one per line, for a `lines` read, or the board's bytes
  * for a `raw` one. Markers and the bytes sent to the board are left out; --json keeps them.
  */
-export function captureText(capture: Capture): string | Uint8Array {
-  const log = capture.log;
+export function logText(log: LogRead): string | Uint8Array {
   if (log.format === "raw") return Buffer.from(log.data, "base64");
   return log.entries
     .filter((entry): entry is Extract<LogEntry, { kind: "line" }> => entry.kind === "line" && entry.dir === "rx")

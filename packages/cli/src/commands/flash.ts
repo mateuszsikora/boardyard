@@ -13,7 +13,7 @@ import {
 } from "../args.ts";
 import type { Command, Context } from "../context.ts";
 import { describeImage, imageForm, type LocalImage, loadImageWithParts, parsePartSpec } from "../image.ts";
-import { captureText } from "../output.ts";
+import { logText } from "../output.ts";
 
 const HELP = `Usage: by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE]... [--board BOARD_ID] [capture] [--json]
 
@@ -79,7 +79,7 @@ export const flashCommand: Command = {
         ctx.out.note(`Flashing ${describeImage(image)} onto lease ${leaseId}…`);
         const result = await flashImage(ctx, leaseId, image, capture, parsed.values.board);
         ctx.out.note(describeFlash(result));
-        ctx.out.result(result, () => (result.capture === null ? "" : captureText(result.capture)));
+        ctx.out.result(result, () => (result.capture === null ? "" : logText(result.capture.log)));
         return 0;
       },
     };

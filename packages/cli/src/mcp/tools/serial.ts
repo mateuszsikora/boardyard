@@ -6,7 +6,6 @@ import {
   BoardParamSchema,
   BoardyardError,
   LeaseIdSchema,
-  type LogEntry,
   LogFormatSchema,
   LogQuerySchema,
   LogReadSchema,
@@ -14,19 +13,18 @@ import {
 import { z } from "zod";
 import type { Client } from "../../client.ts";
 import { leaseBoard } from "../../commands/attach.ts";
+import {
+  compilePattern,
+  DEFAULT_PATTERN_TIMEOUT,
+  DEFAULT_READ_BYTES,
+  MAX_PATTERN_TIMEOUT,
+  MAX_READ_BYTES,
+  readSerial,
+} from "../../serial-log.ts";
 import { escapeIac } from "../../tunnel/rfc2217.ts";
 import { leaseEnded } from "../../tunnel/ws-pipe.ts";
 import { CHANGES, defineTool, READ_ONLY, type Tool } from "./tool.ts";
 
-/** The most bytes one read_serial returns, as `GET /leases/:id/log` takes. */
-export const MAX_READ_BYTES = 1_048_576;
-/** What read_serial returns at most when the agent gives no maxBytes: a few screens, not a flood. */
-export const DEFAULT_READ_BYTES = 8192;
-/** How long read_serial waits for `untilPattern` without a `timeout`, and at most, in seconds. */
-export const DEFAULT_PATTERN_TIMEOUT = 10;
-export const MAX_PATTERN_TIMEOUT = 300;
-/** The pause between two reads while read_serial waits for its pattern. */
-const POLL_MS = 250;
 /** The most bytes write_serial sends at once. */
 export const MAX_WRITE_BYTES = 65_536;
 /** How long write_serial waits for the tunnel to open and close. */
@@ -39,7 +37,6 @@ export const ReadSerialResultSchema = z.object({
     .nullable()
     .describe("Whether untilPattern appeared before the timeout or the byte limit; null without untilPattern."),
 });
-type ReadSerialResult = z.input<typeof ReadSerialResultSchema>;
 
 export const WriteSerialResultSchema = z.object({
   boardId: z.string(),
@@ -52,34 +49,6 @@ export const WriteSerialResultSchema = z.object({
 const READ_SERIAL = `Read the leased board's serial output from its session log, which the server records the whole time the lease lasts, also while nobody reads.
 
 \`since\` is a cursor (\`logCursor\` from flash, reset, power, get_lease or write_serial, or \`log.cursor\` of the previous read), or a UTC time such as 2026-11-27T10:00:00Z; without it the read starts at the beginning of the log. At most \`maxBytes\` are returned (${DEFAULT_READ_BYTES} by default): \`log.truncated\` true means there is more, so read again from \`log.cursor\`. With \`untilPattern\` (which needs \`since\`, so that output from before it cannot match), the call keeps reading until a line (format lines) or the text (format raw) matches that regular expression, or \`timeout\` seconds pass (${DEFAULT_PATTERN_TIMEOUT} by default), and says so in \`matched\`. Format lines returns a line only once it ends, so wait for a prompt without a line ending, such as \`esp32> \`, with format raw.`;
-
-/** The bytes a lines read counts for an entry: the line and its line ending. */
-const entryBytes = (entry: LogEntry) => (entry.kind === "line" ? Buffer.byteLength(entry.text) + 1 : 0);
-
-function compile(pattern: string): RegExp {
-  try {
-    return new RegExp(pattern);
-  } catch (error) {
-    throw new BoardyardError("invalid_request", {
-      message: `untilPattern is not a regular expression: ${(error as Error).message}.`,
-      details: { field: "untilPattern" },
-    });
-  }
-}
-
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 
 export const serialTools: Tool[] = [
   defineTool({
@@ -114,7 +83,7 @@ export const serialTools: Tool[] = [
     }),
     output: ReadSerialResultSchema,
     annotations: READ_ONLY,
-    run: async (args, { session, signal }): Promise<ReadSerialResult> => {
+    run: async (args, { session, signal }) => {
       if (args.untilPattern !== undefined && args.since === undefined) {
         throw new BoardyardError("invalid_request", {
           message:
@@ -129,44 +98,21 @@ export const serialTools: Tool[] = [
           details: { field: "timeout" },
         });
       }
-      const pattern = args.untilPattern === undefined ? null : compile(args.untilPattern);
-      const deadline = Date.now() + (args.timeout ?? DEFAULT_PATTERN_TIMEOUT) * 1000;
-      const { client } = session.ctx;
-      const entries: LogEntry[] = [];
-      const chunks: Buffer[] = [];
-      let since = args.since;
-      let left = args.maxBytes;
-      let matched = pattern === null ? null : false;
-      for (;;) {
-        const read = await client.call("readLog", LogReadSchema, {
-          params: { id: args.leaseId },
-          query: { board: args.board, format: args.format, since, limit: String(left) },
-        });
-        since = read.cursor;
-        if (read.format === "lines") {
-          entries.push(...read.entries);
-          left -= read.entries.reduce((sum, entry) => sum + entryBytes(entry), 0);
-          if (pattern !== null) {
-            matched = read.entries.some(
-              (entry) => entry.kind === "line" && entry.dir === "rx" && pattern.test(entry.text),
-            );
-          }
-        } else {
-          const bytes = Buffer.from(read.data, "base64");
-          chunks.push(bytes);
-          left -= bytes.length;
-          if (pattern !== null) matched = pattern.test(Buffer.concat(chunks).toString("utf8"));
-        }
-        const done = pattern === null || matched === true || read.truncated || left <= 0 || Date.now() >= deadline;
-        if (done) {
-          const log =
-            read.format === "lines"
-              ? { ...read, entries }
-              : { ...read, data: Buffer.concat(chunks).toString("base64") };
-          return { log, matched };
-        }
-        await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), signal);
-      }
+      const pattern = args.untilPattern === undefined ? null : compilePattern(args.untilPattern, "untilPattern");
+      const { log, matched } = await readSerial(
+        session.ctx.client,
+        {
+          leaseId: args.leaseId,
+          board: args.board,
+          since: args.since,
+          format: args.format,
+          maxBytes: args.maxBytes,
+          pattern,
+          timeout: args.timeout ?? DEFAULT_PATTERN_TIMEOUT,
+        },
+        signal,
+      );
+      return { log, matched };
     },
   }),
   defineTool({

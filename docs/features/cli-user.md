@@ -63,6 +63,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by acquire [selector \| --item SELECTOR…] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once. | the lease ID |
 | `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
+| `by log LEASE [--since CURSOR] [--until PATTERN] [--timeout DURATION] [--max-bytes N] [--format lines\|raw]` | Prints the lease's session log from a cursor, optionally until the board prints a match of `--until` ([below](#by-log)). | the board's output |
 | `by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE…] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
 | `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. | the capture, if any |
 | `by power LEASE off\|on\|cycle` | Switches the slot's power, or cycles it. | nothing |
@@ -75,7 +76,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by guide` | Prints the instructions for a coding agent that uses the farm, written for this version of `by`. | the instructions, in Markdown |
 | `by skill install [--dir DIR] [--force]` | Writes the boardyard skill, which tells the agent to run `by guide`, into an agent's skills directory (`~/.claude/skills` by default). | the path of the `SKILL.md` |
 
-`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server, and `by guide` and `by skill install` do not either, so they need no server address and no token. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
+`by --help` lists the commands and `by <command> --help` the options of one; neither contacts the server, and `by guide` and `by skill install` do not either, so they need no server address and no token. `by --version` prints the client's version. `--board BOARD_ID` names the board of a lease that holds several (on `attach`, `monitor`, `log`, `flash`, `reset` and `power`); on `acquire`, `run` and `exec` it selects one board by ID.
 
 ### Selector and lease options (`acquire`, `run`, `exec`)
 
@@ -209,6 +210,24 @@ Meanwhile `by` answers the tool's baud rate, control line, purge and other setti
 
 `by monitor LEASE` prints the board's output on stdout until the lease ends (exit 5) or Ctrl+C (exit 130). It only reads: nothing you type reaches the board, and DTR and RTS stay as they are. Unlike `by attach`, it keeps the tunnel open the whole time, and the board's output through an open tunnel counts as activity, so a running `by monitor` keeps the lease for as long as the board prints; stop it when you are done. The board keeps the baud rate it was last set to; `--baud N` sets it first, and again after every reconnect. With `--json`, each piece of output is one line `{"data": "<the bytes, base64>"}`.
 
+### `by log`
+
+`by log LEASE` prints what the board sent from the lease's [session log](serial-logs-user.md), which the server records the whole time the lease lasts, so it works whether or not a tool holds the tunnel, and it can run inside `by exec` next to the tool that talks to the board. It is the `read_serial` tool of [`by mcp`](mcp-user.md) on the command line.
+
+- Without `--since` it reads from the start of the lease's log. `--since` takes a cursor (the `logCursor` that `flash`, `reset` and `power` print with `--json`, the lease's `items[].logCursor`, or the cursor of the previous `by log`) or a UTC time such as `2026-11-27T10:00:00Z`. A time is compared with the server's clock, not your machine's, so when the two differ by a second or more a time can skip the output you wait for or take in older output; take a cursor where you can.
+- It reads at most `--max-bytes` (1 to 1048576, 8192 by default). After every read, stderr says where to go on: `Continue with --since c_…`, or `More output follows; continue with --since c_…` when `--max-bytes` cut the read short.
+- `--until PATTERN` is a regular expression (JavaScript syntax): `by log` reads again every 250 ms until a line the board printed matches it, and exits 0. When `--timeout` (10s by default, at most 300s) passes or `--max-bytes` runs out first, it prints what it read and exits 1 with `by: --until "<pattern>" did not match within <timeout>s; continue with --since c_…` or `by: --until "<pattern>" did not match within --max-bytes <n>; continue with --since c_…` instead of the note above. `--until` needs `--since`, so that output from before the step you wait after cannot match; `--timeout` needs `--until`.
+- `--format lines` (the default) prints the board's lines; a line counts only once it ends, so wait for a prompt without a line ending, such as `esp32> `, with `--format raw`, which prints the board's bytes and matches `--until` against all the text read.
+- `--json` prints `{"log": {"format", "boardId", "entries" or "data", "cursor", "truncated"}, "matched"}`, the same as `read_serial`: `entries` (format lines) also holds timestamps, the bytes sent to the board (`dir: "tx"`) and markers such as resets, `data` (format raw) is base64, and `matched` is null without `--until`.
+
+```sh
+cursor=$(by reset "$LEASE" --json | jq -er .logCursor)
+by log "$LEASE" --since "$cursor" --until 'READY|panic' --timeout 30s
+by exec --chip esp32c6 -- sh -c 'cursor=$(by reset "$BY_LEASE" --json | jq -er .logCursor) && python start_test.py "$BY_PORT" && by log "$BY_LEASE" --since "$cursor" --until "DONE|FAIL" --timeout 60s'
+```
+
+An ended lease exits 5; a lease that holds several boards needs `--board`.
+
 ### `by exec`
 
 `by exec --chip esp32 -- esptool --port '$BY_PORT' chip-id` leases a board as `by acquire` does, opens a local port for it as `by attach` does, runs the command after `--`, and releases the lease when the command ends. The command gets the port's URL in `BY_PORT`, the lease ID in `BY_LEASE` and the board ID in `BY_BOARD`. Your shell would replace `$BY_PORT` before `by` runs, with nothing, so put it in single quotes: `by` replaces `$BY_PORT`, `$BY_LEASE` and `$BY_BOARD` (and `${BY_PORT}` …) in the command's arguments itself. The command runs in the current directory, without a shell; for pipes or several commands, give one: `by exec --chip esp32 -- sh -c 'esptool --port "$BY_PORT" chip-id && pytest'`.
@@ -313,7 +332,7 @@ Running `by skill install` again reports `The boardyard skill in <path> is up to
 
 ## Output and exit codes
 
-stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `release`: the ended lease; `guide` and `skill install`: their results above), `by run`'s or `by exec`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. Two commands print lines instead: `by attach --json` its one line before it holds, and `by monitor --json` a line per piece of output; an error after them goes to stderr only. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run` and `by exec`, which print their result with `interrupted` set, and what `attach` and `monitor` printed before; the exit code (130 or 143) says what happened. `by exec` exits with its command's code when the command ends by itself, so there any code is possible.
+stdout carries only the result; progress, queue positions, reconnect notices, warnings and errors go to stderr. With `--json`, stdout holds exactly one JSON object: the API's answer (`by boards`: the board list; `acquire`: the lease; `flash`, `reset`, `power`: the operation's result; `log`: the read; `release`: the ended lease; `guide` and `skill install`: their results above), `by run`'s or `by exec`'s result, or, when the command failed, the error as `{"error": {"code", "message", "reason", "retryable", "hint", "details"}}`. Two commands print lines instead: `by attach --json` its one line before it holds, and `by monitor --json` a line per piece of output; an error after them goes to stderr only. On stderr an error reads `by: <message>` followed by `hint: <hint>`. After Ctrl+C or SIGTERM, stdout stays empty, except for `by run` and `by exec`, which print their result with `interrupted` set, and what `attach` and `monitor` printed before; the exit code (130 or 143) says what happened. `by exec` exits with its command's code when the command ends by itself, so there any code is possible.
 
 `by run --json` prints, also when a round failed or the command was interrupted:
 
@@ -331,11 +350,11 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | Exit | Meaning |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | any other failure: the server cannot be reached, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
+| 1 | any other failure: `--until` of `by log` did not match in time, the server cannot be reached, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
 | 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, a malformed `--part` or two files that share a flash erase sector, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, a skill it cannot write, `by login --token`, or `by logout` with the file's token and another server) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
-| 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, and `attach`, `monitor` or `exec` when the lease ends under them) |
+| 5 | the lease has ended (also `by release` of a lease released so long ago that it is not among your newest 1000, `by log` of an ended lease, and `attach`, `monitor` or `exec` when the lease ends under them) |
 | 6 | the board, or an operation on it, failed or cannot be done |
 | 7 | this `by` is outside the range of clients the server supports |
 | 130, 143 | interrupted by SIGINT (Ctrl+C) or SIGTERM |

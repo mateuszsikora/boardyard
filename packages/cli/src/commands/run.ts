@@ -45,7 +45,7 @@ import {
   partitionTableOf,
 } from "../image.ts";
 import { acquire, describeLease, releaseLease } from "../lease.ts";
-import { captureText } from "../output.ts";
+import { logText } from "../output.ts";
 import { describeFlash, flashImage } from "./flash.ts";
 import { resetBoard } from "./reset.ts";
 
@@ -188,7 +188,7 @@ async function checkFlashSize(ctx: Context, lease: Lease, coldEnd: number): Prom
 
 async function emitRound(ctx: Context, plan: Plan, round: Round): Promise<void> {
   if (round.capture === null) return;
-  const text = captureText(round.capture);
+  const text = logText(round.capture.log);
   if (plan.out !== undefined) {
     const file = join(
       resolve(ctx.cwd, plan.out),

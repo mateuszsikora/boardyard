@@ -12,11 +12,17 @@ import {
   matchesSelector,
   noMatchingBoardDetails,
   type Selector,
+  type UnavailableBoard,
 } from "@boardyard/shared";
+import { unavailableReason } from "./unavailable.ts";
 
 /** A board as the allocator sees it: identity for matching, plus status, pool flags, and its current lease. */
 export interface CandidateBoard extends MatchableBoard {
   readonly status: BoardStatus;
+  /** The board's `status_detail`, e.g. `flash_worn` on an `error` board. */
+  readonly statusDetail: string | null;
+  /** When the farm last saw the board, in UTC milliseconds. */
+  readonly lastSeenAt: number;
   readonly recoverable: boolean;
   /** Excluded from the pool in its settings. */
   readonly excluded: boolean;
@@ -348,11 +354,22 @@ export function isSatisfiable(selectors: readonly Selector[], boards: readonly C
   return hasAssignment(selectors, boards, isMatchable);
 }
 
+/** How many boards `details.unavailable` of a `no_matching_board` error lists, like `nearMisses`. */
+const UNAVAILABLE_LIMIT = 3;
+
+/** The hint of a `no_matching_board` error whose `details.unavailable` is not empty. */
+export const UNAVAILABLE_HINT =
+  "details.unavailable names the boards that match but cannot be leased now, and why; a request does not wait " +
+  "for them. Tell the user which board needs the owner (unplugged, in error, tainted …) instead of retrying or " +
+  "changing the selector, unless another board will do.";
+
 /**
  * The `no_matching_board` error for selectors that are not satisfiable (plan R22, AE3). It describes the first
  * selector that no eligible board matches on its own; when each matches some board but not all at once, the
  * first selector, with a message that says so. `details` is `NoMatchingBoardDetails` built from the boards
- * eligible for that selector, plus `item`, the selector's index in the request.
+ * eligible for that selector, plus `item`, the selector's index in the request, and `unavailable`, the boards that
+ * match that selector but are not eligible (plan KTD12). When the selector names such a board by ID, the message
+ * names the board and its state; when only such boards match, it counts them by state.
  */
 export function noMatchingBoardError(
   selectors: readonly Selector[],
@@ -363,12 +380,89 @@ export function noMatchingBoardError(
   const selector = selectors[item];
   if (selector === undefined) throw new Error("noMatchingBoardError: no selectors");
   const eligible = boards.filter((board) => isEligible(board, selector));
+  const unavailable = boards.filter((board) => !isEligible(board, selector) && matchesSelector(selector, board));
   return new BoardyardError("no_matching_board", {
     ...(alone === -1
       ? { message: `The farm has too few boards to serve all ${selectors.length} items at once.` }
-      : selectors.length > 1
-        ? { message: `No board matches item ${item + 1} of the request.` }
-        : {}),
-    details: { ...noMatchingBoardDetails(selector, eligible), item },
+      : unavailable.length > 0
+        ? { message: unavailableMessage(selector, unavailable, selectors.length > 1 ? item : null) }
+        : selectors.length > 1
+          ? { message: `No board matches item ${item + 1} of the request.` }
+          : {}),
+    ...(unavailable.length > 0 ? { hint: UNAVAILABLE_HINT } : {}),
+    details: {
+      ...noMatchingBoardDetails(selector, eligible),
+      unavailable: unavailable.slice(0, UNAVAILABLE_LIMIT).map(unavailableBoard),
+      item,
+    },
   });
+}
+
+/** A board of `details.unavailable`, with the reason `GET /boards` gives it. */
+function unavailableBoard(board: CandidateBoard): UnavailableBoard {
+  return {
+    boardId: board.id,
+    status: board.status,
+    unavailableReason:
+      board.excluded && board.lease === null
+        ? unavailableReason("disabled")
+        : unavailableReason(board.status, {
+            detail: board.statusDetail,
+            leaseMode: board.lease?.mode ?? null,
+            recoverable: board.recoverable,
+            reserved: board.reservedFor !== null,
+          }),
+    lastSeenAt: board.status === "offline" ? new Date(board.lastSeenAt).toISOString() : null,
+  };
+}
+
+/**
+ * The state of a board that keeps requests from waiting for it: what it "is", and "a request does not wait for …".
+ * An excluded board is named by its status when that alone keeps it out (`disabled`, `offline` …), and as excluded
+ * from the pool only in a status that would otherwise count.
+ */
+function unavailableState(board: CandidateBoard): { is: string; board: string } {
+  if (board.lease?.mode === "hold") return { is: "held by the owner", board: "a board the owner holds" };
+  if (board.excluded && MATCHABLE_STATUSES.has(board.status)) {
+    return { is: "excluded from the pool", board: "a board excluded from the pool" };
+  }
+  if (board.status === "error") return { is: "in error", board: "a board in error" };
+  const article = /^[aeiou]/.test(board.status) ? "an" : "a";
+  return { is: board.status, board: `${article} ${board.status} board` };
+}
+
+/**
+ * The message of a `no_matching_board` error when boards match but none is eligible: the named board and its
+ * state for a boardId selector, else how many matching boards are in each state. `item` is the selector's index
+ * in a request of several items, null for a single one.
+ */
+function unavailableMessage(selector: Selector, unavailable: readonly CandidateBoard[], item: number | null): string {
+  const named = isBoardIdSelector(selector) ? unavailable.find((board) => board.id === selector.boardId) : undefined;
+  if (named !== undefined) {
+    const state = unavailableState(named);
+    const seen = named.status === "offline" ? ` (last seen ${new Date(named.lastSeenAt).toISOString()})` : "";
+    // Named by a status that keeps it out by itself, an excluded board still needs the owner to put it back.
+    const also =
+      named.excluded &&
+      named.lease?.mode !== "hold" &&
+      !MATCHABLE_STATUSES.has(named.status) &&
+      named.status !== "disabled"
+        ? " It is also excluded from the pool."
+        : "";
+    const text = `${named.id} is ${state.is}${seen}; a request does not wait for ${state.board}.${also}`;
+    return item === null ? `Board ${text}` : `Item ${item + 1} of the request: board ${text}`;
+  }
+  const counts = new Map<string, number>();
+  for (const board of unavailable) {
+    const state = unavailableState(board).is;
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  const n = unavailable.length;
+  const [only] = counts.keys();
+  const why =
+    counts.size === 1
+      ? `${n} matching ${n === 1 ? "board is" : "boards are"} ${only}`
+      : `${n} matching boards cannot be leased now (${[...counts].map(([state, count]) => `${count} ${state}`).join(", ")})`;
+  const what = item === null ? "the selector" : `item ${item + 1} of the request`;
+  return `No board that can be leased matches ${what}; ${why}.`;
 }

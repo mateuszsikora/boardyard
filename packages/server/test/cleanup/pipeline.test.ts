@@ -268,7 +268,9 @@ describe("the cleanup pipeline", () => {
     ).toEqual([["board.flash_health", "flash_worn"]]);
     const reason = farm.events.findLast((e) => e.type === "board.status");
     expect(reason?.type === "board.status" && reason.data.unavailableReason?.code).toBe("flash_worn");
-    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(/No board matches/);
+    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(
+      /is in error; a request does not wait for a board in error/,
+    );
   });
 
   it("stores one wear warning when the erase counters cross 80% of the rated cycles, and keeps the board", async () => {
@@ -327,7 +329,9 @@ describe("the cleanup pipeline", () => {
     expect(farm.ops()).toEqual(["probe", "readEfuse"]);
     expect(notifications(farm)).toContainEqual(expect.objectContaining({ type: "board.status" }));
     expect(farm.health(id).failures).toEqual({ tainted: 1 });
-    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(/No board matches/);
+    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(
+      /is tainted; a request does not wait for a tainted board/,
+    );
     expect(efuseChanges({ a: "1" }, { a: "1" })).toEqual([]);
   });
 
@@ -501,7 +505,9 @@ describe("owner board actions", () => {
     const { id } = farm.addEsp({ id: "c6-000013" });
     farm.actions.disable(id);
     expect(status(farm, id).status).toBe("disabled");
-    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(/No board matches/);
+    expect(() => farm.engine.requestLease(AGENT, { selector: { boardId: id } })).toThrow(
+      /is disabled; a request does not wait for a disabled board/,
+    );
     farm.actions.enable(id);
     expect(status(farm, id).status).toBe("free");
     expect(farm.engine.requestLease(AGENT, { selector: { boardId: id } }).kind).toBe("lease");

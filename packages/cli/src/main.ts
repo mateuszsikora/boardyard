@@ -19,6 +19,7 @@ import { boardsCommand } from "./commands/boards.ts";
 import { execCommand } from "./commands/exec.ts";
 import { flashCommand } from "./commands/flash.ts";
 import { guideCommand } from "./commands/guide.ts";
+import { logCommand } from "./commands/log.ts";
 import { loginCommand } from "./commands/login.ts";
 import { logoutCommand } from "./commands/logout.ts";
 import { mcpCommand } from "./commands/mcp.ts";
@@ -53,6 +54,7 @@ export const COMMANDS: readonly Command[] = [
   acquireCommand,
   attachCommand,
   monitorCommand,
+  logCommand,
   flashCommand,
   resetCommand,
   powerCommand,

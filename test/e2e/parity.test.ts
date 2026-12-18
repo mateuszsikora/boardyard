@@ -74,13 +74,7 @@ const SURFACES: Readonly<Record<string, Surfaces>> = {
   resetBoard: { cli: ["reset", "run"], mcp: ["reset"] },
   powerBoard: { cli: ["power"], mcp: ["power"] },
   flashBoard: { cli: ["flash", "run"], mcp: ["flash"] },
-  readLog: {
-    cli: {
-      excluded:
-        "The captures of flash, reset and run and the live output of monitor carry the board's output; reading the session log from a cursor is by mcp's read_serial.",
-    },
-    mcp: ["read_serial"],
-  },
+  readLog: { cli: ["log"], mcp: ["read_serial"] },
   openTunnel: { cli: ["attach", "monitor", "exec"], mcp: ["open_tunnel", "write_serial"] },
   getTicket: {
     cli: {

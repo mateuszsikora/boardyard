@@ -462,6 +462,7 @@ The `by` CLI is designed for AI agents: `--json` on every command, predictable e
 | `by attach <lease>` | Tunnel; prints `rfc2217://localhost:<port>` and holds the connection |
 | `by flash <lease> <image> [--capture 10s]` | Server-side flash + log |
 | `by monitor <lease>` | Serial on the terminal |
+| `by log <lease> [--since <cursor>] [--until <pattern>]` | The session log from a cursor, optionally until a pattern appears |
 | `by reset <lease> [--bootloader]` | Reset |
 | `by power <lease> off\|on\|cycle` | Power |
 | `by release <lease>` | Release |

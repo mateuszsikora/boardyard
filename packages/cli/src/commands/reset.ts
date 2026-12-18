@@ -4,7 +4,7 @@
 import { type ResetRequest, type ResetResult, ResetResultSchema } from "@boardyard/shared";
 import { CAPTURE_HELP, CAPTURE_OPTIONS, type CaptureRequest, captureRequest, parseCommand, usage } from "../args.ts";
 import type { Command, Context } from "../context.ts";
-import { captureText } from "../output.ts";
+import { logText } from "../output.ts";
 
 const HELP = `Usage: by reset LEASE [--bootloader] [--board BOARD_ID] [capture] [--json]
 
@@ -53,7 +53,7 @@ export const resetCommand: Command = {
       run: async (ctx) => {
         const result = await resetBoard(ctx, leaseId, capture, { mode, board: parsed.values.board });
         ctx.out.note(`Reset ${result.boardId}${mode === "bootloader" ? " into the bootloader" : ""}.`);
-        ctx.out.result(result, () => (result.capture === null ? "" : captureText(result.capture)));
+        ctx.out.result(result, () => (result.capture === null ? "" : logText(result.capture.log)));
         return 0;
       },
     };

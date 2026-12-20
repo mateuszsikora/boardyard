@@ -548,7 +548,10 @@ const PROXY_DOWN_LEASE_HINT = `The farm may be restarting or being updated: try 
 /** The hint for an action on a leased board, which `by` sends once: the server may have carried it out. */
 const PROXY_DOWN_BOARD_HINT = `The server may have got the request and carried it out anyway: see what it did (by log LEASE, the MCP tool read_serial) before sending it again. ${STILL_DOWN}`;
 
-/** Added for a 504 to a flash or reset, which answers only after its capture: a proxy that waits less answers so. */
+/**
+ * Added for a 504 to a flash, reset or power action, which answers only after its capture: a proxy that waits less
+ * answers so.
+ */
 const PROXY_TIMEOUT_HINT =
   "A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.";
 
@@ -561,7 +564,7 @@ export const BOARD_ACTIONS: ReadonlySet<RouteId> = new Set(
     (op) => op.id,
   ),
 );
-const CAPTURING: ReadonlySet<RouteId> = new Set<RouteId>(["flashBoard", "resetBoard"]);
+const CAPTURING: ReadonlySet<RouteId> = new Set<RouteId>(["flashBoard", "resetBoard", "powerBoard"]);
 
 /** The hint of a proxy's 502, 503 or 504 to a request of route `id`. */
 function proxyDownHint(id: RouteId, status: number): string {

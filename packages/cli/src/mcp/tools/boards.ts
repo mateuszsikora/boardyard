@@ -14,8 +14,10 @@ import {
   ResetRequestSchema,
   ResetResultSchema,
   refineCaptureOptions,
+  refinePowerRequest,
 } from "@boardyard/shared";
 import { z } from "zod";
+import { captureMs } from "../../args.ts";
 import { flashImage } from "../../commands/flash.ts";
 import { resetBoard } from "../../commands/reset.ts";
 import { loadImageWithParts } from "../../image.ts";
@@ -85,14 +87,17 @@ export const boardTools: Tool[] = [
   defineTool({
     name: "power",
     description:
-      "Switch the power of the leased board's slot off or on, or cycle it. On a slot that cannot cut its power, cycle resets the board through RTS instead and the answer says `emulated: true`.",
-    input: z.strictObject({ leaseId: LeaseIdSchema, ...PowerRequestSchema.shape }),
+      "Switch the power of the leased board's slot off or on, or cycle it. On a slot that cannot cut its power, cycle resets the board through RTS instead and the answer says `emulated: true`. With `capture` (seconds, on and cycle only), the board's output from the start of the action on is recorded and returned as `capture.log`; `on` while the power is on switches nothing, so for a fresh boot use `cycle`, or `on` after `off`. The duration counts from the start of the action, so it includes the time the power is off and the wait for the board to come back. On a slot that cuts power, the first output after the power returns is lost and the farm's MAC check with esptool resets the board again, so the capture shows the boot after that reset, not the power-on reset (a board on USB-Serial/JTAG is not reset by the check). A timed baud switch (`baudSwitchAfter`) is refused; switch on `baudSwitchPattern`. Continue reading with read_serial from `logCursor` or the capture's cursor.",
+    input: z
+      .strictObject({ leaseId: LeaseIdSchema, ...PowerRequestSchema.shape })
+      .superRefine(refinePowerRequest, CAPTURE_RULES),
     output: PowerResultSchema,
     annotations: { ...CHANGES, destructiveHint: true },
-    run: async ({ leaseId, action, board }, { session }) =>
+    run: async ({ leaseId, action, board, ...capture }, { session }) =>
       session.ctx.client.call("powerBoard", PowerResultSchema, {
         params: { id: leaseId },
-        json: { action, ...(board === undefined ? {} : { board }) },
+        json: { ...capture, action, ...(board === undefined ? {} : { board }) },
+        extraAnswerMs: captureMs(capture),
       }),
   }),
 ];

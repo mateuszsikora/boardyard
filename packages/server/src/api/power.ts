@@ -1,4 +1,13 @@
-import { BoardyardError, LeaseIdSchema, PowerRequestSchema, PowerResultSchema } from "@boardyard/shared";
+// `POST /leases/:id/power` (plan U16, KTD14): switches a leased board's slot off or on, or cycles it, optionally with
+// a capture of the boot that starts before the action. Documented in docs/features/power-technical.md.
+
+import {
+  BoardyardError,
+  captureSettings,
+  LeaseIdSchema,
+  PowerRequestSchema,
+  PowerResultSchema,
+} from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -12,12 +21,17 @@ const route = defineRoute("powerBoard", {
     params: z.object({ id: LeaseIdSchema }),
     body: { required: true, content: { "application/json": { schema: PowerRequestSchema } } },
   },
-  responses: { 200: json(PowerResultSchema, "The completed power action and the log cursor at its start.") },
+  responses: {
+    200: json(
+      PowerResultSchema,
+      "The completed power action, the log cursor at its start, and the capture when one was asked for.",
+    ),
+  },
 });
 
 export function registerPowerRoute(app: OpenAPIHono<AppEnv>, services: () => Services) {
   app.openapi(route, async (c) => {
-    const { repo, engine, power, presence, logCursor } = services();
+    const { repo, engine, power, presence } = services();
     const leaseId = c.req.valid("param").id;
     const lease = engine.useLease(callerOf(c).owner, leaseId);
     const request = c.req.valid("json");
@@ -45,8 +59,7 @@ export function registerPowerRoute(app: OpenAPIHono<AppEnv>, services: () => Ser
           capabilitiesOf(family, true, presence?.capabilities(family)).power_cycle !== "emulated"))
     )
       throw new BoardyardError("capability_missing");
-    const cursor = logCursor(leaseId, boardId);
-    const result = await power.apply(leaseId, boardId, port, request.action, { kind, value });
-    return c.json({ ...result, logCursor: cursor }, 200);
+    const capture = captureSettings(request);
+    return c.json(await power.apply(leaseId, boardId, port, request.action, { kind, value }, capture), 200);
   });
 }

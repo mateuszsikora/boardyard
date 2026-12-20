@@ -225,12 +225,15 @@ describe("Client and an answer without a boardyard error", () => {
     });
   });
 
-  it("says the server may have done it on a 504 to a power action, without the read timeout of a capture", async () => {
+  it("names the proxy's read timeout on a 504 to a power action too, which may wait for its capture", async () => {
     const { sent, seen } = await errorOf("powerBoard", () => new Response("", { status: 504 }), {
       params: { id: "lease_1" },
     });
     expect(sent).toBe(1);
-    expect(seen).toMatchObject({ status: 504, hint: BOARD_HINT });
+    expect(seen).toMatchObject({
+      status: 504,
+      hint: `${BOARD_HINT} A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.`,
+    });
   });
 
   it("gives the hint that the server may have done it to exactly the flash, reset and power of a lease", async () => {

@@ -94,6 +94,12 @@ describe("the lease commands", () => {
     expect(PowerResultSchema.parse(JSON.parse(power.stdout))).toMatchObject({ action: "cycle", emulated: true });
     expect(power.stderr).toContain("(emulated: the slot cannot cut power, so the board was reset through RTS)");
 
+    const captured = await by(farm, ["power", lease.id, "cycle", "--capture", "2s", "--json"]);
+    expect(captured.code).toBe(0);
+    const cycled = PowerResultSchema.parse(JSON.parse(captured.stdout));
+    expect(cycled).toMatchObject({ action: "cycle", emulated: true, capture: { duration: 2 } });
+    expect(cycled.capture?.from).toBe(cycled.logCursor);
+
     const released = await by(farm, ["release", lease.id, "--json"]);
     expect(released.code).toBe(0);
     expect(LeaseSchema.parse(JSON.parse(released.stdout)).ended?.reason).toBe("released");
@@ -161,7 +167,7 @@ describe("the lease commands", () => {
     expect(result.stderr).toContain("(released)");
   });
 
-  it("exits 1 for another token's lease and 2 for a malformed capture", async () => {
+  it("exits 1 for another token's lease and 2 for a malformed capture, one with power off or a timed switch", async () => {
     const farm = await startFarm();
     const lease = await farm.lease("bob", { chip: "esp32" });
     expect((await by(farm, ["power", lease.id, "off"])).code).toBe(1);
@@ -169,6 +175,14 @@ describe("the lease commands", () => {
     expect(bad.code).toBe(2);
     expect(bad.stderr).toContain("--app-baud");
     expect(bad.requests).toEqual([]);
+    const off = await by(farm, ["power", lease.id, "off", "--capture", "5s"]);
+    expect(off.code).toBe(2);
+    expect(off.stderr).toContain("by power off takes no --capture");
+    expect(off.requests).toEqual([]);
+    const after = await by(farm, ["power", lease.id, "cycle", "--capture", "15s", "--baud-switch-after", "1s"]);
+    expect(after.code).toBe(2);
+    expect(after.stderr).toContain("by power takes no --baud-switch-after");
+    expect(after.requests).toEqual([]);
   });
 
   it("prints help without contacting the server", async () => {

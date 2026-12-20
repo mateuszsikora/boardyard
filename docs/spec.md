@@ -247,6 +247,7 @@ A power cycle does not end the lease: the board returns to the same session if i
 - Checking the fingerprint after a power cycle requires a probe, which resets the board. For esp it doesn't matter (it just booted anyway); for other drivers the USB serial suffices where it is unique.
 - A hub that doesn't cut VBUS: the `power` capability is disabled for the slot, and `cycle` is emulated with an RTS reset. That's how the UH720 behaves (test 2026-11-26).
 - The power backend is an abstraction: `uhubctl`, `none`. Each slot has a backend assigned.
+- `on` and `cycle` take the capture options of a flash or reset, except a baud switch timed after the start (the action's length varies): the capture starts before the action and its duration counts from it, so the boot after the power returns is in it without a monitor beside the request. `off` takes none.
 
 ### Automatic power verification
 
@@ -391,7 +392,7 @@ REST + JSON under `/api/v1`, header `Authorization: Bearer <token>`. Events over
 | GET | `/leases/:id` | Lease state, time to expiry |
 | POST | `/leases/:id/renew` | Explicit renewal |
 | POST | `/leases/:id/reset` | Reset via driver (normal / bootloader) |
-| POST | `/leases/:id/power` | off / on / cycle |
+| POST | `/leases/:id/power` | off / on / cycle, optionally capture (on, cycle) |
 | POST | `/leases/:id/flash` | Multipart with the image, optionally capture |
 | GET | `/leases/:id/log` | Session serial log (with a range) |
 | DELETE | `/leases/:id` | Release |
@@ -464,7 +465,7 @@ The `by` CLI is designed for AI agents: `--json` on every command, predictable e
 | `by monitor <lease>` | Serial on the terminal |
 | `by log <lease> [--since <cursor>] [--until <pattern>]` | The session log from a cursor, optionally until a pattern appears |
 | `by reset <lease> [--bootloader]` | Reset |
-| `by power <lease> off\|on\|cycle` | Power |
+| `by power <lease> off\|on\|cycle [--capture 15s]` | Power, with the boot captured after on or cycle |
 | `by release <lease>` | Release |
 | `by run --chip <chip> <image> --capture <time>` | Shortcut: acquire, flash, capture, release in one |
 | `by exec --chip <chip> -- <command>` | Acquire + tunnel, runs the command with `$BY_PORT`, then release |

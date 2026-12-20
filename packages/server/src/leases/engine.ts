@@ -789,7 +789,7 @@ export class LeaseEngine {
     this.#assertRunning();
     return this.#scheduler.run("endOwner", (ctx) => {
       first(ctx.tx);
-      const tickets = queuedTickets(ctx.tx).filter((row) => sameOwner(ownerOf(row), owner));
+      const tickets = queuedTickets(ctx.tx, owner);
       for (const row of tickets) {
         this.#endTicket(ctx, row, "cancelled", "ticket_cancelled", by);
         ctx.emit({ type: "ticket.cancelled", ticketId: row.id, data: { ticketId: row.id, by } });
@@ -942,9 +942,12 @@ export class LeaseEngine {
     return this.#cancel(ticketId, "client");
   }
 
-  /** `GET /tickets`: every ticket waiting in the queue, first in line first, whoever holds it. Not a heartbeat. */
-  listQueuedTickets(): Ticket[] {
-    return queuedTickets(this.#repo.db).map((row) => this.#ticketView(row.id));
+  /**
+   * `GET /tickets`: the tickets of `owner` waiting in the queue (every owner's when undefined), first in line first.
+   * Not a heartbeat.
+   */
+  listQueuedTickets(owner?: Owner): Ticket[] {
+    return queuedTickets(this.#repo.db, owner).map((row) => this.#ticketView(row.id));
   }
 
   /** Removes a ticket for the owner (the UI) or on token revocation, whoever holds it. */

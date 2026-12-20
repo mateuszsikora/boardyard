@@ -244,8 +244,9 @@ export const api = {
     );
   },
 
+  /** Every owner's waiting tickets, first in line first (`GET /tickets?owner=all`). */
   tickets(options: CallOptions = {}): Promise<TicketList> {
-    return request("GET", `${API_BASE_PATH}/tickets`, TicketListSchema, options);
+    return request("GET", `${API_BASE_PATH}/tickets?owner=all`, TicketListSchema, options);
   },
 
   removeTicket(ticketId: string): Promise<Ticket> {

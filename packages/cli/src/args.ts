@@ -317,6 +317,25 @@ export function itemSelector(text: string): Selector {
   return selector.data;
 }
 
+/**
+ * A selector as `--item` writes it, the inverse of itemSelector: `chip=esp32c6,tag=psram`, `board=c6-a1b2c3`;
+ * `any` for the empty selector. A field this client does not know keeps its own name.
+ */
+export function itemText(selector: Readonly<Record<string, unknown>>): string {
+  const parts: string[] = [];
+  for (const [field, value] of Object.entries(selector)) {
+    const key = ITEM_FIELD_NAMES[field] ?? field;
+    if (field === "allowEfuseWritable") {
+      if (value === true) parts.push(key);
+    } else if (Array.isArray(value)) {
+      for (const each of value) parts.push(`${key}=${String(each)}`);
+    } else if (value !== undefined) {
+      parts.push(`${key}=${typeof value === "string" ? value : JSON.stringify(value)}`);
+    }
+  }
+  return parts.length === 0 ? "any" : parts.join(",");
+}
+
 /** The selectors of the `--item` flags, checked together as the server checks a request's `items`. */
 function itemSelectors(values: SelectorValues, texts: readonly string[]): Selector[] {
   const flags = ["chip", "family", "tag", "interface", "board", "allow-efuse-writable"] as const;

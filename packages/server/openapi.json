@@ -7818,11 +7818,27 @@
     "/api/v1/tickets": {
       "get": {
         "operationId": "listTickets",
-        "summary": "Every ticket waiting in the queue, in queue order",
-        "x-boardyard-scope": "owner",
+        "summary": "The caller's tickets waiting in the queue, or every owner's with owner=all, in queue order",
+        "x-boardyard-scope": "agent",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "me",
+                "all"
+              ],
+              "description": "me (the default): only the caller's own tickets. all: every owner's, for the farm owner only."
+            },
+            "required": false,
+            "description": "me (the default): only the caller's own tickets. all: every owner's, for the farm owner only.",
+            "name": "owner",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Every ticket waiting in the queue, first in line first.",
+            "description": "The caller's tickets waiting in the queue, or every owner's with owner=all, first in line first. Not a heartbeat.",
             "content": {
               "application/json": {
                 "schema": {

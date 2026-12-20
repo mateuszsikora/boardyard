@@ -166,7 +166,6 @@ describe("operation registry", () => {
       "listSlots",
       "verifySlotPower",
       "previewBoard",
-      "listTickets",
       "removeTicket",
       "readSessionLog",
       "resetPassword",

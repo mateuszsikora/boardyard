@@ -200,6 +200,8 @@ A `Client` without `reloadToken` (every other command, and `by mcp` with a token
 | `<file> at <offset> ends at <end> and shares a 4 KB flash erase sector with <file> at <offset>; parts must not overlap.` | 2 | two files of IMAGE and `--part` that the server would refuse |
 | `--cold needs the image's partition table: pass the ESP-IDF build directory, a merged image that contains the table at 0x8000, or the table with --part.` | 2 | `run --cold` with an image without a partition table |
 | `--repeat needs --capture: each round is a capture.`, `--repeat takes 1 to 100, not <n>.` | 2 | |
+| `by power off takes no --capture: the board does not boot. Capture with on or cycle.` | 2 | `by power LEASE off` with `--capture`; nothing is sent (`POWER_OFF_CAPTURE` of `@boardyard/shared`) |
+| `by power takes no --baud-switch-after: a power action takes a varying time, so switch on what the board prints instead with --baud-switch-pattern.` | 2 | `by power` with `--baud-switch-after`, with any action; nothing is sent (`POWER_TIMED_SWITCH`) |
 | `--cold would upload <n> bytes in one flash, the data partitions (<list>) each in full, more than the 16777216 bytes the server accepts.` | 2 | `payload_too_large` before leasing |
 | `<path> cannot be read: …` | 2 (a `.bin`), 1 (the config file, `config_invalid`) | the file exists but cannot be read |
 | `The server at <origin> did not answer <path> in time.` | 1 | `server_timeout`, with the hint `The server may have done it anyway. Run by release LEASE (the MCP tool release) again to end the lease now; a lease left behind also ends on its own after its idle timeout, and a ticket once nothing heartbeats it.`: a release or cancel after the command's end took longer than 10 s |

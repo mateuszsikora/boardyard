@@ -20,6 +20,7 @@ The capture's duration counts from the start of the action, so it includes the t
 a cycle) and the wait for the board to come back. On a slot that cuts power, the board's first output after the
 power returns is lost, and the farm's check of the board's MAC with esptool resets it again: the capture then
 shows the boot after that reset, not the power-on reset (a board on USB-Serial/JTAG is not reset by the check).
+on while the power is on switches nothing, so for a fresh boot use cycle, or on after off.
 `;
 
 export const powerCommand: Command = {

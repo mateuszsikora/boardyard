@@ -257,15 +257,30 @@ it("checks a late CDC return during the capture window at once, and keeps the le
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
 }, 15_000);
 
-it("answers lease_ended when the lease ends during the capture window", async () => {
+it("answers lease_ended that says the cycle is done when the lease ends during the capture window", async () => {
   const t = await setup();
   const answer = t.request({ action: "cycle", capture: 30 });
   await eventually(() => restored(t) === 1);
   expect((await fetch(`${t.server.url}/api/v1/leases/${t.id}`, { method: "DELETE" })).ok).toBe(true);
-  expect(await (await answer).json()).toMatchObject({ error: { code: "lease_ended", reason: "released" } });
+  expect(await (await answer).json()).toMatchObject({
+    error: { code: "lease_ended", reason: "released", details: { applied: true } },
+  });
 });
 
-it("answers interrupted when the server stops during the capture window", async () => {
+it("answers lease_ended, not the capture, when the lease ends while the capture is read", async () => {
+  const t = await setup();
+  const read = t.server.recordings.read.bind(t.server.recordings);
+  vi.spyOn(t.server.recordings, "read").mockImplementationOnce(async (options) => {
+    t.server.engine.endLease(t.id, "revoked_by_user");
+    return read(options);
+  });
+  const response = await drive(t.clock, t.request({ action: "cycle", capture: 5 }));
+  expect(await response.json()).toMatchObject({
+    error: { code: "lease_ended", reason: "revoked_by_user", details: { applied: true } },
+  });
+});
+
+it("answers interrupted that says the cycle is done when the server stops during the capture window", async () => {
   const t = await setup();
   // The HTTP answer goes with the server, so the test reads the service's own.
   const apply = vi.spyOn(PowerService.prototype, "apply");
@@ -275,7 +290,12 @@ it("answers interrupted when the server stops during the capture window", async 
     const pending = apply.mock.results[0]?.value as Promise<unknown>;
     pending.catch(() => undefined);
     await t.server.close();
-    await expect(pending).rejects.toMatchObject({ code: "interrupted" });
+    await expect(pending).rejects.toMatchObject({
+      code: "interrupted",
+      retryable: false,
+      message: "The power cycle is done, but the server stopped before its capture ended.",
+      details: { applied: true },
+    });
   } finally {
     apply.mockRestore();
   }

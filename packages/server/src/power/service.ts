@@ -314,6 +314,8 @@ export class PowerService {
         },
       });
       const log = await this.#hardware.read({ leaseId, boardId, format: capture.format, since: from });
+      // A lease that ended or a server that stopped while the log was read answers so, not with the capture.
+      signal.throwIfAborted();
       if (done === undefined) throw new Error("the window closed before the power action ran");
       return { ...done, logCursor: from, capture: { from, log, duration: capture.seconds } };
     } catch (error) {
@@ -328,14 +330,26 @@ export class PowerService {
   /**
    * The error a power action with a capture answers: `interrupted` on shutdown, `lease_ended` once the lease ended,
    * and before the action succeeded a `BoardyardError` as it is, anything else `operation_failed`. After the action
-   * succeeded, every error, a `BoardyardError` too, becomes `capture_failed`, which says so and is not retryable, so
-   * that neither the agent nor a client that resends retryable errors switches the power again: the capture is what
-   * failed, and the log holds the boot.
+   * succeeded, the error keeps that outcome whatever stopped the capture: `details.applied` is true, and it is not
+   * retryable, so that neither the agent nor a client that resends retryable errors switches the power again. A
+   * shutdown is then `interrupted` that says the action is done, a lease end `lease_ended` with `details.applied`,
+   * and any other error, a `BoardyardError` too, `operation_failed` with reason `capture_failed`; the log holds the
+   * boot.
    */
   #captureFailure(leaseId: string, action: PowerAction, applied: boolean, error: unknown): BoardyardError {
-    if (this.#stopping.signal.aborted) return new BoardyardError("interrupted");
+    const hint = `Read the board's output with GET /leases/${leaseId}/log; the power ${action} is done, so do not send it again.`;
+    const applies = applied ? { details: { applied: true } } : {};
+    if (this.#stopping.signal.aborted) {
+      if (!applied) return new BoardyardError("interrupted");
+      return new BoardyardError("interrupted", {
+        retryable: false,
+        hint,
+        message: `The power ${action} is done, but the server stopped before its capture ended.`,
+        ...applies,
+      });
+    }
     const reason = this.#engine.getLease(leaseId)?.ended?.reason;
-    if (reason !== undefined) return new BoardyardError("lease_ended", { reason });
+    if (reason !== undefined) return new BoardyardError("lease_ended", { reason, ...applies });
     const message = error instanceof Error ? error.message : String(error);
     if (!applied) {
       if (error instanceof BoardyardError) return error;
@@ -344,9 +358,9 @@ export class PowerService {
     return new BoardyardError("operation_failed", {
       reason: "capture_failed",
       retryable: false,
-      hint: `Read the board's output with GET /leases/${leaseId}/log; the power ${action} is done, so do not send it again.`,
+      hint,
       message: `The power ${action} is done, but its capture failed: ${message}.`,
-      details: { applied: true },
+      ...applies,
     });
   }
 

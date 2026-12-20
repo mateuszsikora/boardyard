@@ -377,14 +377,24 @@ export const CAPTURE_OPTIONS = {
   "baud-switch-pattern": { type: "string" },
 } as const satisfies ParseArgsOptionsConfig;
 
-export const CAPTURE_HELP = `Capture (the board's output, recorded from before the reset):
+/**
+ * The help of the capture flags; `start` is what the capture is recorded from before (the reset, the power action),
+ * and `timedSwitch` false leaves out `--baud-switch-after`, which `by power` does not take.
+ */
+export function captureHelp(start: string, timedSwitch = true): string {
+  const after = timedSwitch
+    ? `  --baud-switch-after DUR   Switch to --app-baud this long after ${start}, e.g. 0.5s.\n`
+    : "";
+  return `Capture (the board's output, recorded from before ${start}):
   --capture DURATION        Record for this long, 1s to 10m, e.g. 10s.
   --format lines|raw        Lines of text (default) or the board's raw bytes.
   --boot-baud N             Baud rate of the bootloader phase (default 115200).
   --app-baud N              Baud rate after the switch (default 115200).
-  --baud-switch-after DUR   Switch to --app-baud this long after the reset, e.g. 0.5s.
-  --baud-switch-pattern T   Switch to --app-baud when this text appears.
+${after}  --baud-switch-pattern T   Switch to --app-baud when this text appears.
 `;
+}
+
+export const CAPTURE_HELP = captureHelp("the reset");
 
 const CAPTURE_FLAG_NAMES = {
   capture: "--capture",
@@ -408,8 +418,8 @@ type CaptureValues = {
 export type CaptureRequest = z.output<typeof CaptureRequestSchema>;
 
 /**
- * How long a flash or reset with `capture` keeps the server from answering beyond its usual: the capture's duration,
- * added to the request's answer deadline (`extraAnswerMs` of src/client.ts, issue #160).
+ * How long a flash, reset or power action with `capture` keeps the server from answering beyond its usual: the
+ * capture's duration, added to the request's answer deadline (`extraAnswerMs` of src/client.ts, issue #160).
  */
 export function captureMs(capture: CaptureRequest): number {
   return (capture.capture ?? 0) * 1000;

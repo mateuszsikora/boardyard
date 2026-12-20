@@ -1,5 +1,12 @@
 import { once } from "node:events";
-import { BoardListSchema, type FarmEvent, LeaseRequestResultSchema, PowerResultSchema } from "@boardyard/shared";
+import {
+  BoardListSchema,
+  BoardyardError,
+  type FarmEvent,
+  LeaseRequestResultSchema,
+  type LogEntry,
+  PowerResultSchema,
+} from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -7,6 +14,7 @@ import { FakeClock } from "../../src/clock.ts";
 import { board as boardTable, operation, slot } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
+import { PowerService } from "../../src/power/service.ts";
 import type { PortSwitch } from "../../src/power/uhubctl.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { eventually, startTestServer } from "../helpers.ts";
@@ -75,6 +83,7 @@ async function setup(real = false, native = false, bundle = false, portSwitch?: 
     plug,
     unplug: () => devices.unplug(usbPath),
     power: (action: string, target?: string) => post(`/leases/${id}/power`, { action, board: target }),
+    request: (body: Record<string, unknown>) => post(`/leases/${id}/power`, body),
     lease: () => server.engine.getLease(id),
     connect: () => new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${id}/tunnel?board=${board.id}`),
     transports,
@@ -123,6 +132,194 @@ it("cuts power for two seconds and checks the returning board in the same slot",
   await eventually(() => t.written() === "after");
   ws.close();
   expect(t.events.map((event) => event.type)).toContain("lease.power_restored");
+});
+
+// What the board prints when it boots. On real hardware the capture of a cycle on a switched slot mostly shows the
+// boot after the reset of the MAC check, not the power-on reset, so the tests use a line of either boot.
+const BOOT = "I (31) boot: ESP-IDF v5.4 2nd stage bootloader";
+const text = (entries: LogEntry[]) =>
+  entries.map((entry) => (entry.kind === "line" ? entry.text : `[${entry.marker} ${entry.detail ?? ""}]`)).join("\n");
+
+/** Waits for `work` while moving the fake clock, so the power action and the capture window run out. */
+async function drive<T>(clock: FakeClock, work: Promise<T>): Promise<T> {
+  let done = false;
+  const settle = () => {
+    done = true;
+  };
+  work.then(settle, settle);
+  await eventually(() => {
+    if (!done) clock.advance(100);
+    return done;
+  }, 10_000);
+  return work;
+}
+
+it("captures the boot after a cycle on a switched slot, from before the power goes off, switching baud on a pattern", async () => {
+  const t = await setup(true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  t.transports.emit("/dev/ttyUSB0", "before the cycle\r\n");
+  await eventually(() => t.server.recordings.cursor(t.id, t.board.id) !== "c_0");
+  const answer = t.request({ action: "cycle", capture: 30, appBaud: 921600, baudSwitchPattern: "entry 0x" });
+  await eventually(() => t.state() === "off");
+  t.unplug();
+  t.clock.advance(2000);
+  await eventually(() => t.state() === "on");
+  t.plug();
+  // The action is done, the window is not: the lease stays busy until it closes, which refuses another action.
+  await eventually(() => {
+    t.clock.advance(100);
+    return t.lease()?.state === "busy";
+  });
+  expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  t.transports.emit("/dev/ttyUSB0", `${BOOT}\r\nentry 0x40080000\r\n`);
+  // The pattern watch and the baud rate survive the power cut and the reopens of the port.
+  await eventually(() => t.transports.calls.some((call) => call.op === "baud" && call.baud === 921600));
+  t.transports.emit("/dev/ttyUSB0", "I (300) app: up\r\n");
+  const response = await drive(t.clock, answer);
+  expect(response.status).toBe(200);
+  const result = PowerResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ action: "cycle", emulated: false, state: "on" });
+  expect(result.capture?.from).toBe(result.logCursor);
+  expect(result.capture?.duration).toBe(30);
+  const log = result.capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(log.entries)).toContain(BOOT);
+  expect(text(log.entries)).toContain("[baud 921600]");
+  expect(text(log.entries)).toContain("I (300) app: up");
+  expect(text(log.entries)).not.toContain("before the cycle");
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("captures the boot after an emulated cycle, the reset through the driver", async () => {
+  const t = await setup();
+  let opened = 0;
+  t.transports.listen((call) => {
+    if (call.path !== "/dev/ttyUSB0" || call.op !== "open") return;
+    // The port reopens after the driver's reset: the board boots into it.
+    if (++opened === 1) setTimeout(() => t.transports.emit("/dev/ttyUSB0", `${BOOT}\r\n`), 10);
+  });
+  const response = await drive(t.clock, t.request({ action: "cycle", capture: 5, format: "raw" }));
+  expect(response.status).toBe(200);
+  const result = PowerResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ action: "cycle", emulated: true, capture: { duration: 5 } });
+  expect(t.driver.callsOf("reset")).toHaveLength(1);
+  const log = result.capture?.log;
+  if (log?.format !== "raw") throw new Error("expected a raw capture");
+  expect(Buffer.from(log.data, "base64").toString()).toContain(BOOT);
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("refuses a capture with off, and capture options without a capture", async () => {
+  const t = await setup(true);
+  const state = t.state();
+  const off = await t.request({ action: "off", capture: 5 });
+  expect(off.status).toBe(400);
+  expect(await off.json()).toMatchObject({
+    error: { code: "invalid_request", message: expect.stringContaining("off takes no capture") },
+  });
+  expect(await (await t.request({ action: "cycle", format: "raw" })).json()).toMatchObject({
+    error: { code: "invalid_request", message: expect.stringContaining("format needs capture") },
+  });
+  const timed = { action: "cycle", capture: 10, appBaud: 921600, baudSwitchAfter: 1 };
+  expect(await (await t.request(timed)).json()).toMatchObject({
+    error: { code: "invalid_request", message: expect.stringContaining("A power action takes no baudSwitchAfter") },
+  });
+  expect(t.state()).toBe(state);
+  expect(t.server.repo.db.select().from(operation).all()).toEqual([]);
+});
+
+/** The `lease.power_restored` events so far: one per power action that brought the board back. */
+const restored = (t: Awaited<ReturnType<typeof setup>>) =>
+  t.events.filter((event) => event.type === "lease.power_restored").length;
+
+it("checks a late CDC return during the capture window at once, and keeps the lease", async () => {
+  const t = await setup(false, true);
+  // A window longer than the 30 s the check of a late return may take.
+  const answer = t.request({ action: "cycle", capture: 31 });
+  await eventually(() => restored(t) === 1);
+  expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM0");
+  t.clock.advance(50);
+  t.unplug();
+  t.devices.plug({
+    usbPath: t.usbPath,
+    vid: "cafe",
+    pid: "4001",
+    serial: "BOARD-C6-01",
+    ttys: [{ name: "ttyACM1", interfaceNumber: 2 }],
+  });
+  // The check of the CDC return does not wait for the window: it ends with the fake clock standing still.
+  await eventually(() => restored(t) === 2);
+  expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
+  const response = await drive(t.clock, answer);
+  expect(response.status).toBe(200);
+  expect(PowerResultSchema.parse(await response.json())).toMatchObject({ emulated: true, capture: { duration: 31 } });
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+}, 15_000);
+
+it("answers lease_ended when the lease ends during the capture window", async () => {
+  const t = await setup();
+  const answer = t.request({ action: "cycle", capture: 30 });
+  await eventually(() => restored(t) === 1);
+  expect((await fetch(`${t.server.url}/api/v1/leases/${t.id}`, { method: "DELETE" })).ok).toBe(true);
+  expect(await (await answer).json()).toMatchObject({ error: { code: "lease_ended", reason: "released" } });
+});
+
+it("answers interrupted when the server stops during the capture window", async () => {
+  const t = await setup();
+  // The HTTP answer goes with the server, so the test reads the service's own.
+  const apply = vi.spyOn(PowerService.prototype, "apply");
+  try {
+    t.request({ action: "cycle", capture: 30 }).catch(() => undefined);
+    await eventually(() => restored(t) === 1);
+    const pending = apply.mock.results[0]?.value as Promise<unknown>;
+    pending.catch(() => undefined);
+    await t.server.close();
+    await expect(pending).rejects.toMatchObject({ code: "interrupted" });
+  } finally {
+    apply.mockRestore();
+  }
+});
+
+it("answers board_unavailable without the lease's serial port, before switching anything", async () => {
+  const t = await setup(true);
+  const state = t.state();
+  vi.spyOn(t.server.recordings, "readyPort").mockResolvedValueOnce(undefined);
+  expect(await (await t.request({ action: "cycle", capture: 5 })).json()).toMatchObject({
+    error: {
+      code: "board_unavailable",
+      message: "The board's serial port is not attached to the lease, so nothing can be captured.",
+    },
+  });
+  expect(t.state()).toBe(state);
+  expect(t.server.repo.db.select().from(operation).all()).toEqual([]);
+  expect(t.lease()?.state).toBe("active");
+});
+
+it.each([
+  ["an error", new Error("the log is unreadable")],
+  ["a retryable BoardyardError", new BoardyardError("board_unavailable", { message: "the log is unreadable" })],
+])("says the power action is done when only its capture failed with %s, and not to send it again", async (_, error) => {
+  const t = await setup();
+  vi.spyOn(t.server.recordings, "read").mockRejectedValueOnce(error);
+  const response = await drive(t.clock, t.request({ action: "cycle", capture: 5 }));
+  expect(await response.json()).toMatchObject({
+    error: {
+      code: "operation_failed",
+      reason: "capture_failed",
+      retryable: false,
+      message: "The power cycle is done, but its capture failed: the log is unreadable.",
+      details: { applied: true },
+    },
+  });
+  expect(t.driver.callsOf("reset")).toHaveLength(1);
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("answers a cycle without a capture with capture null", async () => {
+  const t = await setup();
+  const result = PowerResultSchema.parse(await (await drive(t.clock, t.power("cycle"))).json());
+  expect(result.capture).toBeNull();
 });
 
 it("restores an off slot when the idle deadline expires", async () => {

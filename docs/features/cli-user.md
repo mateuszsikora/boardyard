@@ -47,7 +47,7 @@ An answer that is not boardyard's makes `by` exit 1 with `internal_error`:
 - **A 502 or 503**, which a reverse proxy in front of the farm answers while the boardyard container restarts or is updated, says `The address answered <path> with HTTP <status> and no boardyard error: the boardyard server behind it is not answering right now, perhaps restarting.`
 - **A 504**, which a proxy also answers when it stops waiting for a slow answer, says `The address answered <path> with HTTP 504 and no boardyard error: the proxy in front of the farm gave up waiting for the boardyard server, which may be restarting or still at work on the request.`
 - All three are `retryable`, and the hint depends on the request:
-  - a flash, reset or power action is sent once, and the server may have carried it out: `The server may have got the request and carried it out anyway: see what it did (by log LEASE, the MCP tool read_serial) before sending it again. If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.` After a 504 to a flash or reset, also `A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.` They answer only after their capture, so a proxy with nginx's default `proxy_read_timeout` of 60 s cuts a longer one off;
+  - a flash, reset or power action is sent once, and the server may have carried it out: `The server may have got the request and carried it out anyway: see what it did (by log LEASE, the MCP tool read_serial) before sending it again. If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.` After a 504 to a flash, reset or power action, also `A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.` They answer only after their capture, so a proxy with nginx's default `proxy_read_timeout` of 60 s cuts a longer one off;
   - a new lease (`by acquire`, `by run`, `by exec`) is sent three times with the same idempotency key, but the lease may exist although no answer came back, and a new `by acquire` makes a new key: `The farm may be restarting or being updated: try again in a minute, but the lease may have been made anyway: by leases (the MCP tool list_my_leases) lists it. If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.`;
   - any other request (a read such as `by boards` or `by log`, a renewal, a release, `by login`'s) is safe to send again: `The farm may be restarting or being updated: try again in a minute. If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.` A read, a renewal and a release have been sent three times by then.
 - **Any other status**, such as a 404 page of something that is not boardyard, says `The server answered <path> with HTTP <status> and no boardyard error.`, with the hint `Check that the address names a boardyard server and not a proxy in front of it.`
@@ -89,7 +89,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by log LEASE [--since CURSOR] [--until PATTERN] [--timeout DURATION] [--max-bytes N] [--format lines\|raw]` | Prints the lease's session log from a cursor, optionally until the board prints a match of `--until` ([below](#by-log)). | the board's output |
 | `by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE…] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
 | `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. | the capture, if any |
-| `by power LEASE off\|on\|cycle` | Switches the slot's power, or cycles it. | nothing |
+| `by power LEASE off\|on\|cycle [capture]` | Switches the slot's power, or cycles it; with `--capture` (`on` and `cycle`), records the boot after it ([below](#capture-the-boot-after-a-power-cycle)). | the capture, if any |
 | `by release LEASE` | Ends the lease; releasing it again succeeds too. | nothing |
 | `by run [selector] [IMAGE] [--part OFFSET=FILE…] [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
 | `by exec [selector] [--port PORT] -- COMMAND [ARGS…]` | Acquire, open a local serial port, run COMMAND with it in `BY_PORT`, release. | COMMAND's output |
@@ -147,9 +147,9 @@ by release "$LEASE"
 - The note on stderr gives the end: `Leased c6-a1b2c3 (esp32c6 v0.2) as lease_…; a long lease, ends at 2026-12-21T08:00:00.000Z unless released before.`; `--json` prints the lease with `mode` `long`, its `until`, and `idleTimeout`, `idleExpiresAt` and `hardExpiresAt` null.
 - Nothing ends it before TIME but `by release LEASE` (or the farm's owner), so release it when you are done. `by run` and `by exec` take no `--until`: they release their lease when they end.
 
-### Capture options (`flash`, `reset`, `run`)
+### Capture options (`flash`, `reset`, `power`, `run`)
 
-A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too; on native USB it can start later ([session logs](serial-logs-user.md)).
+A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too; on native USB it can start later ([session logs](serial-logs-user.md)). To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
 
 | Option | Meaning |
 |---|---|
@@ -157,12 +157,18 @@ A capture records the board's output from before the reset, so on a UART bridge 
 | `--format lines\|raw` | lines of text (default) or the board's raw bytes |
 | `--boot-baud N` | baud rate of the bootloader phase, 115200 by default |
 | `--app-baud N` | baud rate after the switch, 115200 by default |
-| `--baud-switch-after DURATION` | switch to `--app-baud` this long after the reset |
+| `--baud-switch-after DURATION` | switch to `--app-baud` this long after the reset; `by power` does not take it |
 | `--baud-switch-pattern TEXT` | switch to `--app-baud` when this text appears |
 
 Without `--json`, a `lines` capture is printed as the board's lines, one per line, and a `raw` capture as the board's bytes; markers (such as the reset) and the bytes sent to the board are left out. With `--json` the whole capture is in the result.
 
-The server answers a flash or reset with a capture only after the capture ends, so `by` waits for the answer 5 minutes plus the capture's duration (15 minutes for `by reset --capture 10m`); a flash adds the time to write the image at 460800 baud too (about 6 minutes for 16 MiB). When no answer comes by then, `by` exits 1 with `server_timeout`, `The server at <address> did not answer <path> within <n> s.`: the server got the request and may still be carrying it out, so look at the board's output with `by log` before you send it again.
+#### Capture the boot after a power cycle
+
+`by power LEASE cycle --capture 15s` (or `on --capture 15s` after an `off`) prints the board's output from the start of the power action: the boot after the power returns. The duration counts from the start of the action, so it includes the time the power is off (2 s on a slot that cuts power) and the wait for the board to come back; 15 s leaves room for the application to start. On a slot that cuts power, the first output after the power returns is lost, and the farm's check of the board's MAC with esptool resets it again, so the capture shows the boot after that reset and its `rst:` line names that reset, not the power-on reset (a board on USB-Serial/JTAG is not reset by the check). On a slot that cannot cut its power, `cycle` is a reset and the capture holds the boot after it. `on` while the power is already on switches nothing, so its capture holds at most the boot after the MAC check. The note on stderr is still `Power cycle on <board> done; power is on.`, and `--json` prints the power result with `capture` ([power control](power-user.md#capture-the-boot-after-a-power-cycle)).
+
+`by power` exits 2 and sends nothing for `off --capture …` (`by power off takes no --capture: the board does not boot. Capture with on or cycle.`) and for `--baud-switch-after` (`by power takes no --baud-switch-after: a power action takes a varying time, so switch on what the board prints instead with --baud-switch-pattern.`); `--baud-switch-pattern` works. A failure of the capture alone after the power action succeeded is `operation_failed` with reason `capture_failed`: read the boot with `by log` rather than switching the power again.
+
+The server answers a flash, reset or power action with a capture only after the capture ends, so `by` waits for the answer 5 minutes plus the capture's duration (15 minutes for `by reset --capture 10m`); a flash adds the time to write the image at 460800 baud too (about 6 minutes for 16 MiB). When no answer comes by then, `by` exits 1 with `server_timeout`, `The server at <address> did not answer <path> within <n> s.`: the server got the request and may still be carrying it out, so look at the board's output with `by log` before you send it again.
 
 ### Images (`flash`, `run`)
 

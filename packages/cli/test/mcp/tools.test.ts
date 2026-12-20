@@ -13,6 +13,7 @@ import {
   FlashResultSchema,
   LeaseListSchema,
   LeaseSchema,
+  PowerResultSchema,
   ResetResultSchema,
   TicketSchema,
   TokenListSchema,
@@ -604,6 +605,19 @@ describe("by mcp: review cases", () => {
     // A call the server answers claims it, also when it fails there.
     await fail("power", { leaseId, action: "off", board: "c6-000000" });
     expect(mcp.session.ticketIds()).toEqual([]);
+  });
+
+  it("power-cycles with a capture of the boot, and refuses one with off", async () => {
+    const farm = await startFarm();
+    const { call, fail } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    const cycled = await call("power", { leaseId, action: "cycle", capture: 1 }, PowerResultSchema);
+    expect(cycled).toMatchObject({ action: "cycle", emulated: true, capture: { duration: 1 } });
+    expect(cycled.capture?.log.format).toBe("lines");
+    const off = await fail("power", { leaseId, action: "off", capture: 1 });
+    expect(off).toMatchObject({ code: "invalid_request" });
+    expect(off.message).toContain("off takes no capture");
   });
 
   it("needs since with untilPattern, and finds a prompt without a line ending only in raw", async () => {

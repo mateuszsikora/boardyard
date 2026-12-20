@@ -2827,6 +2827,32 @@
             "type": "string",
             "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
             "description": "Log position at the start of the action."
+          },
+          "capture": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+                "description": "Cursor at the start of the capture window."
+              },
+              "log": {
+                "$ref": "#/components/schemas/LogRead"
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "from",
+              "log",
+              "duration"
+            ],
+            "description": "The board's output from the start of the action, when asked for."
           }
         },
         "required": [
@@ -2835,115 +2861,8 @@
           "emulated",
           "state",
           "operationId",
-          "logCursor"
-        ]
-      },
-      "PowerRequest": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "off",
-              "on",
-              "cycle"
-            ]
-          },
-          "board": {
-            "type": "string",
-            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
-            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "additionalProperties": false
-      },
-      "FlashResult": {
-        "type": "object",
-        "properties": {
-          "boardId": {
-            "type": "string",
-            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
-            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
-          },
-          "operationId": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$",
-            "description": "Operation ID, opaque."
-          },
-          "written": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "offset": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "size": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "sha256": {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$",
-                  "description": "SHA-256 of the bytes written at this offset, in lowercase hex."
-                }
-              },
-              "required": [
-                "offset",
-                "size",
-                "sha256"
-              ]
-            }
-          },
-          "verified": {
-            "type": "boolean",
-            "description": "True when the flasher's read-back check passed for every region."
-          },
-          "logCursor": {
-            "type": "string",
-            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
-            "description": "Log position at the reset after flashing."
-          },
-          "capture": {
-            "$ref": "#/components/schemas/Capture"
-          }
-        },
-        "required": [
-          "boardId",
-          "operationId",
-          "written",
-          "verified",
           "logCursor",
           "capture"
-        ]
-      },
-      "Capture": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "from": {
-            "type": "string",
-            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
-            "description": "Cursor at the start of the capture window."
-          },
-          "log": {
-            "$ref": "#/components/schemas/LogRead"
-          },
-          "duration": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "from",
-          "log",
-          "duration"
         ]
       },
       "LogRead": {
@@ -3109,6 +3028,150 @@
         "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
         "description": "Opaque position in a board's session log, always starting with c_."
       },
+      "PowerRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on",
+              "cycle"
+            ]
+          },
+          "board": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board of the lease to act on; optional when the lease holds one board, required otherwise."
+          },
+          "capture": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 600,
+            "description": "Seconds to record after the reset or power action, 1 to 600; recording starts before it."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "lines"
+            ],
+            "description": "lines (the default) or raw. Needs capture."
+          },
+          "bootBaud": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 6000000,
+            "description": "Baud rate during the bootloader phase; 115200 by default. Needs capture."
+          },
+          "appBaud": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 6000000,
+            "description": "Baud rate after the switch; 115200 by default. Applies only with a switch. Needs capture."
+          },
+          "baudSwitchAfter": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Not taken by a power action, which is refused with it: switch on baudSwitchPattern instead."
+          },
+          "baudSwitchPattern": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Switch to appBaud when this text appears in the log. Needs capture; not with baudSwitchAfter."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "FlashResult": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Operation ID, opaque."
+          },
+          "written": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "SHA-256 of the bytes written at this offset, in lowercase hex."
+                }
+              },
+              "required": [
+                "offset",
+                "size",
+                "sha256"
+              ]
+            }
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "True when the flasher's read-back check passed for every region."
+          },
+          "logCursor": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Log position at the reset after flashing."
+          },
+          "capture": {
+            "$ref": "#/components/schemas/Capture"
+          }
+        },
+        "required": [
+          "boardId",
+          "operationId",
+          "written",
+          "verified",
+          "logCursor",
+          "capture"
+        ]
+      },
+      "Capture": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^c_[A-Za-z0-9_-]{1,126}$",
+            "description": "Cursor at the start of the capture window."
+          },
+          "log": {
+            "$ref": "#/components/schemas/LogRead"
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "from",
+          "log",
+          "duration"
+        ]
+      },
       "ResetResult": {
         "type": "object",
         "properties": {
@@ -3153,7 +3216,7 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 600,
-            "description": "Seconds to record after the reset, 1 to 600; recording starts before it."
+            "description": "Seconds to record after the reset or power action, 1 to 600; recording starts before it."
           },
           "format": {
             "type": "string",
@@ -7314,7 +7377,7 @@
         },
         "responses": {
           "200": {
-            "description": "The completed power action and the log cursor at its start.",
+            "description": "The completed power action, the log cursor at its start, and the capture when one was asked for.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7376,7 +7439,7 @@
                     "description": "The files of a build directory, each named by its relative path, e.g. bootloader/bootloader.bin."
                   },
                   "capture": {
-                    "description": "Seconds to record after the reset, 1 to 600; recording starts before it.",
+                    "description": "Seconds to record after the reset or power action, 1 to 600; recording starts before it.",
                     "type": "string",
                     "pattern": "^\\d+$"
                   },

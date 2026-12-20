@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { BoardyardError, type Fingerprint, type PowerAction } from "@boardyard/shared";
+import {
+  BoardyardError,
+  type CaptureSettings,
+  type Fingerprint,
+  type LogCursor,
+  type LogFormat,
+  type LogRead,
+  type PowerAction,
+  type PowerResult,
+} from "@boardyard/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Clock } from "../clock.ts";
 import { board, boardHealth, lease, leaseItem, operation, slot } from "../db/schema.ts";
@@ -7,6 +16,7 @@ import { DriverError, withDeadline } from "../drivers/contract.ts";
 import { POWER_CYCLE_FAILED } from "../events/notifications.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
 import { consoleLogger, type Logger } from "../log.ts";
+import { type CapturePort, recordWindow } from "../serial/capture.ts";
 import { backendFor, type PowerSlot, unreachablePower } from "./backend.ts";
 import type { PortSwitch } from "./uhubctl.ts";
 
@@ -14,6 +24,12 @@ export type PowerHardware = {
   present(boardId: string): boolean;
   reset(leaseId: string, boardId: string, signal: AbortSignal, slotId: string): Promise<void>;
   fingerprint(leaseId: string, boardId: string, slotId: string, signal: AbortSignal): Promise<Fingerprint | undefined>;
+  /** The end of the lease item's session log. */
+  cursor(leaseId: string, boardId: string): LogCursor;
+  /** The lease item's logical port, which a capture records through; undefined when the lease item has none. */
+  capturePort(leaseId: string, boardId: string): Promise<CapturePort | undefined>;
+  /** Reads the lease item's session log, for a capture. */
+  read(options: { leaseId: string; boardId: string; format: LogFormat; since?: string }): Promise<LogRead>;
 };
 
 function delay(clock: Clock, ms: number, signal: AbortSignal): Promise<void> {
@@ -87,13 +103,24 @@ export class PowerService {
   }
 
   async withBoard<T>(boardId: string, run: () => Promise<T>) {
-    if (this.#reserved.has(boardId)) throw new BoardyardError("board_busy_operation");
-    this.#reserved.add(boardId);
+    const release = this.#reserve(boardId);
     try {
       return await run();
     } finally {
-      this.#reserved.delete(boardId);
+      release();
     }
+  }
+
+  /** Reserves the board for one operation, or throws `board_busy_operation`; the returned function releases it. */
+  #reserve(boardId: string): () => void {
+    if (this.#reserved.has(boardId)) throw new BoardyardError("board_busy_operation");
+    this.#reserved.add(boardId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#reserved.delete(boardId);
+    };
   }
 
   async verifyLateReturn(leaseId: string, boardId: string, slotId: string, expected: Fingerprint) {
@@ -214,8 +241,113 @@ export class PowerService {
     );
   }
 
-  apply(leaseId: string, boardId: string, port: PowerSlot, action: PowerAction, expected: Fingerprint) {
-    return this.#track(this.withBoard(boardId, () => this.#apply(leaseId, boardId, port, action, expected)));
+  /**
+   * Runs `action` on the board's slot, with the board reserved while it runs. The answer's `logCursor` is the log
+   * position at the start of the action. With `capture`, the action runs inside a capture window (`recordWindow`), as
+   * a reset's does: it opens before the action and closes `capture.seconds` after the action began.
+   */
+  apply(
+    leaseId: string,
+    boardId: string,
+    port: PowerSlot,
+    action: PowerAction,
+    expected: Fingerprint,
+    capture: CaptureSettings | null = null,
+  ): Promise<PowerResult> {
+    if (capture !== null) {
+      return this.#track(this.#applyAndCapture(leaseId, boardId, port, action, expected, capture));
+    }
+    return this.#track(
+      this.withBoard(boardId, async () => {
+        const logCursor = this.#hardware.cursor(leaseId, boardId);
+        return { ...(await this.#apply(leaseId, boardId, port, action, expected)), logCursor, capture: null };
+      }),
+    );
+  }
+
+  /**
+   * The action inside a capture window, and the window read from the session log. The board is reserved only while
+   * the action runs, so the check of a board that returns late on its firmware's USB CDC (`verifyLateReturn`) does
+   * not wait for the window. The lease is `busy` from the start of the window to its end (`power_cycling` during the
+   * action itself), which keeps out every other flash, reset, power action and tunnel line change, freezes the idle
+   * deadline and drops the agent's tunnel input until the capture is read, as during a reset's capture.
+   */
+  async #applyAndCapture(
+    leaseId: string,
+    boardId: string,
+    port: PowerSlot,
+    action: PowerAction,
+    expected: Fingerprint,
+    capture: CaptureSettings,
+  ): Promise<PowerResult> {
+    const engine = this.#engine;
+    const release = this.#reserve(boardId);
+    let finishActivity = () => {};
+    let unlisten = () => {};
+    let done: Omit<PowerResult, "logCursor" | "capture"> | undefined;
+    try {
+      const logical = await this.#hardware.capturePort(leaseId, boardId);
+      if (logical === undefined) {
+        throw new BoardyardError("board_unavailable", {
+          message: "The board's serial port is not attached to the lease, so nothing can be captured.",
+        });
+      }
+      const ended = new AbortController();
+      unlisten = engine.onLeaseEnded((event) => {
+        if (event.leaseId === leaseId) ended.abort();
+      });
+      const signal = AbortSignal.any([ended.signal, this.#stopping.signal]);
+      finishActivity = engine.beginBoardActivity(leaseId, "busy");
+      const from = await recordWindow({
+        port: logical,
+        clock: engine.scheduler.clock,
+        settings: capture,
+        signal,
+        reset: async () => {
+          const cursor = this.#hardware.cursor(leaseId, boardId);
+          try {
+            done = await this.#apply(leaseId, boardId, port, action, expected);
+          } finally {
+            release();
+          }
+          return cursor;
+        },
+      });
+      const log = await this.#hardware.read({ leaseId, boardId, format: capture.format, since: from });
+      if (done === undefined) throw new Error("the window closed before the power action ran");
+      return { ...done, logCursor: from, capture: { from, log, duration: capture.seconds } };
+    } catch (error) {
+      throw this.#captureFailure(leaseId, action, done !== undefined, error);
+    } finally {
+      release();
+      finishActivity();
+      unlisten();
+    }
+  }
+
+  /**
+   * The error a power action with a capture answers: `interrupted` on shutdown, `lease_ended` once the lease ended,
+   * and before the action succeeded a `BoardyardError` as it is, anything else `operation_failed`. After the action
+   * succeeded, every error, a `BoardyardError` too, becomes `capture_failed`, which says so and is not retryable, so
+   * that neither the agent nor a client that resends retryable errors switches the power again: the capture is what
+   * failed, and the log holds the boot.
+   */
+  #captureFailure(leaseId: string, action: PowerAction, applied: boolean, error: unknown): BoardyardError {
+    if (this.#stopping.signal.aborted) return new BoardyardError("interrupted");
+    const reason = this.#engine.getLease(leaseId)?.ended?.reason;
+    if (reason !== undefined) return new BoardyardError("lease_ended", { reason });
+    const message = error instanceof Error ? error.message : String(error);
+    if (!applied) {
+      if (error instanceof BoardyardError) return error;
+      return new BoardyardError("operation_failed", { message: `The power ${action} failed: ${message}.` });
+    }
+    return new BoardyardError("operation_failed", {
+      reason: "capture_failed",
+      retryable: false,
+      hint: `Read the board's output with GET /leases/${leaseId}/log; the power ${action} is done, so do not send it again.`,
+      message: `The power ${action} is done, but its capture failed: ${message}.`,
+      details: { applied: true },
+    });
   }
 
   async #apply(

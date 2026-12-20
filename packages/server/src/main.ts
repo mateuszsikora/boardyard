@@ -414,6 +414,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
             ? verified.fingerprint
             : undefined;
         },
+        cursor: serial.cursor.bind(serial),
+        capturePort: (id, boardId) => serial.readyPort(id, boardId),
+        read: (read) => serial.read(read),
       },
       logger,
       options.portSwitch,

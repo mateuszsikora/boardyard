@@ -113,7 +113,7 @@ function captureFields<I>(number: NumberEncoding<I>) {
   return {
     capture: number(z.int().positive().max(600))
       .optional()
-      .describe("Seconds to record after the reset, 1 to 600; recording starts before it."),
+      .describe("Seconds to record after the reset or power action, 1 to 600; recording starts before it."),
     format: LogFormatSchema.optional().describe("lines (the default) or raw. Needs capture."),
     bootBaud: number(z.int().min(MIN_BAUD).max(MAX_BAUD))
       .optional()
@@ -135,7 +135,7 @@ function captureFields<I>(number: NumberEncoding<I>) {
 type CaptureFields<I> = ReturnType<typeof captureFields<I>>;
 
 /**
- * The capture fields, from one table for both encodings: `json` takes numbers, for a JSON body (reset); `text`
+ * The capture fields, from one table for both encodings: `json` takes numbers, for a JSON body (reset, power); `text`
  * takes decimal strings, for multipart fields (flash). The input types follow, so `z.input` of a JSON body
  * refuses `"10"` at compile time too. Spread it into a request object and add `refineCaptureOptions`.
  */
@@ -183,7 +183,7 @@ export interface CaptureSettings {
 }
 
 /**
- * The capture a parsed reset or flash request asks for, with CAPTURE_DEFAULTS filled in, or null when it asks for
+ * The capture a parsed reset, flash or power request asks for, with CAPTURE_DEFAULTS filled in, or null when it asks for
  * none. The schemas leave defaults out, so that `refineCaptureOptions` can tell an option the caller gave from one
  * it did not.
  */

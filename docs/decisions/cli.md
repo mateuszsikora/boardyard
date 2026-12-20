@@ -136,6 +136,14 @@ A lease of several boards is asked for with one `--item` per board, each a selec
 
 **Rejected:** JSON selectors (`--item '{"chip":"esp32c6"}'`), because they need quoting in every shell for the common case. **Rejected:** positional groups of the selector flags separated by `--and`, because the order of flags would then matter and errors could not name the item.
 
+## `acquire --until` takes a time with its zone or a duration counted on the client
+
+Status: decided (#161)
+
+`by acquire --until TIME` and the `until` of the MCP tool `acquire` ask for a long lease. TIME is an ISO 8601 time with its zone (`Z` or an offset), sent in UTC, or a duration from now with the units of the other duration flags plus days (`4h`, `2d`), its unit required, since a bare `0800` is more likely meant as a clock time than as seconds, which the client turns into a time on its own clock, rounded down to the second so that a duration of exactly the farm's maximum is not past it, and sends as `until`. A client clock ahead of the farm's can still make such a duration too long; that is the cost of keeping the API absolute. The API keeps taking only an absolute `until`, so the server's checks and refusals stay as they are, and a resent request with the same `Idempotency-Key` carries the same body. A long lease is an `acquire` option only: `run` and `exec` release their lease when they end, so an end time means nothing there.
+
+**Rejected:** a duration sent to the server (`"until": "4h"` or a new field), because it changes the API for something the client can compute, and a retry would then move the end. **Rejected:** a time without a zone read in the machine's time zone, because the same command would then mean another time on another machine or in CI. **Rejected:** a separate `--long` flag beside `--until`, because the API ties `mode` `long` and `until` together, so the one flag says both. **Rejected:** another name, such as `--end` or `--for`, to keep apart the `--until PATTERN` of `by log`, because `until` is the API's field and the name agents find in the lease they get back, and the two commands never share a command line.
+
 ## `by mcp` answers every failure with the API's error body in a tool result
 
 Status: decided (#33)

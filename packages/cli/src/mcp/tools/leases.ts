@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  BoardyardError,
   DEFAULT_LEASE_LIST,
   IDEMPOTENCY_KEY_HEADER,
   IDLE_TIMEOUT,
@@ -22,6 +23,7 @@ import {
   TicketSchema,
 } from "@boardyard/shared";
 import { z } from "zod";
+import { parseUntil, UNTIL_FORMS, untilTime } from "../../args.ts";
 import { abandonRequest, endedTicket, giveUp, isRefusal, releasedLease, waitingStates } from "../../lease.ts";
 import type { McpSession } from "../session.ts";
 import { CHANGES, defineTool, READ_ONLY, type Tool } from "./tool.ts";
@@ -59,6 +61,8 @@ const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one boa
 
 Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without activity, that is a call that names it or bytes through its tunnel while a tool is connected (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
 
+For work that outlasts that, or the farm's maxDuration (2 hours by default), such as a soak test or hours of debugging with long pauses, pass \`until\` for a long lease: it has no idle end and no maxDuration, and ends at \`until\` whatever its activity, so \`release\` it as soon as you are done. \`until\` may be at most 7 days ahead (the farm's default) and not after your token expires; the farm answers invalid_request otherwise, and long_lease_limit when the owner's cap on long leases of a chip is reached. With \`until\`, idleTimeout only bounds how long a lease granted from the queue may wait to be claimed.
+
 When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists the chips, families, tags and interfaces of the boards that can be leased and the closest boards, and in \`details.unavailable\` the matching boards that cannot be leased now (unplugged, in error, tainted …): no request waits for those, so tell the user instead of retrying.
 
 Each item's \`board\` carries \`hardware\` (chip model, package, silicon revision, features, MAC and flash, as the farm's last probe read them): record it with the board ID in your results, so they say which board you tested on.`;
@@ -74,6 +78,12 @@ export const leaseTools: Tool[] = [
       ),
       idleTimeout: LeaseRequestSchema.shape.idleTimeout,
       label: LeaseRequestSchema.shape.label,
+      until: z
+        .string()
+        .optional()
+        .describe(
+          "Take a long lease that ends at this time: an ISO 8601 time with its zone, e.g. 2026-12-21T08:00:00Z, or a duration from now, e.g. 4h or 2d.",
+        ),
       wait: WaitSchema,
     }),
     output: AcquireResultSchema,
@@ -83,6 +93,17 @@ export const leaseTools: Tool[] = [
       if (args.selector !== undefined) body.selector = args.selector;
       if (args.items !== undefined) body.items = args.items;
       if (args.label !== undefined) body.label = args.label;
+      if (args.until !== undefined) {
+        const until = parseUntil(args.until);
+        if (until === null) {
+          throw new BoardyardError("invalid_request", {
+            message: `until takes ${UNTIL_FORMS}, not ${JSON.stringify(args.until)}.`,
+            details: { field: "until" },
+          });
+        }
+        body.mode = "long";
+        body.until = untilTime(until, session.now());
+      }
       const ctx = session.ctx;
       // Not cut short by the call's signal: whatever the request created is then given back below.
       const headers = { [IDEMPOTENCY_KEY_HEADER]: randomUUID() };
@@ -159,7 +180,7 @@ export const leaseTools: Tool[] = [
   defineTool({
     name: "renew",
     description:
-      "Renew the lease: its idle deadline moves to now plus its idleTimeout. Call it before a long build, since this MCP server never renews leases on its own. Returns the lease with its new idleExpiresAt.",
+      "Renew the lease: its idle deadline moves to now plus its idleTimeout. Call it before a long build, since this MCP server never renews leases on its own. Returns the lease with its new idleExpiresAt. A long lease (acquire with until) has no idle deadline, and renew does not move its until.",
     input: LeaseArgsSchema,
     output: LeaseSchema,
     annotations: CHANGES,

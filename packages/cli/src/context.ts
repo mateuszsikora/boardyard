@@ -25,6 +25,8 @@ export type Context = {
   childStdio: "inherit" | "pipe";
   /** Replaces the reconnect pauses and the first-connect wait of tunnels (ws-pipe.ts), for tests. */
   tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
+  /** Replaces Date.now as the time a duration given to `acquire --until` counts from, for tests. */
+  now?: () => number;
 };
 
 /** How long a release or ticket cancel may take once the command is ending (after Ctrl+C too). */

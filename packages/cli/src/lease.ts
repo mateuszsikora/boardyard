@@ -19,7 +19,7 @@ import {
   type Ticket,
   TicketSchema,
 } from "@boardyard/shared";
-import type { LeaseWish } from "./args.ts";
+import { type LeaseWish, untilTime } from "./args.ts";
 import type { Context } from "./context.ts";
 import { chipOf } from "./output.ts";
 
@@ -29,12 +29,16 @@ const MIN_HEARTBEAT_MS = 1000;
 /** The lease's board IDs, for notes. */
 export const boardsOf = (lease: Lease) => lease.items.map((item) => item.board.id).join(", ");
 
-/** A note about a new lease: its boards, its chip, and when it ends without activity. */
+/**
+ * A note about a new lease: its boards, its chip, and when it ends without activity; for a long lease, when it
+ * ends whatever its activity.
+ */
 export function describeLease(lease: Lease): string {
   const boards = lease.items.map((item) => `${item.board.id} (${chipOf(item.board)})`).join(", ");
   const idle = lease.idleTimeout === null ? "" : `; ends after ${lease.idleTimeout} s without activity`;
   const hard = lease.hardExpiresAt === null ? "" : `, at ${lease.hardExpiresAt} at the latest`;
-  return `Leased ${boards} as ${lease.id}${idle}${hard}.`;
+  const until = lease.until === null ? "" : `; a long lease, ends at ${lease.until} unless released before`;
+  return `Leased ${boards} as ${lease.id}${idle}${hard}${until}.`;
 }
 
 /** A duration as the last note of `by run` and `by exec` gives it: `14s`, `2m14s`, `1h2m14s`. */
@@ -182,7 +186,8 @@ const EVENTS_READY_MS = 2000;
  * `wish.waitSeconds` (not at all when 0), heartbeating the ticket and noting its position on stderr, and returns
  * the granted lease once claimed. On a timeout it gives up and throws `queue_timeout` (exit 4); when the ticket ends
  * without a lease it throws the error it ended with (`no_matching_board`, exit 3, for an unsatisfiable one); on
- * Ctrl+C it gives up and throws the signal's reason.
+ * Ctrl+C it gives up and throws the signal's reason. With `wish.until` it requests a long lease, a duration counted
+ * from `ctx.now` (Date.now by default).
  */
 export async function acquire(ctx: Context, wish: LeaseWish): Promise<Lease> {
   const [only] = wish.items;
@@ -190,6 +195,10 @@ export async function acquire(ctx: Context, wish: LeaseWish): Promise<Lease> {
     wish.items.length === 1 && only !== undefined ? { selector: only } : { items: wish.items };
   if (wish.idleTimeout !== undefined) body.idleTimeout = wish.idleTimeout;
   if (wish.label !== undefined) body.label = wish.label;
+  if (wish.until !== undefined) {
+    body.mode = "long";
+    body.until = untilTime(wish.until, (ctx.now ?? Date.now)());
+  }
   const headers = { [IDEMPOTENCY_KEY_HEADER]: randomUUID() };
   let answer: LeaseRequestResult;
   try {

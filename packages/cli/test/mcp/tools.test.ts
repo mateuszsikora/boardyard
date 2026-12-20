@@ -161,6 +161,8 @@ describe("by mcp: the tool list", () => {
     expect(acquire?.description).toContain("up to 30 minutes");
     expect(acquire?.description).toContain("never renews a lease in the background");
     expect(acquire?.description).toContain("call `renew` before a long build");
+    expect(acquire?.description).toContain("pass `until` for a long lease");
+    expect(acquire?.inputSchema.properties).toHaveProperty("until");
     expect(TOOLS).toHaveLength(tools.length);
   });
 
@@ -497,6 +499,51 @@ describe("by mcp: lifetimes (KTD19)", () => {
     expect(result.ticket).toBeNull();
     expect(lease.claimedAt).not.toBeNull();
     expect(mcp.session.ticketIds()).toEqual([]);
+  });
+});
+
+describe("by mcp: a long lease with until", () => {
+  it("takes a long lease that ends at a time, or a duration from now, with items too", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const at = await call(
+      "acquire",
+      { selector: { chip: "esp32c6" }, until: "2026-11-28T12:00:00+01:00", label: "soak" },
+      AcquireResultSchema,
+    );
+    expect(LeaseSchema.parse(at.lease)).toMatchObject({
+      mode: "long",
+      until: "2026-11-28T11:00:00.000Z",
+      idleTimeout: null,
+      hardExpiresAt: null,
+      label: "soak",
+    });
+    const before = farm.clock.now().getTime();
+    const inHours = await call(
+      "acquire",
+      { items: [{ chip: "esp32" }, { chip: "esp32" }], until: "4h" },
+      AcquireResultSchema,
+    );
+    const lease = LeaseSchema.parse(inHours.lease);
+    expect(lease.mode).toBe("long");
+    expect(lease.items).toHaveLength(2);
+    const ends = Date.parse(String(lease.until)) - before;
+    expect(ends).toBeGreaterThanOrEqual(4 * 3_600_000 - 1000);
+    expect(ends).toBeLessThan(4 * 3_600_000 + 60_000);
+  });
+
+  it("refuses an until it cannot read, and passes on the farm's refusal of a past one", async () => {
+    const farm = await startFarm();
+    const { fail } = await agent(farm);
+    const unreadable = await fail("acquire", { selector: { chip: "esp32" }, until: "tomorrow" });
+    expect(unreadable).toMatchObject({ code: "invalid_request", details: { field: "until" } });
+    expect(unreadable.message).toContain('not "tomorrow"');
+    const tooFar = await fail("acquire", { selector: { chip: "esp32" }, until: "100000000d" });
+    expect(tooFar).toMatchObject({ code: "invalid_request", details: { field: "until" } });
+    const past = await fail("acquire", { selector: { chip: "esp32" }, until: "2026-01-01T00:00:00Z" });
+    expect(past).toMatchObject({ code: "invalid_request", details: { field: "until" } });
+    expect(past.message).toContain("until must be in the future");
+    expect(await farm.leasesOf("alice")).toEqual([]);
   });
 });
 

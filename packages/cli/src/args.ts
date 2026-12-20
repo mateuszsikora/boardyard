@@ -1,7 +1,7 @@
 // Command-line parsing shared by the `by` commands (plan U17): node:util's parseArgs with the global flags, durations
 // such as `10s` or `5m`, the selector flags of `acquire` and `run`, and the capture flags of `flash`, `reset` and
 // `run`, the `--item` selectors of a multi-board `acquire`, each checked with the schema of @boardyard/shared that
-// the server checks them with. Documented in docs/features/cli-technical.md.
+// the server checks them with, and the `--until` of a long lease. Documented in docs/features/cli-technical.md.
 
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import {
@@ -78,6 +78,50 @@ export function parseDuration(text: string): number | null {
   return Number(match[1]) * UNITS[(match[2] ?? "s") as keyof typeof UNITS];
 }
 
+/** The end of a long lease as given: an absolute time, UTC with Z, or a duration from now in seconds. */
+export type UntilWish = { at: string } | { in: number };
+
+/** The longest duration `--until` takes, about 317 years: beyond it a time is past what a Date can hold. */
+const MAX_UNTIL_SECONDS = 1e10;
+
+/** A time with its zone, seconds optional, the offset with or without its colon: date and time, seconds, zone. */
+const ZONED_TIME = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * Reads the end of a long lease: an ISO 8601 time with its zone (`2026-12-21T08:00:00Z`, `2026-12-21T09:00+01:00`,
+ * `2026-12-21T09:00:00+0100`), or a duration from now as parseDuration reads it, or in days (`4h`, `2d`), up to
+ * MAX_UNTIL_SECONDS; null for anything else, a time without a zone included, which would depend on the time zone of
+ * this machine, and a number without a unit, which is more likely a clock time such as 0800 than seconds.
+ */
+export function parseUntil(text: string): UntilWish | null {
+  const trimmed = text.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const days = /^(\d+(?:\.\d+)?)d$/.exec(trimmed);
+  const seconds = days === null ? parseDuration(trimmed) : Number(days[1]) * 86_400;
+  if (seconds !== null) return seconds <= MAX_UNTIL_SECONDS ? { in: seconds } : null;
+  const zoned = ZONED_TIME.exec(trimmed);
+  if (zoned === null) return null;
+  const [, minutes, secs = ":00", zone = "Z"] = zoned;
+  const offset = zone === "Z" || zone.includes(":") ? zone : `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  const time = `${minutes}${secs}${offset}`;
+  // The schema the server checks with refuses what the pattern lets through but no calendar has, e.g. 02-30.
+  if (!z.iso.datetime({ offset: true }).safeParse(time).success) return null;
+  return { at: new Date(time).toISOString() };
+}
+
+/**
+ * The `until` a lease request sends: the time as given, or the duration counted from `now` (ms) and rounded down to
+ * the second, so that `--until 7d` is never past the farm's 7 days counted from its own later now.
+ */
+export function untilTime(until: UntilWish, now: number): string {
+  if ("at" in until) return until.at;
+  return new Date(Math.floor(now / 1000 + until.in) * 1000).toISOString();
+}
+
+/** What parseUntil reads, for the error of a value it does not. */
+export const UNTIL_FORMS =
+  "an ISO 8601 time with its zone, such as 2026-12-21T08:00:00Z, or a duration from now, such as 4h or 2d";
+
 /** A duration flag in seconds; usage error naming `flag` when it is not one. */
 export function durationFlag(flag: string, text: string): number {
   const seconds = parseDuration(text);
@@ -135,11 +179,23 @@ Lease:
                             (default 10m); --wait 0 does not queue and exits 4 at once.
 `;
 
-/** The options of `acquire`: the selector and lease options, and `--item` for a lease of several boards. */
+/**
+ * The options of `acquire`: the selector and lease options, `--item` for a lease of several boards, and `--until`
+ * for a long lease.
+ */
 export const ACQUIRE_OPTIONS = {
   ...SELECTOR_OPTIONS,
   item: { type: "string", multiple: true },
+  until: { type: "string" },
 } as const satisfies ParseArgsOptionsConfig;
+
+export const UNTIL_HELP = `Long lease:
+  --until TIME              Take a long lease that ends at TIME, an ISO 8601 time with its zone
+                            (2026-12-21T08:00:00Z) or a duration from now (4h, 2d). It does not end
+                            after --idle-timeout or the farm's maxDuration, only at TIME or when you
+                            release it, so release it when you are done. TIME may be at most 7 days
+                            ahead (the farm's default) and not after your token expires.
+`;
 
 export const ITEM_HELP = `Several boards in one lease (instead of the selector flags):
   --item SELECTOR           One board of the lease; repeat for each board. SELECTOR is key=value
@@ -181,16 +237,23 @@ type SelectorValues = {
   label?: string | undefined;
   wait?: string | undefined;
   item?: string[] | undefined;
+  until?: string | undefined;
 };
 
 /** How long `acquire` and `run` wait in the queue without `--wait`, or with `--wait` alone (docs/spec.md). */
 export const DEFAULT_WAIT_SECONDS = 600;
 
 /**
- * What `acquire`, `run` and `exec` request (one selector per board; several only from `acquire --item`), and how
- * long they wait in the queue (0: not at all).
+ * What `acquire`, `run` and `exec` request (one selector per board; several only from `acquire --item`; a long
+ * lease only from `acquire --until`), and how long they wait in the queue (0: not at all).
  */
-export type LeaseWish = { items: Selector[]; idleTimeout?: number; label?: string; waitSeconds: number };
+export type LeaseWish = {
+  items: Selector[];
+  idleTimeout?: number;
+  label?: string;
+  until?: UntilWish;
+  waitSeconds: number;
+};
 
 /** Whether `raw` names a board by ID together with an attribute, which no selector allows. */
 const mixesBoardId = (raw: Record<string, unknown>) =>
@@ -278,6 +341,11 @@ export function leaseWish(values: SelectorValues): LeaseWish {
     wish.idleTimeout = wholeSecondsFlag("--idle-timeout", values["idle-timeout"]);
   if (values.label !== undefined) wish.label = values.label;
   if (values.wait !== undefined && values.wait !== "") wish.waitSeconds = durationFlag("--wait", values.wait);
+  if (values.until !== undefined) {
+    const until = parseUntil(values.until);
+    if (until === null) throw usage(`--until takes ${UNTIL_FORMS}, not ${JSON.stringify(values.until)}.`);
+    wish.until = until;
+  }
   return wish;
 }
 

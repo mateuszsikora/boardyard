@@ -62,14 +62,20 @@ export type CaptureWindowOptions = {
   settings: CaptureSettings;
   /** Aborts the capture: the lease ended, or the server stops. */
   signal: AbortSignal;
-  /** Resets the board and resolves with the log position at the reset, where the window starts. */
-  reset(): Promise<LogCursor>;
+  /**
+   * Resets the board and resolves with the log position at the reset, where the window starts. Calls `begin` once,
+   * right before the reset itself, after anything it waits for first (a USB-Serial/JTAG reset lets the chip's old
+   * output through before its marker): the window's seconds and the switch pattern count from there. A reset that
+   * never calls it starts them when it resolves.
+   */
+  reset(begin: () => void): Promise<LogCursor>;
 };
 
 /**
- * Records one capture window: sets `bootBaud` on the port, starts watching for the switch pattern, resets the
- * board, and waits until `seconds` have passed since the reset began, switching to `appBaud` on the way when the
- * settings ask for a switch (after `after` seconds, or when `pattern` appears in the board's bytes). Resolves with
+ * Records one capture window: sets `bootBaud` on the port, resets the board, and waits until `seconds` have passed
+ * since the reset began (`begin`), switching to `appBaud` on the way when the settings ask for a switch (after
+ * `after` seconds, or when `pattern` appears in the board's bytes from `begin` on; bytes before it, such as the old
+ * output a USB-Serial/JTAG reset lets through, are recorded but do not switch). Resolves with
  * the log position at the reset. The port keeps the baud rate the capture ended at, the one the board talks at;
  * when the reset fails, it goes back to the rate it had before, since the board never got to the capture.
  */
@@ -91,21 +97,31 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
       switchError = error;
     }
   };
+  let start: number | null = null;
+  const begin = () => {
+    start ??= clock.monotonic();
+  };
+  const watch = change !== null && "pattern" in change ? patternWatcher(change.pattern, switchBaud) : null;
   const unsubscribe =
-    change !== null && "pattern" in change ? port.subscribe(patternWatcher(change.pattern, switchBaud)) : () => {};
+    watch === null
+      ? () => {}
+      : port.subscribe((chunk) => {
+          if (start !== null) watch(chunk);
+        });
   // Bytes are timestamped when read, and the pattern switch reacts when they are read: no wait between reads.
   const coalesce = port.lowLatency();
   const timers = new AbortController();
   try {
-    const start = clock.monotonic();
     let from: LogCursor;
     try {
-      from = await options.reset();
+      from = await options.reset(begin);
     } catch (error) {
       port.setBaud(before);
       throw error;
     }
-    const elapsed = () => clock.monotonic() - start;
+    begin();
+    const began = start ?? clock.monotonic();
+    const elapsed = () => clock.monotonic() - began;
     const both = AbortSignal.any([signal, timers.signal]);
     if (change !== null && "after" in change) {
       sleep(clock, Math.max(0, change.after * 1000 - elapsed()), both).then(switchBaud, () => {});

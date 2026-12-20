@@ -375,8 +375,13 @@ describe("LogicalPort", () => {
         clock.advance(ms);
         if (c.on === "wait" && sent < c.sends && waits.length <= 10) send();
       };
-      const at = await port.pulse(steps, wait, "run");
+      let begun = -1;
+      const at = await port.pulse(steps, wait, "run", () => {
+        begun = waits.length;
+      });
       stop();
+      // A capture's window begins after the backlog, right before the marker.
+      expect({ name: c.name, begun }).toEqual({ name: c.name, begun: c.waits.length - steps.length });
       const expected = (c.heard ? 1 : 0) + (c.jtag ? Math.min(c.sends, 10) : 0);
       // Released first on a USB-Serial/JTAG port just opened, then the reset's own steps.
       const lines = transports.calls.flatMap((call) => (call.op === "lines" ? [call.lines] : []));

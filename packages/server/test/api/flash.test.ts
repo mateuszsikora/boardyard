@@ -360,11 +360,13 @@ it("resets a board on USB-Serial/JTAG on the open port, so the capture holds its
   const log = result.capture?.log;
   if (log?.format !== "lines") throw new Error("expected a lines capture");
   expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "run" });
+  expect(text(log.entries)).toContain("rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)");
   expect(text(log.entries)).toContain("I (120) boot: Loaded app");
 
   const reset = ResetResultSchema.parse(await (await t.drive(t.post("/reset", { mode: "normal", capture: 5 }))).json());
   expect(t.driver.callsOf("reset")).toHaveLength(0);
   if (reset.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(reset.capture.log.entries)).toContain("rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)");
   expect(text(reset.capture.log.entries)).toContain("I (120) boot: Loaded app");
 });
 

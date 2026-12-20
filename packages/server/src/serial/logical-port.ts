@@ -402,13 +402,14 @@ export class LogicalPort {
    * sequence, except on USB-Serial/JTAG once the first step is set: that step restarts the chip, and firmware with
    * its own USB stack can take the USB device off the bus before the sequence ends, so the reset is done and the port
    * follows the device that takes its place. A later step that fails there waits up to LEAVE_WAIT_MS for the
-   * transport to report the device gone before it counts as a failure. Resolves with the log position at the
-   * `reset` marker, null while nothing records.
+   * transport to report the device gone before it counts as a failure. Calls `begin`, when given, right before the
+   * marker. Resolves with the log position at the `reset` marker, null while nothing records.
    */
   async pulse(
     steps: readonly (LineState & { ms: number })[],
     wait: (ms: number) => Promise<void>,
     detail: string,
+    begin?: () => void,
   ): Promise<LogCursor | null> {
     const transport = this.#transport;
     if (transport === null || this.#yielded || this.#closed) throw new Error(`the port of ${this.boardId} is not open`);
@@ -418,6 +419,7 @@ export class LogicalPort {
       try {
         if (mayLeave) await this.#backlog(transport, wait);
         const at = this.cursor();
+        begin?.();
         this.#recorder?.mark("reset", detail);
         this.#pulsing = true;
         let set = 0;

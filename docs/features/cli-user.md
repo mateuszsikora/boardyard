@@ -149,7 +149,7 @@ by release "$LEASE"
 
 ### Capture options (`flash`, `reset`, `power`, `run`)
 
-A capture records the board's output from before the reset, so on a UART bridge and on USB-Serial/JTAG it holds the ROM bootloader's banner too; on `usb-cdc`, and from firmware that takes over the USB bus, it can start later ([session logs](serial-logs-user.md)). To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
+A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too, and on USB-Serial/JTAG for `by flash`, `by run` and `by reset` without `--bootloader`; `by reset --bootloader` there goes through esptool, and on `usb-cdc` and from firmware that takes over the USB bus, so the capture can start later ([session logs](serial-logs-user.md)). To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
 
 | Option | Meaning |
 |---|---|

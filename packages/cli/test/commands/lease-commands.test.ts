@@ -25,9 +25,9 @@ describe("by boards", () => {
     const json = await by(farm, ["boards", "--json"]);
     expect(human.code).toBe(0);
     const lines = human.stdout.trimEnd().split("\n");
-    expect(lines[0]).toMatch(/^BOARD\s+CHIP\s+SLOT\s+INTERFACES\s+STATUS\s+QUEUE\s+TAGS\s+NOTE$/);
+    expect(lines[0]).toMatch(/^BOARD\s+CHIP\s+SLOT\s+INTERFACES\s+POWER\s+STATUS\s+QUEUE\s+TAGS\s+NOTE$/);
     expect(lines).toHaveLength(4);
-    expect(human.stdout).toMatch(/esp32c6 v0\.2\s+1-2:4\s+uart\s+leased\s+0\s+-\s+held by bob until /);
+    expect(human.stdout).toMatch(/esp32c6 v0\.2\s+1-2:4\s+uart\s+emulated\s+leased\s+0\s+-\s+held by bob until /);
     // A lease with a label shows it after the holder's name.
     expect(human.stdout).toMatch(/held by bob \(uart-tout\) until /);
     // A label stored before control characters were refused cannot break the table or reach the terminal.
@@ -37,6 +37,18 @@ describe("by boards", () => {
     expect(boardsTable([forged])).toContain("held by bob (x?c3-ffffff free ?[31m?) until ");
     expect(BoardListSchema.parse(JSON.parse(json.stdout)).boards).toHaveLength(3);
     expect(human.stdout).not.toContain(KEEPS_FIRMWARE);
+  });
+
+  it("shows what a power cycle does on each board", async () => {
+    const farm = await startFarm();
+    const [board] = BoardListSchema.parse(JSON.parse((await by(farm, ["boards", "--json"])).stdout)).boards;
+    if (!board) throw new Error("The farm has no boards.");
+    const usb = board.interfaces.map((each) => ({ ...each, type: "usb-serial-jtag" as const }));
+    const switched: Board = { ...board, interfaces: usb, capabilities: { ...board.capabilities, power_cycle: "real" } };
+    const serial: Board = { ...board, capabilities: { ...board.capabilities, power_cycle: "none" } };
+    expect(boardsTable([board])).toMatch(/\suart\s+emulated\s+free\s/);
+    expect(boardsTable([switched])).toMatch(/\susb-serial-jtag\s+real\s+free\s/);
+    expect(boardsTable([serial])).toMatch(/\suart\s+none\s+free\s/);
   });
 
   it("notes a board whose cleanup only resets it, and has the cleanup in --json", async () => {

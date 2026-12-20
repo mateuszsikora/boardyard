@@ -8,8 +8,10 @@ import { chipOf, printable, table } from "../output.ts";
 
 const HELP = `Usage: by boards [--json]
 
-List the farm's boards: ID, chip and its silicon revision, slot, interfaces, status, queue length and tags, and who
-holds each (with the lease's label, if it has one) or why it cannot be leased now. The note says "keeps firmware"
+List the farm's boards: ID, chip and its silicon revision, slot, interfaces, what a power cycle does, status, queue
+length and tags, and who holds each (with the lease's label, if it has one) or why it cannot be leased now. POWER is
+the board's capabilities.power_cycle: "real" where its slot cuts power, so a cycle is a power-on; "emulated" where
+it cannot, so a cycle is at most a reset; "none" where the board cannot be reset either. The note says "keeps firmware"
 on a board whose cleanup after a lease only resets it: it is not erased, so the next user gets your firmware and
 flash as you left them. --json prints {"boards": [...]}, the answer of GET /api/v1/boards, with each board's
 cleanup ("full", "reset", or null for a generic-serial board) in "cleanup" and its hardware (chip model, package,
@@ -39,13 +41,14 @@ function state(board: Board): string {
 }
 
 export function boardsTable(boards: readonly Board[]): string {
-  const rows = [["BOARD", "CHIP", "SLOT", "INTERFACES", "STATUS", "QUEUE", "TAGS", "NOTE"]];
+  const rows = [["BOARD", "CHIP", "SLOT", "INTERFACES", "POWER", "STATUS", "QUEUE", "TAGS", "NOTE"]];
   for (const board of boards) {
     rows.push([
       board.id,
       chipOf(board),
       board.slot ?? "-",
       board.interfaces.map((i) => i.type).join(",") || "-",
+      board.capabilities.power_cycle,
       board.status,
       String(board.queueLength),
       board.tags.join(",") || "-",

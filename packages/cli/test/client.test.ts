@@ -1,6 +1,15 @@
-import { BoardListSchema, type BoardyardError } from "@boardyard/shared";
+import { BoardListSchema, type BoardyardError, IDEMPOTENCY_KEY_HEADER, type RouteId } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
-import { Client, type ClientOptions, type FetchLike, FILE_TOKEN_HINT } from "../src/client.ts";
+import {
+  BOARD_ACTIONS,
+  type CallOptions,
+  Client,
+  type ClientOptions,
+  type FetchLike,
+  FILE_TOKEN_HINT,
+  PROXY_DOWN_HINT,
+  RESEND_DELAYS_MS,
+} from "../src/client.ts";
 import { jsonResponse } from "./helpers.ts";
 
 const REFUSED = {
@@ -139,5 +148,147 @@ describe("Client and a refused token", () => {
     expect(await made.refreshToken(tunnelOpenedAt)).toBe(true);
     // Refused with the new token too: nothing else to try.
     expect(await made.refreshToken()).toBe(false);
+  });
+});
+
+describe("Client and an answer without a boardyard error", () => {
+  /** A client whose every request is answered with a fresh `answer()`, counting the requests. */
+  function answeredBy(answer: () => Response) {
+    const sent = { count: 0 };
+    const made = new Client({
+      server: new URL("http://farm.test/"),
+      token: "good",
+      version: "0.3.0",
+      signal: new AbortController().signal,
+      fetch: async () => {
+        sent.count++;
+        return answer();
+      },
+    });
+    return { client: made, sent };
+  }
+
+  /** The error of a request of route `id` answered with `answer()`, and the requests it took. */
+  async function errorOf(id: RouteId, answer: () => Response, options: CallOptions = {}) {
+    const { client: made, sent } = answeredBy(answer);
+    const error = await refusal(made.call(id, BoardListSchema, options));
+    return { error, sent: sent.count, seen: { ...error, message: error.message } };
+  }
+
+  /** The error of `POST /api/v1/leases/lease_1/reset`, which `by` never sends again, and the requests it took. */
+  const resetError = (answer: () => Response) => errorOf("resetBoard", answer, { params: { id: "lease_1" } });
+
+  const RESET = "/api/v1/leases/lease_1/reset";
+  const STILL_DOWN =
+    "If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.";
+  const BOARD_HINT = `The server may have got the request and carried it out anyway: see what it did (by log LEASE, the MCP tool read_serial) before sending it again. ${STILL_DOWN}`;
+  const html = (status: number, page: string) => () =>
+    new Response(page, { status, headers: { "content-type": "text/html" } });
+
+  it("says the server is not answering on a proxy's 503 page, sends a safe route again, and says to try again", async () => {
+    const { client: made, sent } = answeredBy(html(503, "<html><h1>503 Service Temporarily Unavailable</h1></html>"));
+    const error = await refusal(made.call("listBoards", BoardListSchema));
+    expect(sent.count).toBe(1 + RESEND_DELAYS_MS.length);
+    expect({ ...error, message: error.message }).toMatchObject({
+      code: "internal_error",
+      message:
+        "The address answered /api/v1/boards with HTTP 503 and no boardyard error: the boardyard server behind it is not answering right now, perhaps restarting.",
+      hint: `The farm may be restarting or being updated: try again in a minute. ${STILL_DOWN}`,
+      retryable: true,
+      status: 503,
+    });
+    expect(error.hint).toBe(PROXY_DOWN_HINT);
+  });
+
+  it("says the server may have done it on a 502 with an empty body to a route it does not send again", async () => {
+    const { error, sent, seen } = await resetError(() => new Response("", { status: 502 }));
+    expect(sent).toBe(1);
+    expect(seen).toMatchObject({
+      code: "internal_error",
+      message: `The address answered ${RESET} with HTTP 502 and no boardyard error: the boardyard server behind it is not answering right now, perhaps restarting.`,
+      hint: BOARD_HINT,
+      retryable: true,
+      status: 502,
+    });
+    expect(error.hint).not.toContain("try again in a minute");
+  });
+
+  it("says the proxy gave up waiting on a 504, and names its read timeout for a route it does not send again", async () => {
+    const { sent, seen } = await resetError(() => new Response("", { status: 504 }));
+    expect(sent).toBe(1);
+    expect(seen).toMatchObject({
+      code: "internal_error",
+      message: `The address answered ${RESET} with HTTP 504 and no boardyard error: the proxy in front of the farm gave up waiting for the boardyard server, which may be restarting or still at work on the request.`,
+      hint: `${BOARD_HINT} A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.`,
+      retryable: true,
+      status: 504,
+    });
+  });
+
+  it("says the server may have done it on a 504 to a power action, without the read timeout of a capture", async () => {
+    const { sent, seen } = await errorOf("powerBoard", () => new Response("", { status: 504 }), {
+      params: { id: "lease_1" },
+    });
+    expect(sent).toBe(1);
+    expect(seen).toMatchObject({ status: 504, hint: BOARD_HINT });
+  });
+
+  it("gives the hint that the server may have done it to exactly the flash, reset and power of a lease", async () => {
+    // A new action on a leased board whose resend in the registry is never joins BOARD_ACTIONS and fails here, to be
+    // added on purpose, with its capture in CAPTURING when it has one.
+    expect([...BOARD_ACTIONS].sort()).toEqual(["flashBoard", "powerBoard", "resetBoard"]);
+    for (const id of BOARD_ACTIONS) {
+      const { seen } = await errorOf(id, () => new Response("", { status: 503 }), { params: { id: "lease_1" } });
+      expect(seen.hint).toBe(BOARD_HINT);
+    }
+  });
+
+  it("says to try again on a 503 to a request by sends once that acts on no board, such as by login's", async () => {
+    const { sent, seen } = await errorOf("startDeviceAuth", () => new Response("", { status: 503 }));
+    expect(sent).toBe(1);
+    expect(seen).toMatchObject({
+      message:
+        "The address answered /api/v1/device-auth with HTTP 503 and no boardyard error: the boardyard server behind it is not answering right now, perhaps restarting.",
+      hint: PROXY_DOWN_HINT,
+    });
+  });
+
+  it("says a lease may have been made on a 502 to a new lease, sent again with its key first", async () => {
+    const { sent, seen } = await errorOf("createLease", () => new Response("", { status: 502 }), {
+      headers: { [IDEMPOTENCY_KEY_HEADER]: "key-1" },
+    });
+    expect(sent).toBe(1 + RESEND_DELAYS_MS.length);
+    expect(seen).toMatchObject({
+      status: 502,
+      hint: `The farm may be restarting or being updated: try again in a minute, but the lease may have been made anyway: by leases (the MCP tool list_my_leases) lists it. ${STILL_DOWN}`,
+    });
+  });
+
+  it("asks to check the address on a 404 page of something that is not boardyard", async () => {
+    const { seen } = await resetError(html(404, "<html><body>Not Found</body></html>"));
+    expect(seen).toMatchObject({
+      code: "internal_error",
+      message: `The server answered ${RESET} with HTTP 404 and no boardyard error.`,
+      hint: "Check that the address names a boardyard server and not a proxy in front of it.",
+      retryable: false,
+      status: 404,
+    });
+  });
+
+  it("keeps the hint to check the address for a 500 without a boardyard error", async () => {
+    const { seen } = await resetError(() => new Response("oops", { status: 500 }));
+    expect(seen).toMatchObject({
+      code: "internal_error",
+      message: `The server answered ${RESET} with HTTP 500 and no boardyard error.`,
+      hint: "Check that the address names a boardyard server and not a proxy in front of it.",
+      retryable: true,
+      status: 500,
+    });
+  });
+
+  it("reads a boardyard error in a 503 as the server's", async () => {
+    const body = { error: { code: "internal_error", message: "The server is starting.", retryable: true } };
+    const { seen } = await resetError(() => jsonResponse(503, body));
+    expect(seen).toMatchObject({ code: "internal_error", message: "The server is starting.", status: 503 });
   });
 });

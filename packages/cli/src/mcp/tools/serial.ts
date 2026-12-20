@@ -11,7 +11,7 @@ import {
   LogReadSchema,
 } from "@boardyard/shared";
 import { z } from "zod";
-import type { Client } from "../../client.ts";
+import { type Client, tunnelRefusedError } from "../../client.ts";
 import { leaseBoard } from "../../commands/attach.ts";
 import {
   compilePattern,
@@ -147,7 +147,7 @@ export const serialTools: Tool[] = [
  * Opens the board's tunnel WebSocket, sends `bytes` as RFC2217 data (IAC doubled), and closes it again, waiting for
  * the server's close so the bytes reached it. A refusal becomes its error (`tunnel_in_use`, `lease_ended`, …).
  */
-async function sendThroughTunnel(
+export async function sendThroughTunnel(
   client: Client,
   leaseId: string,
   board: string | undefined,
@@ -194,10 +194,7 @@ async function sendThroughTunnel(
       if (code === "lease_ended") return fail(leaseEnded(leaseId, undefined, reason));
       fail(
         code === undefined
-          ? new BoardyardError("internal_error", {
-              message: `The server refused the tunnel with HTTP ${status} and no boardyard error.`,
-              status,
-            })
+          ? tunnelRefusedError(status)
           : new BoardyardError(code, { status, ...(reason === undefined ? {} : { reason }) }),
       );
     });

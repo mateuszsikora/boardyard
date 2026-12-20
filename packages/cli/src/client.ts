@@ -12,6 +12,7 @@ import {
   getOperation,
   IDEMPOTENCY_KEY_HEADER,
   isServerCompatible,
+  OPERATIONS,
   type RouteId,
   SESSION_HEADER,
   safeParseEvent,
@@ -291,7 +292,7 @@ export class Client {
         if (response.status >= 300 && response.status < 400 && location !== null) {
           throw this.#redirected(response.status, location, url);
         }
-        error = errorOf(response.status, text, url);
+        error = errorOf(id, response.status, text, url);
         if (error.code === "unauthorized" && operation.scope !== "public") {
           if (!refreshed) {
             refreshed = true;
@@ -532,18 +533,93 @@ function unexpected(url: URL, problem: string): BoardyardError {
   });
 }
 
-/** The BoardyardError of a non-2xx answer: its error body, or `internal_error` naming the status. */
-function errorOf(status: number, text: string, url: URL): BoardyardError {
+/** The statuses a reverse proxy answers while the server behind it does not: bad gateway, unavailable, gateway timeout. */
+const PROXY_DOWN_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+const STILL_DOWN =
+  "If it keeps answering like this, check that the boardyard server (and any proxy in front of it) is running.";
+
+/** The hint of a proxy's 502, 503 or 504 to a request that may be sent again as it is. */
+export const PROXY_DOWN_HINT = `The farm may be restarting or being updated: try again in a minute. ${STILL_DOWN}`;
+
+/** The hint for `createLease`: the lease may exist although its answer was lost, and `by` makes a new key each time. */
+const PROXY_DOWN_LEASE_HINT = `The farm may be restarting or being updated: try again in a minute, but the lease may have been made anyway: by leases (the MCP tool list_my_leases) lists it. ${STILL_DOWN}`;
+
+/** The hint for an action on a leased board, which `by` sends once: the server may have carried it out. */
+const PROXY_DOWN_BOARD_HINT = `The server may have got the request and carried it out anyway: see what it did (by log LEASE, the MCP tool read_serial) before sending it again. ${STILL_DOWN}`;
+
+/** Added for a 504 to a flash or reset, which answers only after its capture: a proxy that waits less answers so. */
+const PROXY_TIMEOUT_HINT =
+  "A proxy whose read timeout is shorter than a flash or a capture answers 504 every time; its owner can raise the timeout.";
+
+/**
+ * The routes that act on a leased board and that `by` never sends again (flash, reset, power), read from the registry
+ * so a new one gets the cautious hint too, and those of them that capture.
+ */
+export const BOARD_ACTIONS: ReadonlySet<RouteId> = new Set(
+  OPERATIONS.filter((op) => op.resend === "never" && op.path.startsWith(`${API_BASE_PATH}/leases/:id/`)).map(
+    (op) => op.id,
+  ),
+);
+const CAPTURING: ReadonlySet<RouteId> = new Set<RouteId>(["flashBoard", "resetBoard"]);
+
+/** The hint of a proxy's 502, 503 or 504 to a request of route `id`. */
+function proxyDownHint(id: RouteId, status: number): string {
+  if (id === "createLease") return PROXY_DOWN_LEASE_HINT;
+  if (!BOARD_ACTIONS.has(id)) return PROXY_DOWN_HINT;
+  return status === 504 && CAPTURING.has(id) ? `${PROXY_DOWN_BOARD_HINT} ${PROXY_TIMEOUT_HINT}` : PROXY_DOWN_BOARD_HINT;
+}
+
+/** Says what a proxy's 502, 503 or 504 means, after the words that say who answered with which status. */
+function proxyDown(status: number): string {
+  return status === 504
+    ? "the proxy in front of the farm gave up waiting for the boardyard server, which may be restarting or still at work on the request."
+    : "the boardyard server behind it is not answering right now, perhaps restarting.";
+}
+
+/**
+ * The BoardyardError of a non-2xx answer to a request of route `id`: its error body, or `internal_error` naming the
+ * status, whose hint for a proxy's 502, 503 or 504 depends on the route.
+ */
+function errorOf(id: RouteId, status: number, text: string, url: URL): BoardyardError {
   try {
     const body = ErrorBodySchema.safeParse(JSON.parse(text));
     if (body.success) return BoardyardError.fromBody(body.data, status);
   } catch {
     // Not JSON: a proxy's page, for example.
   }
+  // A proxy's 502, 503 or 504: the boardyard server behind it is down for now, most often restarting or being updated.
+  if (PROXY_DOWN_STATUSES.has(status)) {
+    return new BoardyardError("internal_error", {
+      message: `The address answered ${url.pathname} with HTTP ${status} and no boardyard error: ${proxyDown(status)}`,
+      retryable: true,
+      status,
+      hint: proxyDownHint(id, status),
+    });
+  }
   return new BoardyardError("internal_error", {
     message: `The server answered ${url.pathname} with HTTP ${status} and no boardyard error.`,
     retryable: status >= 500,
     status,
     hint: "Check that the address names a boardyard server and not a proxy in front of it.",
+  });
+}
+
+/**
+ * The `internal_error` of a tunnel upgrade refused without `X-Boardyard-Error`. Nothing went to the board, so a proxy's
+ * 502, 503 or 504 gets the hint to try again in a minute.
+ */
+export function tunnelRefusedError(status: number): BoardyardError {
+  if (PROXY_DOWN_STATUSES.has(status)) {
+    return new BoardyardError("internal_error", {
+      message: `The address refused the tunnel with HTTP ${status} and no boardyard error: ${proxyDown(status)}`,
+      retryable: true,
+      status,
+      hint: PROXY_DOWN_HINT,
+    });
+  }
+  return new BoardyardError("internal_error", {
+    message: `The server refused the tunnel with HTTP ${status} and no boardyard error.`,
+    status,
   });
 }

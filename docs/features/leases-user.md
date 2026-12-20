@@ -98,6 +98,8 @@ curl -X POST http://boardyard.local/api/v1/leases -H "Authorization: Bearer $BOA
   -d '{"selector": {"chip": "esp32c6"}, "mode": "long", "until": "2026-12-05T08:00:00Z", "label": "soak"}'
 ```
 
+`by acquire --chip esp32c6 --until 2026-12-05T08:00:00Z --label soak` sends the same request, and takes a duration from now too, such as `--until 4h` ([the CLI](cli-user.md#a-long-lease-acquire---until)); so does the `acquire` tool of `by mcp` with `until` ([the MCP server](mcp-user.md#a-long-lease)).
+
 - It is allocated like any other request: at once when a matching board is free, otherwise as a ticket in the same queue, which needs its heartbeat like any ticket. A long ticket still waiting at its `until` expires (`ticket_expired`, `reason` `until`, `The ticket expired: its until passed before a board was free.`), also when its `until` passed while the server was down: it is never granted a lease that would already be over.
 - It has no idle deadline and no `maxDuration`: `idleTimeout`, `idleExpiresAt` and `hardExpiresAt` are null, and the lease ends at `until` with `expired_until`, whatever its activity. A long lease granted from a ticket still has to be claimed within its `idleTimeout`, like any granted lease; the claim ends that window.
 - `until` must be in the future, at most `longLeaseMaxDuration` (7 days by default, set by the owner) after the lease is granted, and not after your token expires. Otherwise the request is `400` `invalid_request` with `details.field` `until`, for example `until may be at most 604800 s (longLeaseMaxDuration) after the lease started: 2026-12-11T10:00:00.000Z at the latest.` or `until may not be after the token expires, at <time>.`

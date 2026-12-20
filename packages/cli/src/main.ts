@@ -85,6 +85,8 @@ export type MainIo = Io & {
   childStdio?: "inherit" | "pipe";
   /** Replaces the tunnels' reconnect pauses and first-connect wait, for tests. */
   tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
+  /** Replaces Date.now as the time `acquire --until DURATION` counts from (Context.now), for tests. */
+  now?: () => number;
   /** What `by login` may ask and open; none unless given (the `by` bin gives this process's). */
   terminal?: Terminal;
   /** This machine's host name for `by login`; os.hostname() unless given. */
@@ -217,6 +219,7 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       cleanupTimeoutMs: io.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS,
       childStdio: io.childStdio ?? "pipe",
       ...(io.tunnel === undefined ? {} : { tunnel: io.tunnel }),
+      ...(io.now === undefined ? {} : { now: io.now }),
     };
     const version = await client.checkVersion(challenge);
     if (challenge !== undefined) {

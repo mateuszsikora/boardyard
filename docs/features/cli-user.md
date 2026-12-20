@@ -60,7 +60,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | Command | What it does | stdout without `--json` |
 |---|---|---|
 | `by boards` | Lists the boards: ID, chip with its silicon revision (`esp32c6 v0.2`) when the farm's probe read one, slot, interfaces, status, queue length, tags, and who holds each or why it cannot be leased now. A held board reads `held by <token>`, then `until <time>` when the lease has a deadline (a manual hold has none), with the lease's label after the token when it has one (`held by laptop-claude (uart-tout-c6) until …`), so give parallel leases different `--label`s to tell them apart. A label cannot contain control characters such as a newline, line separators or text direction marks (the farm refuses it); one stored before that rule shows them as `?`. The note adds `keeps firmware` on a board whose cleanup after a lease only resets it, so the next user gets your firmware and flash as you left them. With `--json`, each board's `cleanup` is `full`, `reset` or null (a generic-serial board, no cleanup), and its `hardware` holds the chip model, package, revision, features, crystal, MAC and flash ([the API](api-user.md#boards-settings-and-holds)). | the table |
-| `by acquire [selector \| --item SELECTOR…] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once. | the lease ID |
+| `by acquire [selector \| --item SELECTOR…] [--until TIME] [--wait DURATION]` | Leases a board that matches the selector, or one board per `--item`, all at once; with `--until`, a [long lease](#a-long-lease-acquire---until). | the lease ID |
 | `by attach LEASE [--port PORT]` | Opens a local serial port for the board, `rfc2217://localhost:<port>`, and holds it until the lease ends or Ctrl+C. | the URL |
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
 | `by log LEASE [--since CURSOR] [--until PATTERN] [--timeout DURATION] [--max-bytes N] [--format lines\|raw]` | Prints the lease's session log from a cursor, optionally until the board prints a match of `--until` ([below](#by-log)). | the board's output |
@@ -105,6 +105,24 @@ by flash "$LEASE" build/ --board c6-d4e5f6
 ```
 
 SELECTOR is `key=value` pairs separated by commas, with the keys `chip`, `family`, `tag` (repeat it for several tags), `interface`, `board`, and `allow-efuse-writable` without a value. `--item` cannot be combined with `--chip`, `--family`, `--tag`, `--interface`, `--board` or `--allow-efuse-writable`; `--idle-timeout`, `--label` and `--wait` apply to the whole lease. At most 8 items. The note on stderr lists every board, for example `Leased c6-a1b2c3 (esp32c6), c6-d4e5f6 (esp32c6) as lease_…; ends after 300 s without activity, …`, and `--json` prints the lease with one entry per board in `items`. Use the board IDs with `--board` on `attach`, `monitor`, `flash`, `reset` and `power`: each board has its own tunnel. A farm that could never serve all items at once exits 3 (`The farm has too few boards to serve all 3 items at once.`). For the first `starvationTimeout` (5 minutes by default) of its wait, requests for single boards can take the boards it needs; after that, free boards it can use are reserved for it, so they stop overtaking it.
+
+### A long lease (`acquire --until`)
+
+`by acquire --until TIME` takes a [long lease](leases-user.md#long-leases), for a test that runs for hours or days, or a debugging session with long pauses: it does not end after `--idle-timeout` without activity or after the farm's `maxDuration` (2 hours by default), only at TIME or when you release it.
+
+```bash
+LEASE=$(by acquire --chip esp32c6 --until 4h --label soak)
+by flash "$LEASE" build/
+# … come back later, from any shell with the same token
+by log "$LEASE" --since 2026-12-20T18:00:00Z
+by release "$LEASE"
+```
+
+- TIME is an ISO 8601 time with its zone, `2026-12-21T08:00:00Z`, `2026-12-21T09:00+01:00` (seconds may be left out) or `2026-12-21T09:00:00+0100`, which `by` sends in UTC, or a duration from now: `4h`, `90m`, `2d` (the durations above, and days with `d`; the unit is required, so `0800` or `2026` is refused rather than read as seconds). A duration counts from this machine's clock and is rounded down to the second, so `--until 7d` asks for the farm's default maximum exactly; when this machine's clock is ahead of the farm's, the farm counts that as more than 7 days and refuses it, so ask for a little less. A time without a zone, a date alone, a day no calendar has, a duration past any date (over 10000000000 s) or anything else exits 2 before anything is sent: `by: --until takes an ISO 8601 time with its zone, such as 2026-12-21T08:00:00Z, or a duration from now, such as 4h or 2d, not "2026-12-21T08:00:00".`
+- The farm checks TIME as for any long lease: in the future, at most `longLeaseMaxDuration` (7 days by default) after the grant, and not after your token expires. Otherwise `by` exits 2 with the farm's message, for example `by: until must be in the future; the server's time is <time>.` or `by: until may be at most 604800 s (longLeaseMaxDuration) after the lease started: <time> at the latest.`; with `--json`, stdout holds the error with `details.field` `until`. When the owner caps the long leases of a chip, a request that only a chip at the cap could serve exits 1 with `long_lease_limit`.
+- It works with `--item` (one long lease of several boards), `--label` and `--wait`; when every matching board is busy, `by` waits in the queue as for any lease, and a long ticket still waiting at TIME ends with `ticket_expired`. `--idle-timeout` then only bounds how long a lease granted from the queue may wait to be claimed, which `by acquire` does at once.
+- The note on stderr gives the end: `Leased c6-a1b2c3 (esp32c6 v0.2) as lease_…; a long lease, ends at 2026-12-21T08:00:00.000Z unless released before.`; `--json` prints the lease with `mode` `long`, its `until`, and `idleTimeout`, `idleExpiresAt` and `hardExpiresAt` null.
+- Nothing ends it before TIME but `by release LEASE` (or the farm's owner), so release it when you are done. `by run` and `by exec` take no `--until`: they release their lease when they end.
 
 ### Capture options (`flash`, `reset`, `run`)
 

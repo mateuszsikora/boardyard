@@ -276,6 +276,8 @@ export async function by(
     tunnel: options.tunnel ?? { delays: [50, 100, 200] },
     hostname: "Laptop.local",
     pollScale: options.pollScale ?? 0.01,
+    // `acquire --until DURATION` counts from the server's fake clock, as it would from a real one.
+    ...("clock" in farm ? { now: () => farm.clock.now().getTime() } : {}),
     ...(options.terminal === undefined ? {} : { terminal: options.terminal }),
     ...(options.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
   });

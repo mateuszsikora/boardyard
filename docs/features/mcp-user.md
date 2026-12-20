@@ -27,11 +27,11 @@ It runs until the host closes its stdin, or until SIGINT or SIGTERM. Then it can
 | `list_boards` | The farm's boards with chip, slot, interfaces, tags, status, queue length, holder (with the lease's `label`) and expiry, `unavailableReason`, `cleanup` (`full`: the cleanup after a lease erases the flash and restores the idle firmware; `reset`: the next user gets your firmware and flash; null for a generic-serial board), and `hardware` (chip model, package, silicon revision, features, crystal, MAC, flash IDs and size). | none |
 | `get_board` | One board with its health, `recoverable` and recent leases. | `boardId` |
 | `get_events` | Farm events after a cursor, oldest first. | `since`, `limit` (100, at most 1000) |
-| `acquire` | Leases a board, or one board per item; waits a bounded time, then returns a ticket. | `selector` or `items`, `idleTimeout` (300 s, 10 to 1800), `label`, `wait` (30 s, 0 to 300) |
+| `acquire` | Leases a board, or one board per item; waits a bounded time, then returns a ticket. With `until`, a [long lease](#a-long-lease). | `selector` or `items`, `idleTimeout` (300 s, 10 to 1800), `label`, `until`, `wait` (30 s, 0 to 300) |
 | `wait_ticket` | Waits for the lease of a ticket. | `ticketId`, `wait` (30 s, 0 to 300) |
 | `get_lease` | The lease with its absolute expiry times and each board's log cursor. | `leaseId` |
 | `list_my_leases` | Your own leases, to find one again. | `active` (true), `limit` (100, at most 1000) |
-| `renew` | Moves the idle deadline to now plus `idleTimeout`. | `leaseId` |
+| `renew` | Moves the idle deadline to now plus `idleTimeout`; on a long lease, which has none, it moves nothing, `until` included. | `leaseId` |
 | `release` | Ends the lease and closes its local tunnels; releasing again returns the ended lease. | `leaseId` |
 | `flash` | Uploads an image from this machine (a build directory, its `flasher_args.json`, or a `.bin`; a relative path is resolved in the MCP server's working directory); the server flashes, verifies and resets the board. `parts` adds `.bin` files, each at its own `offset`, in the same flash, and can stand in for `image` (`[{"offset": "0x0", "file": "bootloader.bin"}, {"offset": "0x8000", "file": "partition-table.bin"}, {"offset": "0x10000", "file": "app.bin"}]`); only the files are uploaded, and two that share a 4 KB flash sector are refused. Paths are taken as given: unlike `--part` of `by`, a `~` is not expanded, so give an absolute path or one relative to the working directory. The answer's `written` gives the SHA-256 of each region written. | `leaseId`, `image` or `parts` or both, `offset`, `board`, capture options |
 | `reset` | Resets the board, or into the bootloader. | `leaseId`, `mode` (`normal` or `bootloader`), `board`, capture options |
@@ -51,6 +51,14 @@ A lease ends after `idleTimeout` seconds without a call that names it: `get_leas
 - Ask for an `idleTimeout` that covers your edit, build and flash loop, up to 1800 s (30 minutes).
 - Call `renew` before a build that may take longer than that.
 - Close a tunnel whose tool reads a chatty board when you are done: its traffic keeps the lease, up to `maxDuration` (2 hours by default), after which the lease ends `expired_max` however active.
+
+### A long lease
+
+For work that outlasts that, such as a soak test, an overnight run or hours of debugging with long pauses, pass `until` to `acquire`: `{"selector": {"chip": "esp32c6"}, "until": "4h", "label": "soak"}`. It takes a [long lease](leases-user.md#long-leases), which has no idle end and no `maxDuration` and ends at `until` whatever its activity, or when you `release` it.
+
+- `until` is an ISO 8601 time with its zone, `2026-12-21T08:00:00Z`, `2026-12-21T09:00+01:00` or `2026-12-21T09:00:00+0100`, or a duration from now with its unit, `4h`, `90m` or `2d`, counted from this machine's clock and rounded down to the second; the MCP server sends it in UTC. Anything else answers `invalid_request` with `details.field` `until` before anything is sent: `until takes an ISO 8601 time with its zone, such as 2026-12-21T08:00:00Z, or a duration from now, such as 4h or 2d, not "tomorrow".`
+- The farm refuses a time in the past, one more than `longLeaseMaxDuration` (7 days by default) after the grant, or one after your token expires, with `invalid_request` and `details.field` `until`, and answers `long_lease_limit` when the owner's cap on long leases of the chip is reached.
+- With `until`, `idleTimeout` only bounds how long a lease granted from the queue may wait to be claimed. The lease stays when the MCP server exits; find it again with `list_my_leases`.
 
 ## Wait in the queue
 

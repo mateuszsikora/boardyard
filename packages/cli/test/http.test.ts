@@ -13,14 +13,26 @@ const servers: http.Server[] = [];
 afterEach(async () => {
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
-    server.close();
+    if (server.listening) server.close();
   }
 });
 
+type Served = {
+  url: URL;
+  /** The requests whose body has arrived. */
+  seen: Seen[];
+  /** The requests that reached the server, also those whose body never ended. */
+  started: { count: number };
+  /** Stops the server, so its port refuses connections. */
+  close: () => Promise<void>;
+};
+
 /** A raw HTTP server: `answer` writes the answer to each request, after the request's body has arrived. */
-async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Promise<{ url: URL; seen: Seen[] }> {
+async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Promise<Served> {
   const seen: Seen[] = [];
+  const started = { count: 0 };
   const server = http.createServer((req, res) => {
+    started.count++;
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
@@ -37,7 +49,12 @@ async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Pr
   servers.push(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), seen };
+  const close = async () => {
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeAllConnections();
+    await closed;
+  };
+  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), seen, started, close };
 }
 
 const json = (res: http.ServerResponse, status: number, body: unknown) => {
@@ -100,13 +117,34 @@ describe("httpFetch", () => {
     await expect(pending).rejects.toThrow("stop");
 
     const closed = await serve(() => {});
-    servers[1]?.close();
-    servers[1]?.closeAllConnections();
-    await once(servers[1] as http.Server, "close");
+    await closed.close();
     const refused = await httpFetch(closed.url, { method: "GET" }).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(TypeError);
     expect((refused as TypeError).message).toBe("fetch failed");
     expect(((refused as TypeError).cause as { code?: string }).code).toBe("ECONNREFUSED");
+  });
+
+  it("sends nothing when the signal aborts while a large body is encoded", async () => {
+    const farm = await serve(() => {});
+    const form = new FormData();
+    form.append("image", new Blob([new Uint8Array(16 * 1024 * 1024)]), "big.bin");
+    const controller = new AbortController();
+    const pending = httpFetch(farm.url, { method: "POST", body: form, signal: controller.signal });
+    setImmediate(() => controller.abort(new Error("stop")));
+    await expect(pending).rejects.toThrow("stop");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(farm.started.count).toBe(0);
+  });
+
+  it("fails when the server closes the connection before the answer's end", async () => {
+    const farm = await serve((_, res) => {
+      res.writeHead(200, { "content-length": "100" });
+      res.write("{");
+      setTimeout(() => res.destroy(), 20);
+    });
+    const error = await httpFetch(farm.url, { method: "GET" }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as TypeError).message).toBe("fetch failed");
   });
 });
 
@@ -137,11 +175,27 @@ describe("Client's wait for an answer (issue #160)", () => {
 
   it("still reports a server that cannot be reached as server_unreachable", async () => {
     const farm = await serve(() => {});
-    servers[0]?.close();
-    servers[0]?.closeAllConnections();
-    await once(servers[0] as http.Server, "close");
+    await farm.close();
     const error = await failure(client(farm.url).call("getVersion", VersionResponseSchema));
     expect(error.code).toBe("server_unreachable");
     expect(error.message).toMatch(/could not be reached: connect ECONNREFUSED/);
+  });
+
+  it("reports a redirect as server_unreachable naming the address to use, without following it", async () => {
+    const farm = await serve((_, res) => {
+      res.writeHead(308, { location: "https://farm.example/api/version" });
+      res.end();
+    });
+    const tries = { count: 0 };
+    const error = await failure(client(farm.url).call("getVersion", VersionResponseSchema, { tries }));
+    expect(error.code).toBe("server_unreachable");
+    expect(error.message).toBe(
+      `The server at ${farm.url.origin} answered /api/version with a redirect (HTTP 308) to https://farm.example/api/version.`,
+    );
+    expect(error.hint).toBe(
+      "by does not follow redirects: set the server address (--server, BOARDYARD_SERVER, or server in ~/.config/boardyard/config.toml) to https://farm.example.",
+    );
+    expect(tries.count).toBe(1);
+    expect(farm.seen).toHaveLength(1);
   });
 });

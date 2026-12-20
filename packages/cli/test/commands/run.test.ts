@@ -296,8 +296,8 @@ describe("by run", () => {
     const run = RunResultSchema.parse(JSON.parse(result.stdout));
     expect(run.error?.code).toBe("server_timeout");
     expect(run.released).toBe(true);
-    // The wait was 300 ms plus the 1 s capture.
-    expect(result.stderr).toMatch(/did not answer \/api\/v1\/leases\/[\w-]+\/flash within 1\.3 s\./);
+    // The wait was 300 ms, plus 89 ms to write the 4096-byte image at 460800 baud, plus the 1 s capture.
+    expect(result.stderr).toMatch(/did not answer \/api\/v1\/leases\/[\w-]+\/flash within 1\.389 s\./);
     expect(result.stderr).not.toContain("could not be reached");
     expect(result.stderr).not.toContain("config.toml");
     expect(result.stderr).toContain("may still be carrying it out");
@@ -315,7 +315,7 @@ describe("by run", () => {
     expect(result.code).toBe(1);
     const run = RunResultSchema.parse(JSON.parse(result.stdout));
     expect(run.released).toBe(false);
-    expect(run.error?.code).toBe("server_unreachable");
+    expect(run.error?.code).toBe("server_timeout");
     expect(result.stderr).toContain("did not answer /api/v1/leases/");
     expect(result.stderr).not.toContain("unexpected failure");
   });

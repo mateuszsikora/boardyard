@@ -40,6 +40,8 @@ hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a
 
 A token the server does not accept (revoked, expired, replaced by a new sign-in, or mistyped) gets the server's `unauthorized` message, `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, and exits 1. When the token came from the config file, the hint is `The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login`; for one from `--token` or `BOARDYARD_TOKEN` it stays the server's, and a new token comes from the owner ([authentication](auth-user.md#agent-tokens)).
 
+`by` does not follow HTTP redirects. When a proxy in front of the farm redirects (for example from `http://` to `https://`), `by` exits 1 with `server_unreachable`, `The server at <address> answered <path> with a redirect (HTTP <status>) to <location>.`, and the hint names the address to set as the server instead.
+
 ### Which farm a token belongs to
 
 The token in the config file belongs to one farm, and `by` sends it to no other server, whatever `--server` or `BOARDYARD_SERVER` names: an agent told to point `by` at another address must not hand the token over. The file's farm is the server at the file's `server` address, the same once `by` writes it out (`http://boardyard.local/`, the host in lower case, the port only when it is not the default), and any other address of that farm that proves it. `by login` saves the farm's ID beside the token (`farm = "farm_…"`, as does the command a new token comes with in the web UI); asked at another address, `by` sends a fresh challenge with the version check, and only when the server there signs it with the key of that farm, for that address, does the token go along. So `by boards --server 192.168.1.20` works with the token saved for `boardyard.local` when both are the same farm, and no request carries the token to a server that only claims to be it.
@@ -139,7 +141,7 @@ A capture records the board's output from before the reset, so on a UART bridge 
 
 Without `--json`, a `lines` capture is printed as the board's lines, one per line, and a `raw` capture as the board's bytes; markers (such as the reset) and the bytes sent to the board are left out. With `--json` the whole capture is in the result.
 
-The server answers a flash or reset with a capture only after the capture ends, so `by` waits for the answer 5 minutes plus the capture's duration (15 minutes for `--capture 10m`). When no answer comes by then, `by` exits 1 with `server_timeout`, `The server at <address> did not answer <path> within <n> s.`: the server got the request and may still be carrying it out, so look at the board's output with `by log` before you send it again.
+The server answers a flash or reset with a capture only after the capture ends, so `by` waits for the answer 5 minutes plus the capture's duration (15 minutes for `by reset --capture 10m`); a flash adds the time to write the image at 460800 baud too (about 6 minutes for 16 MiB). When no answer comes by then, `by` exits 1 with `server_timeout`, `The server at <address> did not answer <path> within <n> s.`: the server got the request and may still be carrying it out, so look at the board's output with `by log` before you send it again.
 
 ### Images (`flash`, `run`)
 

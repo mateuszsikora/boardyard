@@ -19,7 +19,7 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 /**
  * Sends `init` to `input` like `fetch`, without a timeout of its own: only `init.signal` ends the wait. The body
  * (JSON or `FormData`) is encoded by `new Request`, as `fetch` encodes it, and sent with its length; the answer is
- * read whole before it is returned. An abort rejects with the signal's reason, a failed connection with the
+ * read whole before it is returned. It follows no redirect: a 3xx answer is returned as it is. An abort rejects with the signal's reason, a failed connection with the
  * socket's error (`connect ECONNREFUSED …`), under a TypeError `fetch failed` as `fetch` does.
  */
 export async function httpFetch(input: URL, init: RequestInit): Promise<Response> {
@@ -27,6 +27,8 @@ export async function httpFetch(input: URL, init: RequestInit): Promise<Response
   signal?.throwIfAborted();
   const request = new Request(input, { ...init, signal: null });
   const body = request.body === null ? null : Buffer.from(await request.arrayBuffer());
+  // An abort while the body was encoded (a large image) passed before the listener below exists: nothing is sent.
+  signal?.throwIfAborted();
   const headers: Record<string, string> = Object.fromEntries(request.headers);
   if (body !== null) headers["content-length"] = String(body.length);
   const agent = AGENTS[input.protocol as keyof typeof AGENTS];
@@ -49,7 +51,9 @@ export async function httpFetch(input: URL, init: RequestInit): Promise<Response
       const chunks: Buffer[] = [];
       incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
       incoming.on("error", fail);
-      incoming.on("aborted", () => fail(new Error("the server closed the connection before the answer's end")));
+      incoming.on("close", () => {
+        if (!incoming.complete) fail(new Error("the server closed the connection before the answer's end"));
+      });
       incoming.on("end", () => {
         if (settled) return;
         settled = true;

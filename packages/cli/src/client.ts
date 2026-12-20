@@ -276,6 +276,10 @@ export class Client {
         if (seen !== undefined) seen.answered = true;
         const text = await response.text();
         if (response.ok) return { status: response.status, body: parseAnswer(schema, text, url) };
+        const location = response.headers.get("location");
+        if (response.status >= 300 && response.status < 400 && location !== null) {
+          throw this.#redirected(response.status, location, url);
+        }
         error = errorOf(response.status, text, url);
         if (error.code === "unauthorized" && operation.scope !== "public") {
           if (!refreshed) {
@@ -326,13 +330,33 @@ export class Client {
   }
 
   /**
+   * A 3xx answer, which the transport does not follow (src/http.ts): `server_unreachable`, not sent again, naming the
+   * address to use instead, since a farm behind a proxy that redirects (http to https) is reached at that address.
+   */
+  #redirected(status: number, location: string, url: URL): BoardyardError {
+    let target: string;
+    try {
+      target = new URL(location, url).origin;
+    } catch {
+      target = location;
+    }
+    return new BoardyardError("server_unreachable", {
+      message: `The server at ${this.server.origin} answered ${url.pathname} with a redirect (HTTP ${status}) to ${location}.`,
+      hint: `by does not follow redirects: set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target}.`,
+      retryable: false,
+      status,
+    });
+  }
+
+  /**
    * What an aborted request throws: the reason of a signal that stopped the command (Ctrl+C, an `Interrupted`), as it
-   * is; a timeout of the request's own signal (a release after Ctrl+C) as `server_unreachable`.
+   * is; a timeout of the request's own signal (a release after Ctrl+C) as `server_timeout`, like a request that
+   * outlived the client's own deadline.
    */
   #aborted(signal: AbortSignal, url: URL): unknown {
     const reason: unknown = signal.reason;
     if (signal === this.#signal || (reason as { name?: string })?.name !== "TimeoutError") return reason;
-    return new BoardyardError("server_unreachable", {
+    return new BoardyardError("server_timeout", {
       message: `The server at ${this.server.origin} did not answer ${url.pathname} in time.`,
       cause: reason,
     });

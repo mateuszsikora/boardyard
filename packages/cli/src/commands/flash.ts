@@ -13,7 +13,7 @@ import {
   usage,
 } from "../args.ts";
 import type { Command, Context } from "../context.ts";
-import { describeImage, imageForm, type LocalImage, loadImageWithParts, parsePartSpec } from "../image.ts";
+import { describeImage, imageBytes, imageForm, type LocalImage, loadImageWithParts, parsePartSpec } from "../image.ts";
 import { logText } from "../output.ts";
 
 const HELP = `Usage: by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE]... [--board BOARD_ID] [capture] [--json]
@@ -38,6 +38,15 @@ export const FLASH_OPTIONS = {
   board: { type: "string" },
 } as const;
 
+/**
+ * How long writing `bytes` takes at least: sent uncompressed at the esp driver's 460800 baud (10 bits a byte). A flash
+ * adds it to the 300 s every answer may take, so a large image that writes slowly is not reported as `server_timeout`
+ * while the server still writes it; 16 MiB adds about 6 minutes.
+ */
+export function flashWriteMs(bytes: number): number {
+  return Math.ceil((bytes * 10 * 1000) / 460_800);
+}
+
 /** Flashes `image` onto the lease's board (`board` when it holds several), with the capture fields `capture`. */
 export async function flashImage(
   ctx: Context,
@@ -51,7 +60,7 @@ export async function flashImage(
   return ctx.client.call("flashBoard", FlashResultSchema, {
     params: { id: leaseId },
     form: imageForm(image, fields),
-    extraAnswerMs: captureMs(capture),
+    extraAnswerMs: flashWriteMs(imageBytes(image)) + captureMs(capture),
   });
 }
 

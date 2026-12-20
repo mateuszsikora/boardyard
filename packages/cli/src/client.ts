@@ -337,7 +337,7 @@ export class Client {
     const target = redirectedServer(this.server, url, location);
     return new BoardyardError("server_unreachable", {
       message: `The server at ${this.server.origin} answered ${url.pathname} with a redirect (HTTP ${status}) to ${location}.`,
-      hint: `by does not follow redirects. Ask the user to set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target} if that is their farm; do not change it yourself.`,
+      hint: `by does not follow redirects. Set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target} if that is your farm (an agent asks its user to).`,
       retryable: false,
       status,
     });
@@ -492,6 +492,8 @@ export function redirectedServer(server: URL, url: URL, location: string): strin
   const below = url.pathname.startsWith(server.pathname) ? url.pathname.slice(server.pathname.length) : null;
   if (below === null || !resolved.pathname.endsWith(below)) return resolved.origin;
   const prefix = resolved.pathname.slice(0, resolved.pathname.length - below.length);
+  // A match inside a segment (`/xapi/version` for `api/version`) is no prefix.
+  if (!prefix.endsWith("/")) return resolved.origin;
   return prefix === "/" ? resolved.origin : `${resolved.origin}${prefix}`;
 }
 

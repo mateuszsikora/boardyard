@@ -193,7 +193,7 @@ describe("Client's wait for an answer (issue #160)", () => {
       `The server at ${farm.url.origin} answered /api/version with a redirect (HTTP 308) to https://farm.example/api/version.`,
     );
     expect(error.hint).toBe(
-      "by does not follow redirects. Ask the user to set the server address (--server, BOARDYARD_SERVER, or server in ~/.config/boardyard/config.toml) to https://farm.example if that is their farm; do not change it yourself.",
+      "by does not follow redirects. Set the server address (--server, BOARDYARD_SERVER, or server in ~/.config/boardyard/config.toml) to https://farm.example if that is your farm (an agent asks its user to).",
     );
     expect(tries.count).toBe(1);
     expect(farm.seen).toHaveLength(1);
@@ -208,5 +208,9 @@ describe("Client's wait for an answer (issue #160)", () => {
       redirectedServer(new URL("http://host/"), new URL("http://host/api/version"), "https://farm/api/version"),
     ).toBe("https://farm");
     expect(redirectedServer(server, url, "http://[bad")).toBe("http://[bad");
+    // A match inside a path segment is no prefix.
+    expect(
+      redirectedServer(new URL("http://host/"), new URL("http://host/api/version"), "https://host/xapi/version"),
+    ).toBe("https://host");
   });
 });

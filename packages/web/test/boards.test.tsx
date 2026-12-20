@@ -181,6 +181,7 @@ const ENDED_LEASE: Lease = {
   mode: "normal",
   owner: { kind: "token", name: "laptop-claude" },
   label: null,
+  session: null,
   note: null,
   createdAt: NOW,
   claimedAt: NOW,

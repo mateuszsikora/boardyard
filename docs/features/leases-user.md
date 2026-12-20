@@ -34,6 +34,10 @@ Send an `Idempotency-Key` (1 to 255 visible ASCII characters, such as a UUID mad
 
 A long request can also be refused `409` `long_lease_limit` or `400` `invalid_request` for its `until` ([long leases](#long-leases)).
 
+### Name your agent session
+
+Leases belong to the token, and every agent session on a machine signed in with `by login` uses the same token, so `GET /api/v1/leases?owner=me` lists the leases of all of them. To tell them apart, send a `Boardyard-Session` header (1 to 128 visible ASCII characters, such as a UUID made once per agent session) with the request: the lease, or the lease a ticket's grant creates, carries it as `session` (null without the header), and a lease whose `session` is not yours belongs to another session of your token, or to yours before a restart. A bad value is `400` `invalid_request`. `by` and `by mcp` send it for you ([the CLI](cli-user.md#agent-sessions)). The session only marks the lease: the token can still read, renew and release the leases of every one of its sessions.
+
 ## Wait in the queue
 
 A ticket needs a heartbeat: `POST /api/v1/tickets/<id>/heartbeat` at least every 60 seconds (`ticketTtl`), or it expires. Each answer has the new `heartbeatExpiresAt`. When a board frees up, it goes to the oldest waiting ticket it can serve, after the board was cleaned. To learn that your ticket was granted, either:
@@ -72,7 +76,7 @@ A ticket for several boards could wait forever while single-board requests take 
 | `GET /api/v1/leases/<id>` | The lease now. Counts as activity. |
 | `POST /api/v1/leases/<id>/renew` | Counts as activity, with no body; answers the lease with its new `idleExpiresAt`. On a long lease, `{"until": "<time>"}` moves its end. |
 | `DELETE /api/v1/leases/<id>` | Releases the lease; the answer is the ended lease. |
-| `GET /api/v1/leases?owner=me&active=true` | Your active leases, oldest first, to find a lease again after losing its ID (`label` helps). Not activity. Without `active` it lists ended leases too; `active=false` only those. At most the newest `limit` (100 by default, up to 1000). |
+| `GET /api/v1/leases?owner=me&active=true` | Your token's active leases, oldest first, to find a lease again after losing its ID (`label` and `session` help: other agent sessions that share the token have theirs listed too). Not activity. Without `active` it lists ended leases too; `active=false` only those. At most the newest `limit` (100 by default, up to 1000). |
 
 Every call that names a lease counts as activity and moves `idleExpiresAt` to now plus `idleTimeout`. While a flash, reset or power action runs on one of its boards, the lease's `state` is `busy` (or `power_cycling`) and its `idleExpiresAt` is null: the idle deadline is paused and starts again, at a full `idleTimeout`, when the operation ends; `operation` names the running operation ([flash, reset and the serial log](api-user.md#flash-reset-and-the-serial-log)). A lease ends:
 

@@ -11,6 +11,7 @@ import {
   LeaseRequestResultSchema,
   LeaseSchema,
   NoMatchingBoardDetailsSchema,
+  SESSION_HEADER,
   type Ticket,
   TicketSchema,
 } from "@boardyard/shared";
@@ -279,6 +280,55 @@ describe("GET /leases", () => {
     clock.advance(60_000);
     const [listed] = LeaseListSchema.parse((await call("GET", "/leases?owner=me")).body).leases;
     expect(listed?.idleExpiresAt).toBe(lease.idleExpiresAt);
+  });
+});
+
+describe("POST /leases with Boardyard-Session", () => {
+  it("stores each session on its lease, so two sessions of one token tell their leases apart", async () => {
+    const { call, addBoard, cleanup, clock } = await apiSetup();
+    for (const id of ["c6-aaaaaa", "c6-bbbbbb"]) addBoard({ id });
+    const first = asLease(
+      (await call("POST", "/leases", { body: C6, headers: { [SESSION_HEADER]: "session-1" } })).body,
+    );
+    clock.advance(1000);
+    const second = asLease(
+      (await call("POST", "/leases", { body: C6, headers: { [SESSION_HEADER]: "session-2" } })).body,
+    );
+    expect([first.session, second.session]).toEqual(["session-1", "session-2"]);
+
+    // A ticket keeps its session until it is granted, and its lease carries it.
+    const ticket = asTicket(
+      (await call("POST", "/leases", { body: C6, headers: { [SESSION_HEADER]: "session-3" } })).body,
+    );
+    // Listing does not depend on the caller's session: the token's leases are listed, each with its own.
+    const listed = await call("GET", "/leases?owner=me&active=true", { headers: { [SESSION_HEADER]: "session-1" } });
+    expect(LeaseListSchema.parse(listed.body).leases.map((lease) => [lease.id, lease.session])).toEqual([
+      [first.id, "session-1"],
+      [second.id, "session-2"],
+    ]);
+    await call("DELETE", `/leases/${first.id}`);
+    cleanup.finish("c6-aaaaaa");
+    await flush();
+    const granted = TicketSchema.parse((await call("GET", `/tickets/${ticket.id}`)).body);
+    expect(granted.state).toBe("granted");
+    const lease = LeaseSchema.parse((await call("GET", `/leases/${granted.leaseId}`)).body);
+    expect(lease.session).toBe("session-3");
+
+    // Without the header, the lease names no session.
+    await call("DELETE", `/leases/${second.id}`);
+    cleanup.finish("c6-bbbbbb");
+    await flush();
+    expect(asLease((await call("POST", "/leases", { body: C6 })).body).session).toBeNull();
+  });
+
+  it("refuses a session that is not 1 to 128 visible ASCII characters", async () => {
+    const { call, addBoard } = await apiSetup();
+    addBoard({ id: "c6-aaaaaa" });
+    for (const session of ["x".repeat(129), "with space"]) {
+      const res = await call("POST", "/leases", { body: C6, headers: { [SESSION_HEADER]: session } });
+      expect(res.status, session).toBe(400);
+      expect(errorOf(res.body)).toMatchObject({ code: "invalid_request", details: { target: "header" } });
+    }
   });
 });
 

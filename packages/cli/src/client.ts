@@ -13,6 +13,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   isServerCompatible,
   type RouteId,
+  SESSION_HEADER,
   safeParseEvent,
   type VersionResponse,
   VersionResponseSchema,
@@ -61,6 +62,11 @@ export type ClientOptions = {
   token: string | null;
   /** This client's version, sent as the user agent and checked against the server's range. */
   version: string;
+  /**
+   * The agent session sent in the Boardyard-Session header of every request that carries the token
+   * (src/agent-session.ts); none when null or left out.
+   */
+  agentSession?: string | null;
   /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
   signal: AbortSignal;
   /** The transport; `httpFetch` (src/http.ts), which has no timeout of its own, by default. */
@@ -120,6 +126,8 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 export class Client {
   readonly server: URL;
+  /** The agent session this client names in every request with its token; null when it names none. */
+  readonly agentSession: string | null;
   #token: string | null;
   readonly #version: string;
   readonly #signal: AbortSignal;
@@ -134,6 +142,7 @@ export class Client {
 
   constructor(options: ClientOptions) {
     this.server = options.server;
+    this.agentSession = options.agentSession ?? null;
     this.#token = options.token;
     this.#version = options.version;
     this.#signal = options.signal;
@@ -196,6 +205,8 @@ export class Client {
     return {
       "user-agent": `by/${this.#version}`,
       ...(this.#token === null ? {} : { authorization: `Bearer ${this.#token}` }),
+      // Only beside the token: a server the file's token is withheld from gets no session ID either.
+      ...(this.#token === null || this.agentSession === null ? {} : { [SESSION_HEADER]: this.agentSession }),
       ...extra,
     };
   }

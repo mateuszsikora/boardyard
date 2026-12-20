@@ -57,6 +57,28 @@ type AcquireResult = z.input<typeof AcquireResultSchema>;
 
 const LeaseArgsSchema = z.strictObject({ leaseId: LeaseIdSchema });
 
+/**
+ * The answer of list_my_leases: every lease of the token, each marked whether this agent session requested it,
+ * since every session of a machine shares the token of `by login` (docs/decisions/leases.md).
+ */
+export const MyLeasesSchema = z.object({
+  session: z
+    .string()
+    .nullable()
+    .describe(
+      "This MCP server's agent session, which it sends with every request: BOARDYARD_SESSION, the agent harness's session ID, or one made at its start.",
+    ),
+  leases: z.array(
+    LeaseSchema.extend({
+      thisSession: z
+        .boolean()
+        .describe(
+          "True when this agent session requested the lease (its session is this server's), which subagents of the session share. False for a lease of another agent session that shares your token, or possibly one you requested before this server restarted.",
+        ),
+    }),
+  ),
+});
+
 const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one board per entry of \`items\`, all at once (address them with \`board\` in the per-board tools then).
 
 Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without activity, that is a call that names it or bytes through its tunnel while a tool is connected (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
@@ -160,7 +182,7 @@ export const leaseTools: Tool[] = [
   defineTool({
     name: "list_my_leases",
     description:
-      "Your own leases, newest last: the active ones by default, or the ended ones with active false. Use it to find a lease again after losing its ID, e.g. after the MCP server restarted. Listing is not activity: it keeps no lease alive.",
+      "Your token's leases, newest last: the active ones by default, or the ended ones with active false. Use it to find a lease again after losing its ID, e.g. after the MCP server restarted. Every agent session on this machine may share your token, so the list can hold leases of other sessions: each lease has thisSession, true only for the leases this session requested. Subagents of one session share it, and after a restart your earlier leases may have thisSession false, so use or release only a lease whose ID you kept or whose label you set; leave any other alone: it is another agent's board. Listing is not activity: it keeps no lease alive.",
     input: z.strictObject({
       active: z.boolean().default(true).describe("true (the default): leases that have not ended; false: ended ones."),
       limit: z
@@ -170,12 +192,19 @@ export const leaseTools: Tool[] = [
         .default(DEFAULT_LEASE_LIST)
         .describe(`Most leases to return, the newest ones, 1 to ${MAX_LEASE_LIST}; ${DEFAULT_LEASE_LIST} by default.`),
     }),
-    output: LeaseListSchema,
+    output: MyLeasesSchema,
     annotations: READ_ONLY,
-    run: async (args, { session }) =>
-      session.ctx.client.call("listLeases", LeaseListSchema, {
+    run: async (args, { session }) => {
+      const { client } = session.ctx;
+      const { leases } = await client.call("listLeases", LeaseListSchema, {
         query: { owner: "me", active: String(args.active), limit: String(args.limit) },
-      }),
+      });
+      const own = client.agentSession;
+      return {
+        session: own,
+        leases: leases.map((lease) => ({ ...lease, thisSession: own !== null && lease.session === own })),
+      };
+    },
   }),
   defineTool({
     name: "renew",

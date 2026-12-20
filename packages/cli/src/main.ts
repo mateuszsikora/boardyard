@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BoardyardError, EXIT_CODES } from "@boardyard/shared";
 import packageJson from "../package.json" with { type: "json" };
+import { agentSession } from "./agent-session.ts";
 import { GLOBAL_HELP } from "./args.ts";
 import { Client, type FetchLike } from "./client.ts";
 import { acquireCommand } from "./commands/acquire.ts";
@@ -207,6 +208,7 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       server: settings.server,
       token: ownAddress ? settings.token : null,
       version: CLIENT_VERSION,
+      agentSession: agentSession(io.env, command === mcpCommand),
       signal: io.signal,
       tokenSource: ownAddress ? settings.sources.token : null,
       ...(ownAddress ? {} : { withheldFor: fileAddress?.href ?? String(file.server) }),

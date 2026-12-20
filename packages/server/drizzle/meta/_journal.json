@@ -78,6 +78,13 @@
       "when": 1796733669023,
       "tag": "0010_board_hardware",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797782446436,
+      "tag": "0011_lease_session",
+      "breakpoints": true
     }
   ]
 }

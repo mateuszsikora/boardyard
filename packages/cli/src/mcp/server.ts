@@ -27,7 +27,7 @@ Typical flow: list_boards, build your firmware, acquire (lease or ticket; wait_t
 A lease ends after its idleTimeout without activity (a call that names it, or bytes through its tunnel while a tool is connected), and after maxDuration (2 hours by default) however active; this server never renews it in the background, so call renew before a long build.
 For hours of work with long pauses, such as a soak test, acquire with until (a time, or a duration such as 4h) takes a long lease that ends only at until or on release.
 Errors are JSON bodies {"error": {code, message, reason, retryable, hint}}: do not retry when retryable is false, e.g. lease_ended with reason revoked_by_user or tainted.
-After a restart, find your leases again with list_my_leases.`;
+After a restart, find your leases again with list_my_leases; other agent sessions and subagents may share your token, so use or release only a lease whose ID you kept or whose label you set (thisSession marks the leases of this session).`;
 
 /**
  * The JSON Schema of a tool's input or output, as tools/list gives it. MCP wants an object schema at the root, so a

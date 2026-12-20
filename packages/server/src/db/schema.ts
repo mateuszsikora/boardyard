@@ -236,6 +236,8 @@ export const lease = sqliteTable(
     ownerName: text("owner_name").notNull(),
     mode: text("mode", { enum: values(LeaseModeSchema) }).notNull(),
     label: text("label"),
+    /** The agent session that requested the lease (the `Boardyard-Session` header); null when none was named. */
+    session: text("session"),
     /** The owner's note on a manual hold, e.g. "on my desk". */
     note: text("note"),
     ticketId: text("ticket_id"),
@@ -321,6 +323,8 @@ export const ticket = sqliteTable(
     idleTimeout: integer("idle_timeout").notNull(),
     until: time("until"),
     label: text("label"),
+    /** The agent session that requested the ticket, given to its lease when the ticket is granted. */
+    session: text("session"),
     createdAt: time("created_at").notNull(),
     /** Null for owner tickets, which need no heartbeat (plan KTD12). Written at most once per 30 s (plan KTD2). */
     lastHeartbeatAt: time("last_heartbeat_at"),

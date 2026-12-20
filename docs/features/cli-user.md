@@ -55,6 +55,16 @@ hint: Leave out --server and BOARDYARD_SERVER to use the farm in the file. Never
 
 The proof names the host, not the scheme, so a token saved for an `https://` address never goes to an `http://` one, proven or not. A token from `--token` or `BOARDYARD_TOKEN` goes to whatever server the command names, since you gave it for that one; never put the file's token there to get around this rule.
 
+### Agent sessions
+
+Every agent session on a machine signed in with `by login` uses the same token, and the farm lists leases by token, so `by` also names the agent session it works for, in the `Boardyard-Session` header of every request that carries the token (never to a server the file's token is withheld from). The farm stores it on each lease as `session` ([name your agent session](leases-user.md#name-your-agent-session)), and `list_my_leases` of `by mcp` marks the leases of its own session ([the MCP server](mcp-user.md#tools)). The session is, the first found:
+
+1. `BOARDYARD_SESSION`, which an agent harness or you set: 1 to 128 visible ASCII characters, such as a UUID. Any other value stops every command but `by login`, `by logout`, `by guide` and `by skill` before it sends anything, with exit 2: `BOARDYARD_SESSION is not a session ID: give 1 to 128 visible ASCII characters, e.g. a UUID.`
+2. `CLAUDE_CODE_SESSION_ID`, which Claude Code sets for the shell commands and the MCP servers it starts, so `by` and `by mcp` of one Claude Code session name the same session. Its subagents see the same ID, so their leases all count as that session's, and only their labels tell them apart.
+3. For `by mcp` only, a UUID it makes at its start: one session per process, so after a restart it is a new session. Another `by` command then sends none, and its lease's `session` is null.
+
+With an agent that sets no session ID of its own, start it with one, so that its shell commands and its `by mcp` inherit the same value, e.g. `BOARDYARD_SESSION=$(uuidgen) codex`. Agents it starts in turn inherit the variable, which wins over their own `CLAUDE_CODE_SESSION_ID`, so they count as the same session, as subagents do. Do not put a fixed value in a configuration every session reads, such as the `env` of a `by mcp` entry: every session would then name the same one.
+
 Every command first asks the server for its version (`GET /api/version`). When this `by` is outside the range of clients the server supports, the command stops before doing anything and exits 7 (`client_outdated`), naming both versions, with the hint `Install the by of the server's version: npm install -g boardyard@<server version> (on npm from 0.2.0), or the by binary of the boardyard <server version> release.`
 
 ## Commands

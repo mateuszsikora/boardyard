@@ -64,6 +64,12 @@ The probe also keeps what esptool printed about the chip and its flash, which `G
 
 An ESP32-S3 or similar DevKit plugged in through both its UART and its native USB connector is one board with two interfaces: the native one is recognised by the MAC it reports, without a second probe. `GET /boards` lists each interface with its slot, its device node (`/dev/ttyUSB0`) and whether it is present, and marks the board `recoverable` when it has a UART interface, which firmware cannot take over.
 
+### What a reset and a power cycle are on each board
+
+The farm resets an ESP board (a reset a lease asks for, the end of a flash) through the first of its interfaces in the order `uart`, `usb-serial-jtag`, `usb-cdc` that is present. On a UART bridge the reset pulls the chip's EN pin low, which the firmware reports as a power-on (`ESP_RST_POWERON`). Without one the reset goes through the chip's own USB and is never a power-on. On a board whose only interface is its USB-Serial/JTAG (`usb-serial-jtag`), such as an ESP32-C3 or ESP32-C6 DevKit without a UART bridge, the firmware reports `ESP_RST_USB` (ROM reset cause 21), and the start of its output after the reset can be lost, the ROM's boot messages included ([the serial log](serial-logs-user.md)). On a board whose only interface is `usb-cdc` (an ESP32-S2 or -S3 whose firmware brings its own USB stack, without a UART bridge) the reset is esptool's watchdog reset. TODO(owner): which `esp_reset_reason()` the firmware reports after that watchdog reset has not been checked on a board.
+
+A power cycle cuts the board's power only where its slot can: where the slot's `power.verdict` is `per-port` (in `GET /api/v1/slots` and Settings, not on the board; [which slots can cut power](power-user.md#which-slots-can-cut-power)), and, for a `uhubctl` slot, where the server has uhubctl to switch hub ports. The board's `capabilities.power_cycle` tells them apart: `real` on such a slot, where a cycle is a power-on; `emulated` on any other, where a cycle is the same reset as above and its answer says `emulated: true`; and `none` on a board the farm cannot reset at all (a generic-serial board on a slot that cannot cut power). One exception reads `emulated` but does not reset: a `uhubctl` slot with the verdict `per-port` on a server without uhubctl (such as a slot from a backup of another farm), where every power action, `cycle` included, is `capability_missing`. `by boards` shows it in the column `POWER` ([the CLI](cli-user.md)), and `by boards --json` and the MCP tool `list_boards` give it as `capabilities.power_cycle`, so an agent whose test needs a real power-on can choose a board with a `uart` interface or a `real` power cycle before it leases, and one whose test needs the first output after a reset a board with a `uart` interface. The request itself is in [power control](power-user.md).
+
 The server logs each change, for example:
 
 ```text
@@ -138,9 +144,8 @@ A hub plugged into another socket of the computer is a new hub to the server, at
 ## See also
 
 - [Boards and slots: technical](boards-technical.md)
+- [Power control](power-user.md)
 - [Server](server-user.md)
-
-The board's `capabilities.power_cycle` distinguishes a serial reset (`emulated`) from a switched slot (`real`). See [power control](power-user.md) for the lease request and return timeout.
 
 ## Simulated boards
 

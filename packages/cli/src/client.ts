@@ -20,6 +20,7 @@ import {
 import { WebSocket } from "ws";
 import type { z } from "zod";
 import { CONFIG_SHOWN, type TokenSource } from "./config.ts";
+import { httpFetch } from "./http.ts";
 
 /** What to do without a token: step 4 of docs/guides/getting-started.md. */
 export const NO_TOKEN_HINT =
@@ -31,6 +32,13 @@ export const FILE_TOKEN_HINT =
 
 /** How often a request that may be resent is tried in all, and the pause before each repeat. */
 export const RESEND_DELAYS_MS = [250, 1000] as const;
+
+/**
+ * How long a request waits for its whole answer, from the moment it is sent: the 300 s that Node's and Bun's `fetch`
+ * wait for an answer's headers. A call adds the time the server spends on purpose before answering
+ * (`extraAnswerMs`): a flash or reset adds its capture's duration.
+ */
+export const ANSWER_TIMEOUT_MS = 300_000;
 
 /** The close code of a WebSocket whose token or session ended (the server's AUTH_ENDED_CLOSE). */
 export const AUTH_ENDED_CODE = 4401;
@@ -55,7 +63,10 @@ export type ClientOptions = {
   version: string;
   /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
   signal: AbortSignal;
+  /** The transport; `httpFetch` (src/http.ts), which has no timeout of its own, by default. */
   fetch?: FetchLike;
+  /** How long a request waits for its answer when the call does not say; ANSWER_TIMEOUT_MS by default (tests). */
+  answerTimeoutMs?: number;
   /**
    * The address of the farm the configuration file's token belongs to, when `main` did not give the client that
    * token because the server is another one: a request that needs a token then says so instead of NO_TOKEN_HINT.
@@ -82,6 +93,8 @@ export type CallOptions = {
   headers?: Record<string, string>;
   /** Replaces the client's signal, e.g. for a release that must run after Ctrl+C. */
   signal?: AbortSignal;
+  /** Time the server spends on purpose before it answers, such as a capture, added to the answer's deadline. */
+  extraAnswerMs?: number;
   /** Counts the times the request was sent, resends included, so a caller can tell an answer to a resend. */
   tries?: { count: number };
 };
@@ -111,6 +124,7 @@ export class Client {
   readonly #version: string;
   readonly #signal: AbortSignal;
   readonly #fetch: FetchLike;
+  readonly #answerTimeoutMs: number;
   #tokenSource: ClientOptions["tokenSource"];
   #withheldFor: string | undefined;
   readonly #reloadToken: (() => Promise<string | null>) | undefined;
@@ -123,7 +137,8 @@ export class Client {
     this.#token = options.token;
     this.#version = options.version;
     this.#signal = options.signal;
-    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#fetch = options.fetch ?? httpFetch;
+    this.#answerTimeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS;
     this.#tokenSource = options.tokenSource ?? null;
     this.#withheldFor = options.withheldFor;
     this.#reloadToken = options.reloadToken;
@@ -205,9 +220,10 @@ export class Client {
 
   /**
    * Sends the request of route `id` and parses a 2xx answer with `schema`. A non-2xx answer throws its
-   * BoardyardError, an unreachable server `server_unreachable`, and an abort the signal's reason. A route whose
-   * `resend` is `safe`, or `with-idempotency-key` with that header set, is sent again after a network failure or a
-   * retryable 5xx answer, RESEND_DELAYS_MS apart. An `unauthorized` answer is sent once more when `refreshToken`
+   * BoardyardError, an unreachable server `server_unreachable`, an answer that does not arrive within the client's
+   * `answerTimeoutMs` (ANSWER_TIMEOUT_MS) plus `extraAnswerMs` `server_timeout`, and an abort the signal's reason. A
+   * route whose `resend` is `safe`, or `with-idempotency-key` with that header set, is sent again after a network
+   * failure or a retryable 5xx answer, RESEND_DELAYS_MS apart. An `unauthorized` answer is sent once more when `refreshToken`
    * finds another token, whatever the route's `resend`: the server refuses a token before the route does anything.
    */
   async call<S extends z.ZodType>(id: RouteId, schema: S, options: CallOptions = {}): Promise<z.output<S>> {
@@ -228,6 +244,7 @@ export class Client {
       this.#needToken();
     }
     const signal = options.signal ?? this.#signal;
+    const answerTimeoutMs = this.#answerTimeoutMs + (options.extraAnswerMs ?? 0);
     const url = this.url(operation.path, options.params);
     for (const [name, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(name, value);
@@ -240,13 +257,15 @@ export class Client {
     for (let attempt = 0; ; attempt++) {
       const sentAt = this.#generation;
       if (options.tries !== undefined) options.tries.count++;
+      // The client's own deadline for the answer: the transport has none (src/http.ts).
+      const deadline = AbortSignal.timeout(answerTimeoutMs);
       const init: RequestInit = {
         method: operation.method,
         headers: this.#headers({
           ...(options.json === undefined ? {} : { "content-type": "application/json" }),
           ...options.headers,
         }),
-        signal,
+        signal: AbortSignal.any([signal, deadline]),
       };
       if (options.json !== undefined) init.body = JSON.stringify(options.json);
       else if (options.form !== undefined) init.body = options.form;
@@ -257,6 +276,10 @@ export class Client {
         if (seen !== undefined) seen.answered = true;
         const text = await response.text();
         if (response.ok) return { status: response.status, body: parseAnswer(schema, text, url) };
+        const location = response.headers.get("location");
+        if (response.status >= 300 && response.status < 400 && location !== null) {
+          throw this.#redirected(response.status, location, url);
+        }
         error = errorOf(response.status, text, url);
         if (error.code === "unauthorized" && operation.scope !== "public") {
           if (!refreshed) {
@@ -272,6 +295,13 @@ export class Client {
       } catch (caught) {
         if (abortedBy(signal, caught)) throw this.#aborted(signal, url);
         if (caught instanceof BoardyardError) throw caught;
+        // The request went out and no answer came in time: not a server that cannot be reached, and not sent again.
+        if (deadline.aborted) {
+          throw new BoardyardError("server_timeout", {
+            message: `The server at ${this.server.origin} did not answer ${url.pathname} within ${formatSeconds(answerTimeoutMs)}.`,
+            cause: caught,
+          });
+        }
         const cause = caught as Error & { cause?: { code?: string; message?: string } };
         error = new BoardyardError("server_unreachable", {
           message: `The server at ${this.server.origin} could not be reached: ${cause.cause?.message ?? cause.message}.`,
@@ -300,14 +330,30 @@ export class Client {
   }
 
   /**
+   * A 3xx answer, which the transport does not follow (src/http.ts): `server_unreachable`, not sent again, naming the
+   * address to use instead, since a farm behind a proxy that redirects (http to https) is reached at that address.
+   */
+  #redirected(status: number, location: string, url: URL): BoardyardError {
+    const target = redirectedServer(this.server, url, location);
+    return new BoardyardError("server_unreachable", {
+      message: `The server at ${this.server.origin} answered ${url.pathname} with a redirect (HTTP ${status}) to ${location}.`,
+      hint: `by does not follow redirects. Set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target} if that is your farm (an agent asks its user to).`,
+      retryable: false,
+      status,
+    });
+  }
+
+  /**
    * What an aborted request throws: the reason of a signal that stopped the command (Ctrl+C, an `Interrupted`), as it
-   * is; a timeout of the request's own signal (a release after Ctrl+C) as `server_unreachable`.
+   * is; a timeout of the request's own signal (a release after Ctrl+C) as `server_timeout`, like a request that
+   * outlived the client's own deadline.
    */
   #aborted(signal: AbortSignal, url: URL): unknown {
     const reason: unknown = signal.reason;
     if (signal === this.#signal || (reason as { name?: string })?.name !== "TimeoutError") return reason;
-    return new BoardyardError("server_unreachable", {
+    return new BoardyardError("server_timeout", {
       message: `The server at ${this.server.origin} did not answer ${url.pathname} in time.`,
+      hint: "The server may have done it anyway. Run by release LEASE (the MCP tool release) again to end the lease now; a lease left behind also ends on its own after its idle timeout, and a ticket once nothing heartbeats it.",
       cause: reason,
     });
   }
@@ -429,6 +475,31 @@ export class Client {
       },
     };
   }
+}
+
+/**
+ * The server address a redirect of `url` to `location` points to: `location` without the part of `url` below the
+ * server's address, so a server behind a path prefix keeps it (`https://host/boardyard`); the origin alone when the
+ * redirect's path does not end in that part, and `location` as it is when it is no URL.
+ */
+export function redirectedServer(server: URL, url: URL, location: string): string {
+  let resolved: URL;
+  try {
+    resolved = new URL(location, url);
+  } catch {
+    return location;
+  }
+  const below = url.pathname.startsWith(server.pathname) ? url.pathname.slice(server.pathname.length) : null;
+  if (below === null || !resolved.pathname.endsWith(below)) return resolved.origin;
+  const prefix = resolved.pathname.slice(0, resolved.pathname.length - below.length);
+  // A match inside a segment (`/xapi/version` for `api/version`) is no prefix.
+  if (!prefix.endsWith("/")) return resolved.origin;
+  return prefix === "/" ? resolved.origin : `${resolved.origin}${prefix}`;
+}
+
+/** `300 s`, or `1.5 s` for a test's short deadline. */
+function formatSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(3))} s`;
 }
 
 function parseAnswer<S extends z.ZodType>(schema: S, text: string, url: URL): z.output<S> {

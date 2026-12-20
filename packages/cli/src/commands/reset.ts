@@ -2,7 +2,15 @@
 // Documented in docs/features/cli-user.md.
 
 import { type ResetRequest, type ResetResult, ResetResultSchema } from "@boardyard/shared";
-import { CAPTURE_HELP, CAPTURE_OPTIONS, type CaptureRequest, captureRequest, parseCommand, usage } from "../args.ts";
+import {
+  CAPTURE_HELP,
+  CAPTURE_OPTIONS,
+  type CaptureRequest,
+  captureMs,
+  captureRequest,
+  parseCommand,
+  usage,
+} from "../args.ts";
 import type { Command, Context } from "../context.ts";
 import { logText } from "../output.ts";
 
@@ -30,6 +38,7 @@ export async function resetBoard(
       mode: options.mode ?? "normal",
       ...(options.board === undefined ? {} : { board: options.board }),
     },
+    extraAnswerMs: captureMs(capture),
   });
 }
 

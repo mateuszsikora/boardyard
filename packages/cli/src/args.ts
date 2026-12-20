@@ -388,6 +388,14 @@ type CaptureValues = {
 /** The capture fields of a reset or flash request, as numbers, checked with the shared capture rules. */
 export type CaptureRequest = z.output<typeof CaptureRequestSchema>;
 
+/**
+ * How long a flash or reset with `capture` keeps the server from answering beyond its usual: the capture's duration,
+ * added to the request's answer deadline (`extraAnswerMs` of src/client.ts, issue #160).
+ */
+export function captureMs(capture: CaptureRequest): number {
+  return (capture.capture ?? 0) * 1000;
+}
+
 export function captureRequest(values: CaptureValues): CaptureRequest {
   const raw: Record<string, unknown> = {};
   if (values.capture !== undefined) raw.capture = wholeSecondsFlag("--capture", values.capture);

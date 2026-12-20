@@ -142,6 +142,7 @@
                   "internal_error",
                   "queue_timeout",
                   "server_unreachable",
+                  "server_timeout",
                   "config_invalid"
                 ]
               },
@@ -2583,6 +2584,7 @@
                           "internal_error",
                           "queue_timeout",
                           "server_unreachable",
+                          "server_timeout",
                           "config_invalid"
                         ]
                       },
@@ -3508,6 +3510,7 @@
                               "internal_error",
                               "queue_timeout",
                               "server_unreachable",
+                              "server_timeout",
                               "config_invalid"
                             ]
                           },

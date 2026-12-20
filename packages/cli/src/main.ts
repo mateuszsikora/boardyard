@@ -75,8 +75,10 @@ export type MainIo = Io & {
   platform: NodeJS.Platform;
   /** Aborted with an Interrupted on SIGINT or SIGTERM. */
   signal: AbortSignal;
-  /** Replaces the global fetch, for tests. */
+  /** Replaces the transport (`httpFetch` of src/http.ts), for tests. */
   fetch?: FetchLike;
+  /** Replaces ANSWER_TIMEOUT_MS, the wait for an answer, for tests. */
+  answerTimeoutMs?: number;
   /** Replaces HEARTBEAT_CAP_MS, for tests. */
   heartbeatCapMs?: number;
   /** Replaces CLEANUP_TIMEOUT_MS, for tests. */
@@ -168,6 +170,7 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
             signal: io.signal,
             tokenSource,
             ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
+            ...(io.answerTimeoutMs === undefined ? {} : { answerTimeoutMs: io.answerTimeoutMs }),
           }),
         terminal: io.terminal ?? NO_TERMINAL,
         pollScale: io.pollScale ?? 1,
@@ -209,6 +212,7 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
       ...(ownAddress ? {} : { withheldFor: fileAddress?.href ?? String(file.server) }),
       ...(reload === undefined ? {} : { reloadToken: reload }),
       ...(io.fetch === undefined ? {} : { fetch: io.fetch }),
+      ...(io.answerTimeoutMs === undefined ? {} : { answerTimeoutMs: io.answerTimeoutMs }),
     });
     const ctx: Context = {
       client,

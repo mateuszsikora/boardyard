@@ -11,6 +11,7 @@ import {
   type BoardDetail,
   type BoardList,
   type FarmEvent,
+  type SlotList,
   safeParseEvent,
 } from "@boardyard/shared";
 import type { QueryClient } from "@tanstack/react-query";
@@ -108,12 +109,22 @@ function unplugged<B extends Board>(board: B): B {
   };
 }
 
+/** Whether the board is in a slot that the cached slot list, when there is one, does not hold. */
+function inUnlistedSlot(queryClient: QueryClient, board: Board): boolean {
+  const list = queryClient.getQueryData<SlotList>(queryKeys.slots);
+  if (list === undefined) return false;
+  const listed = new Set(list.slots.map((slot) => slot.id));
+  const slots = [board.slot, ...board.interfaces.filter((each) => each.present).map((each) => each.slot)];
+  return slots.some((slot) => slot !== null && !listed.has(slot));
+}
+
 /**
  * Writes one event into the cache. Board events patch the cached board list and the board's cached detail (a board
  * the list does not hold, a status to or from `leased`, whose holder the event does not carry, and a list being
- * fetched ask for a refetch too; a lease does so on a cached detail without the list as well); events that change
- * what the list shows in ways an event does not carry (a lease that ended, a ticket, power, a slot's power verdict,
- * interfaces, flash health) ask for a refetch; the rest change nothing the UI caches.
+ * fetched ask for a refetch too, and so does a board added in a slot the cached slot list lacks; a lease does so on a
+ * cached detail without the list as well); events that change what the list shows in ways an event does not carry (a
+ * lease that ended, a ticket, power, a slot's power verdict, interfaces, flash health) ask for a refetch; the rest
+ * change nothing the UI caches.
  */
 export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied {
   switch (event.type) {
@@ -133,11 +144,14 @@ export function applyEvent(queryClient: QueryClient, event: FarmEvent): Applied 
     case "board.added": {
       const added = event.data.board;
       patchDetail(queryClient, added.id, (board) => ({ ...added, recentLeases: board.recentLeases }));
-      return patchBoards(queryClient, (boards) =>
+      const applied = patchBoards(queryClient, (boards) =>
         boards.some((board) => board.id === added.id)
           ? boards.map((board) => (board.id === added.id ? added : board))
           : [...boards, added],
       );
+      // A board in a slot the cached slot list lacks sits on a hub plugged in since the list was read, which no
+      // event announces: the refetch reads that hub's slots.
+      return applied === "patched" && inUnlistedSlot(queryClient, added) ? "refetch" : applied;
     }
     case "board.removed": {
       // The board stays in the list, as `GET /boards` keeps it: unplugged, then `offline` with its own

@@ -1,4 +1,4 @@
-import type { Board, BoardDetail, BoardList, FarmEvent } from "@boardyard/shared";
+import type { Board, BoardDetail, BoardList, FarmEvent, Slot, SlotList } from "@boardyard/shared";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -453,6 +453,46 @@ describe("applyEvent", () => {
     expect(applyEvent(queryClient, event("lease.ended", { leaseId: "l-1" }))).toBe("refetch");
     expect(applyEvent(queryClient, event("ticket.queued", { ticketId: "t-1" }))).toBe("refetch");
     expect(applyEvent(queryClient, event("lease.operation.started", { leaseId: "l-1" }))).toBe("ignored");
+  });
+
+  it("refetches when a board is added in a slot the cached slot list lacks, a hub plugged in since", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<BoardList>(queryKeys.boards, { boards: [board("c6-a1b2c3")] });
+    const slot = (id: string): Slot => ({
+      id,
+      hub: { vid: "0bda", pid: "5411", path: id.slice(0, id.lastIndexOf(":")) },
+      port: Number(id.slice(id.lastIndexOf(":") + 1)),
+      usb3Twin: null,
+      power: { backend: "none", verdict: "unverified", state: "unknown" },
+      boardId: null,
+    });
+    const added = (extra: Partial<Board>) =>
+      ({
+        id: "1",
+        at: NOW,
+        level: "info",
+        type: "board.added",
+        data: { board: board("c6-d4e5f6", extra) },
+      }) as FarmEvent;
+
+    // Without a cached slot list there is nothing to compare with.
+    expect(applyEvent(queryClient, added({ slot: "1-3.1:3" }))).toBe("patched");
+    queryClient.setQueryData<SlotList>(queryKeys.slots, { slots: [slot("1-2:1"), slot("1-2:2")] });
+    expect(applyEvent(queryClient, added({ slot: "1-2:2" }))).toBe("patched");
+    expect(applyEvent(queryClient, added({ slot: "1-3.1:3" }))).toBe("refetch");
+    const second = {
+      type: "usb-serial-jtag",
+      slot: "1-3.1:4",
+      vid: "303a",
+      pid: "1001",
+      serial: null,
+      tty: "/dev/ttyACM1",
+      present: true,
+    } as const;
+    expect(applyEvent(queryClient, added({ slot: "1-2:2", interfaces: [second] }))).toBe("refetch");
+    expect(applyEvent(queryClient, added({ slot: "1-2:2", interfaces: [{ ...second, present: false }] }))).toBe(
+      "patched",
+    );
   });
 
   it("leaves an uncached board list alone", () => {

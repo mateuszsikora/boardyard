@@ -123,6 +123,8 @@ An unplugged board stays in the board list as `offline`, with its tags, and come
 
 The server remembers each hub by where it is plugged in and its vendor and product ID. When another kind of hub takes a hub's place, it logs a warning such as `hub at 1-2 changed from 0bda:5411 to 05e3:0610; the power settings of its slots start over`.
 
+A hub plugged into another socket of the computer is a new hub to the server, at a new path with new slot IDs (the UH720 moved from the Raspberry Pi's socket 2 to socket 1 goes from `1-1.2` and `1-1.2.1` to `1-1.1` and `1-1.1.1`). The server keeps what it recorded about the old path, but the slot list (`GET /api/v1/slots`) and the web app show only the slots of the hubs plugged in now, so the hub is not shown twice, and not the port its second chip hangs from (`1-1.1:1`), which the server may have recorded as a slot for the moment before that chip appeared. A board plugged into the moved hub is the same board when it has a MAC or a unique USB serial number; it keeps its ID and settings. A board not plugged in again stays `offline` with its last slot on the old path.
+
 ## When boards are not detected or identified
 
 - On a computer that is not Linux, the server logs `WARNING: device detection is off: it reads Linux sysfs and udev, and this is darwin` (or another platform) and sees no devices.

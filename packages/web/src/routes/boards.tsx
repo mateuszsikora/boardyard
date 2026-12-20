@@ -251,7 +251,7 @@ export function BoardsPage() {
               {simulated.length === 0 ? null : <BoardGroup title="Simulated boards" boards={simulated} now={now} />}
               {elsewhere.length === 0 ? null : (
                 <BoardGroup
-                  title={slots.data === undefined ? "Boards" : "Boards in slots of no known hub"}
+                  title={slots.data === undefined ? "Boards" : "Boards outside the slots shown"}
                   boards={elsewhere}
                   now={now}
                 />

@@ -1,10 +1,10 @@
 // `by boards` (plan U17): the farm's boards, their state, and why one cannot be leased now. Documented in
 // docs/features/cli-user.md.
 
-import { type Board, BoardListSchema, LABEL_UNSAFE_CLASS } from "@boardyard/shared";
+import { type Board, BoardListSchema } from "@boardyard/shared";
 import { parseCommand, usage } from "../args.ts";
 import type { Command } from "../context.ts";
-import { chipOf, table } from "../output.ts";
+import { chipOf, printable, table } from "../output.ts";
 
 const HELP = `Usage: by boards [--json]
 
@@ -15,13 +15,6 @@ flash as you left them. --json prints {"boards": [...]}, the answer of GET /api/
 cleanup ("full", "reset", or null for a generic-serial board) in "cleanup" and its hardware (chip model, package,
 revision, features, crystal, MAC and flash) in "hardware".
 `;
-
-const UNSAFE = new RegExp(`[${LABEL_UNSAFE_CLASS}]`, "g");
-
-/** A label another token wrote, with what labels may no longer contain (a newline, an escape, …) shown as `?`. */
-function printable(text: string): string {
-  return text.replace(UNSAFE, "?");
-}
 
 /** The note of a board whose cleanup after a lease is a reset only: the next user gets its firmware and flash. */
 export const KEEPS_FIRMWARE = "keeps firmware";

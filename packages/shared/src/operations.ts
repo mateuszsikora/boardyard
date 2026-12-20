@@ -724,10 +724,10 @@ export const OPERATIONS = [
     transport: "http",
     method: "GET",
     path: api("/tickets"),
-    scope: "owner",
+    scope: "agent",
     resend: "safe",
     perBoard: false,
-    summary: "Every ticket waiting in the queue, in queue order",
+    summary: "The caller's tickets waiting in the queue, or every owner's with owner=all, in queue order",
   },
   {
     id: "removeTicket",

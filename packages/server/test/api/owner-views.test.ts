@@ -108,7 +108,7 @@ describe("POST /slots/:id/power/verify", () => {
 });
 
 describe("the queue", () => {
-  it("lists waiting tickets in queue order, and lets the owner remove any of them", async () => {
+  it("lists the waiting tickets in queue order, every owner's for the owner only, and lets the owner remove any", async () => {
     const { call, addBoard, events } = await apiSetup();
     addBoard({ id: "c6-aaaaaa" });
     await call("POST", "/leases", { body: C6 });
@@ -116,12 +116,21 @@ describe("the queue", () => {
     const carol = idOf((await call("POST", "/leases", { as: "carol", body: C6 })).body);
     expect(types(events).filter((type) => type === "ticket.queued")).toHaveLength(2);
 
-    const listed = TicketListSchema.parse((await call("GET", "/tickets", { as: "owner" })).body).tickets;
+    const listed = TicketListSchema.parse((await call("GET", "/tickets?owner=all", { as: "owner" })).body).tickets;
     expect(listed.map((ticket) => [ticket.id, ticket.owner.name, ticket.position])).toEqual([
       [bob, "bob", 1],
       [carol, "carol", 2],
     ]);
-    expect(errorOf((await call("GET", "/tickets")).body).code).toBe("forbidden");
+    // Without owner=all, every caller gets its own tickets only, the owner too; owner=all is the owner's alone.
+    expect(TicketListSchema.parse((await call("GET", "/tickets", { as: "owner" })).body).tickets).toEqual([]);
+    const own = TicketListSchema.parse((await call("GET", "/tickets?owner=me", { as: "carol" })).body).tickets;
+    expect(own.map((ticket) => [ticket.id, ticket.position])).toEqual([[carol, 2]]);
+    expect(TicketListSchema.parse((await call("GET", "/tickets")).body).tickets).toEqual([]);
+    expect(errorOf((await call("GET", "/tickets?owner=all", { as: "carol" })).body)).toMatchObject({
+      code: "forbidden",
+      message: "Only the farm owner can list every owner's tickets (owner=all).",
+    });
+    expect(errorOf((await call("GET", "/tickets?owner=bob", { as: "carol" })).body).code).toBe("invalid_request");
     expect(errorOf((await call("POST", `/tickets/${bob}/remove`)).body).code).toBe("forbidden");
 
     const removed = TicketSchema.parse((await call("POST", `/tickets/${bob}/remove`, { as: "owner" })).body);
@@ -132,7 +141,7 @@ describe("the queue", () => {
       code: "ticket_cancelled",
       reason: "owner",
     });
-    const left = TicketListSchema.parse((await call("GET", "/tickets", { as: "owner" })).body).tickets;
+    const left = TicketListSchema.parse((await call("GET", "/tickets?owner=all", { as: "owner" })).body).tickets;
     expect(left.map((ticket) => [ticket.id, ticket.position])).toEqual([[carol, 1]]);
     expect(errorOf((await call("POST", "/tickets/ticket_nope/remove", { as: "owner" })).body).code).toBe("not_found");
   });

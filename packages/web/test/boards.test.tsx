@@ -233,7 +233,8 @@ const HISTORY: BoardLeaseHistoryEntry = {
   endReason: "revoked_by_user",
 };
 
-type Request = { method: string; path: string; body: unknown };
+/** A request the web UI sent: `path` without the query, which `search` holds when there is one (`?owner=all`). */
+type Request = { method: string; path: string; search?: string; body: unknown };
 
 function defaultSettings(boardId: string): BoardSettings {
   return {
@@ -277,7 +278,7 @@ function fakeFarm() {
     const url = new URL(String(input), "http://boardyard.local");
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    state.requests.push({ method, path: url.pathname, body });
+    state.requests.push({ method, path: url.pathname, ...(url.search === "" ? {} : { search: url.search }), body });
     const path = url.pathname;
     if (path === "/api/v1/first-run") return json(200, { needed: false });
     if (path === "/api/v1/auth/get-session") {
@@ -317,7 +318,10 @@ function fakeFarm() {
       return json(200, found);
     }
     if (path === "/api/v1/slots") return json(200, { slots: state.slots });
-    if (path === "/api/v1/tickets") return json(200, { tickets: [TICKET] });
+    // As the server answers: every owner's queue only with owner=all, else the owner's own tickets, here none.
+    if (path === "/api/v1/tickets") {
+      return json(200, { tickets: url.searchParams.get("owner") === "all" ? [TICKET] : [] });
+    }
     if (path === "/api/v1/leases") return json(200, { leases: [ENDED_LEASE, LONG_LEASE] });
     const detail = /^\/api\/v1\/boards\/([^/]+)$/.exec(path);
     if (detail) {
@@ -1025,6 +1029,16 @@ describe("the Settings view's host health", () => {
     expect(describeVersionCheck({ latestVersion: "0.4.0", versionCheckedAt: NOW })).toMatch(
       /^The newest release is 0\.4\.0 \(checked .+\)\.$/,
     );
+  });
+});
+
+describe("the Queue view", () => {
+  it("asks for every owner's tickets with owner=all, since GET /tickets alone answers the owner's own", async () => {
+    const page = await render("/queue");
+    const asked = () => page.farm.state.requests.filter((each) => each.path === "/api/v1/tickets");
+    await until(() => asked().length > 0);
+    expect(asked().map((each) => each.search)).toEqual(asked().map(() => "?owner=all"));
+    await until(() => page.container.textContent?.includes("ci-runner") === true);
   });
 });
 

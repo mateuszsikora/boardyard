@@ -55,13 +55,7 @@ const SURFACES: Readonly<Record<string, Surfaces>> = {
     mcp: ["get_board"],
   },
   createLease: { cli: ["acquire", "run", "exec"], mcp: ["acquire"] },
-  listLeases: {
-    cli: {
-      excluded:
-        "No command lists leases: by acquire prints the lease ID, and by run and by exec hold theirs from grant to release. An agent that lost an ID uses by mcp's list_my_leases.",
-    },
-    mcp: ["list_my_leases"],
-  },
+  listLeases: { cli: ["leases"], mcp: ["list_my_leases"] },
   getLease: {
     cli: {
       excluded:
@@ -95,6 +89,13 @@ const SURFACES: Readonly<Record<string, Surfaces>> = {
     mcp: {
       excluded:
         "No tool cancels a ticket: acquire cancels its own only when its call is cancelled, and a ticket it returned stays queued until wait_ticket gets its lease, by mcp exits, or the agent calls no tool for the request's idleTimeout.",
+    },
+  },
+  listTickets: {
+    cli: ["leases"],
+    mcp: {
+      excluded:
+        "A ticket of by mcp lives in its session: acquire returns its ID, wait_ticket follows it, and by mcp cancels it on exit, so a restarted server has none to find again.",
     },
   },
   listEvents: {

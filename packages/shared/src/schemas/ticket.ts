@@ -50,6 +50,17 @@ export const TicketSchema = z
   .meta({ id: "Ticket" });
 export type Ticket = z.infer<typeof TicketSchema>;
 
+/** Query of `GET /tickets`: whose waiting tickets to list. */
+export const TicketListQuerySchema = z
+  .strictObject({
+    owner: z
+      .enum(["me", "all"])
+      .optional()
+      .describe("me (the default): only the caller's own tickets. all: every owner's, for the farm owner only."),
+  })
+  .meta({ id: "TicketListQuery" });
+export type TicketListQuery = z.infer<typeof TicketListQuerySchema>;
+
 /** Response of `GET /tickets`. */
 export const TicketListSchema = z
   .object({ tickets: z.array(TicketSchema).describe("Tickets waiting in the queue, first in line first.") })

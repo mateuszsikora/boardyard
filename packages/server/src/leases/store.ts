@@ -189,12 +189,17 @@ export function ticketSelectors(q: Queryable, ticketId: string): Selector[] {
     .map((row) => row.selector);
 }
 
-/** Tickets that hold a place in the queue, oldest first. */
-export function queuedTickets(q: Queryable): TicketRow[] {
+/** Tickets that hold a place in the queue, oldest first; only those of `owner` when given. */
+export function queuedTickets(q: Queryable, owner?: Owner): TicketRow[] {
   return q
     .select()
     .from(ticket)
-    .where(inArray(ticket.state, [...QUEUED_STATES]))
+    .where(
+      and(
+        inArray(ticket.state, [...QUEUED_STATES]),
+        owner === undefined ? undefined : and(eq(ticket.ownerKind, owner.kind), eq(ticket.ownerName, owner.name)),
+      ),
+    )
     .orderBy(asc(ticket.queueOrder))
     .all();
 }

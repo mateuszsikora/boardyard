@@ -5,6 +5,7 @@
 import {
   type Board,
   type BoardyardError,
+  LABEL_UNSAFE_CLASS,
   type LogEntry,
   type LogRead,
   type NoMatchingBoardDetails,
@@ -159,6 +160,16 @@ export function chipOf(board: Pick<Board, "chip" | "family" | "hardware">): stri
   const chip = board.chip ?? board.family;
   const revision = board.hardware?.revision ?? null;
   return revision === null ? chip : `${chip} ${revision}`;
+}
+
+const UNSAFE = new RegExp(`[${LABEL_UNSAFE_CLASS}]`, "g");
+
+/**
+ * A label for a table, with what labels may no longer contain (a newline, an escape, …) shown as `?`: a label
+ * stored before the server refused them cannot add a row or reach the terminal.
+ */
+export function printable(text: string): string {
+  return text.replace(UNSAFE, "?");
 }
 
 /** Pads the columns of `rows` (the first is the header) to a table, two spaces apart. */

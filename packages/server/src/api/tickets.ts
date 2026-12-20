@@ -1,9 +1,15 @@
-// The agent's ticket routes (docs/spec.md, "API"; plan U11, plan R5, plan KTD11): read a ticket, heartbeat it,
-// leave the queue. Each answers the whole `Ticket`, whose `position` and `heartbeatExpiresAt` say where it stands
-// and `leaseId` what it was granted. And the owner's queue (plan U25): every waiting ticket, and removing any of
-// them. Documented in docs/features/api-technical.md.
+// The agent's ticket routes (docs/spec.md, "API"; plan U11, plan R5, plan KTD11): list its waiting tickets, read a
+// ticket, heartbeat it, leave the queue. Each answers the whole `Ticket`, whose `position` and `heartbeatExpiresAt`
+// say where it stands and `leaseId` what it was granted. And the owner's queue (plan U25): every waiting ticket
+// (`owner=all`), and removing any of them. Documented in docs/features/api-technical.md.
 
-import { TicketIdSchema, TicketListSchema, TicketSchema } from "@boardyard/shared";
+import {
+  BoardyardError,
+  TicketIdSchema,
+  TicketListQuerySchema,
+  TicketListSchema,
+  TicketSchema,
+} from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
@@ -33,7 +39,13 @@ const cancelTicket = defineRoute("cancelTicket", {
 });
 
 const listTickets = defineRoute("listTickets", {
-  responses: { 200: json(TicketListSchema, "Every ticket waiting in the queue, first in line first.") },
+  request: { query: TicketListQuerySchema },
+  responses: {
+    200: json(
+      TicketListSchema,
+      "The caller's tickets waiting in the queue, or every owner's with owner=all, first in line first. Not a heartbeat.",
+    ),
+  },
 });
 
 const removeTicket = defineRoute("removeTicket", {
@@ -54,7 +66,18 @@ export function registerTicketRoutes(app: OpenAPIHono<AppEnv>, services: () => S
     c.json(services().engine.cancelTicket(callerOf(c).owner, c.req.valid("param").id), 200),
   );
 
-  app.openapi(listTickets, (c) => c.json({ tickets: services().engine.listQueuedTickets() }, 200));
+  app.openapi(listTickets, (c) => {
+    const { owner } = c.req.valid("query");
+    const caller = callerOf(c);
+    // Every owner's queue is the farm owner's view (the Queue page, plan U25); an agent sees its own tickets only.
+    if (owner === "all" && !caller.scopes.has("owner")) {
+      throw new BoardyardError("forbidden", {
+        message: "Only the farm owner can list every owner's tickets (owner=all).",
+        hint: "Leave owner out, or send owner=me, to list this token's own tickets.",
+      });
+    }
+    return c.json({ tickets: services().engine.listQueuedTickets(owner === "all" ? undefined : caller.owner) }, 200);
+  });
 
   app.openapi(removeTicket, (c) => c.json(services().engine.removeTicket(c.req.valid("param").id, "owner"), 200));
 }

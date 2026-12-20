@@ -334,15 +334,10 @@ export class Client {
    * address to use instead, since a farm behind a proxy that redirects (http to https) is reached at that address.
    */
   #redirected(status: number, location: string, url: URL): BoardyardError {
-    let target: string;
-    try {
-      target = new URL(location, url).origin;
-    } catch {
-      target = location;
-    }
+    const target = redirectedServer(this.server, url, location);
     return new BoardyardError("server_unreachable", {
       message: `The server at ${this.server.origin} answered ${url.pathname} with a redirect (HTTP ${status}) to ${location}.`,
-      hint: `by does not follow redirects: set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target}.`,
+      hint: `by does not follow redirects. Ask the user to set the server address (--server, BOARDYARD_SERVER, or server in ${CONFIG_SHOWN}) to ${target} if that is their farm; do not change it yourself.`,
       retryable: false,
       status,
     });
@@ -358,6 +353,7 @@ export class Client {
     if (signal === this.#signal || (reason as { name?: string })?.name !== "TimeoutError") return reason;
     return new BoardyardError("server_timeout", {
       message: `The server at ${this.server.origin} did not answer ${url.pathname} in time.`,
+      hint: "The server may have done it anyway. Run by release LEASE (the MCP tool release) again to end the lease now; a lease left behind also ends on its own after its idle timeout, and a ticket once nothing heartbeats it.",
       cause: reason,
     });
   }
@@ -479,6 +475,24 @@ export class Client {
       },
     };
   }
+}
+
+/**
+ * The server address a redirect of `url` to `location` points to: `location` without the part of `url` below the
+ * server's address, so a server behind a path prefix keeps it (`https://host/boardyard`); the origin alone when the
+ * redirect's path does not end in that part, and `location` as it is when it is no URL.
+ */
+export function redirectedServer(server: URL, url: URL, location: string): string {
+  let resolved: URL;
+  try {
+    resolved = new URL(location, url);
+  } catch {
+    return location;
+  }
+  const below = url.pathname.startsWith(server.pathname) ? url.pathname.slice(server.pathname.length) : null;
+  if (below === null || !resolved.pathname.endsWith(below)) return resolved.origin;
+  const prefix = resolved.pathname.slice(0, resolved.pathname.length - below.length);
+  return prefix === "/" ? resolved.origin : `${resolved.origin}${prefix}`;
 }
 
 /** `300 s`, or `1.5 s` for a test's short deadline. */

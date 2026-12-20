@@ -40,7 +40,7 @@ hint: Run: by login (an agent asks its user to). In CI, set BOARDYARD_TOKEN to a
 
 A token the server does not accept (revoked, expired, replaced by a new sign-in, or mistyped) gets the server's `unauthorized` message, `The token was not accepted: it is unknown, revoked or expired, or not sent as Bearer.`, and exits 1. When the token came from the config file, the hint is `The token in ~/.config/boardyard/config.toml was not accepted (revoked, expired or replaced). Run: by login`; for one from `--token` or `BOARDYARD_TOKEN` it stays the server's, and a new token comes from the owner ([authentication](auth-user.md#agent-tokens)).
 
-`by` does not follow HTTP redirects. When a proxy in front of the farm redirects (for example from `http://` to `https://`), `by` exits 1 with `server_unreachable`, `The server at <address> answered <path> with a redirect (HTTP <status>) to <location>.`, and the hint names the address to set as the server instead.
+`by` does not follow HTTP redirects. When a proxy in front of the farm redirects (for example from `http://` to `https://`), `by` exits 1 with `server_unreachable`, `The server at <address> answered <path> with a redirect (HTTP <status>) to <location>.`, and the hint names the address the redirect points to (with the server's path prefix, if it has one). Set it as the server yourself if it is your farm; an agent is told to ask you.
 
 ### Which farm a token belongs to
 

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { type BoardyardError, VersionResponseSchema } from "@boardyard/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { Client, type ClientOptions } from "../src/client.ts";
+import { Client, type ClientOptions, redirectedServer } from "../src/client.ts";
 import { httpFetch } from "../src/http.ts";
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: Buffer };
@@ -193,9 +193,20 @@ describe("Client's wait for an answer (issue #160)", () => {
       `The server at ${farm.url.origin} answered /api/version with a redirect (HTTP 308) to https://farm.example/api/version.`,
     );
     expect(error.hint).toBe(
-      "by does not follow redirects: set the server address (--server, BOARDYARD_SERVER, or server in ~/.config/boardyard/config.toml) to https://farm.example.",
+      "by does not follow redirects. Ask the user to set the server address (--server, BOARDYARD_SERVER, or server in ~/.config/boardyard/config.toml) to https://farm.example if that is their farm; do not change it yourself.",
     );
     expect(tries.count).toBe(1);
     expect(farm.seen).toHaveLength(1);
+  });
+
+  it("keeps the server's path prefix in the address a redirect points to", () => {
+    const server = new URL("http://host/boardyard/");
+    const url = new URL("http://host/boardyard/api/version");
+    expect(redirectedServer(server, url, "https://host/boardyard/api/version")).toBe("https://host/boardyard/");
+    expect(redirectedServer(server, url, "/elsewhere")).toBe("http://host");
+    expect(
+      redirectedServer(new URL("http://host/"), new URL("http://host/api/version"), "https://farm/api/version"),
+    ).toBe("https://farm");
+    expect(redirectedServer(server, url, "http://[bad")).toBe("http://[bad");
   });
 });

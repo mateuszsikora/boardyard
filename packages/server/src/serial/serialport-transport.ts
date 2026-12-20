@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { autoDetect } from "@serialport/bindings-cpp";
+import { type LineHelper, startLineHelper } from "./line-helper.ts";
 import type { ReaderEvent, ReaderRequest } from "./read-worker.ts";
 import type {
   LineState,
@@ -146,17 +147,35 @@ class TtyReader {
 
 const reader = new TtyReader();
 
+/** What tests change in a transport: the read wait, and the line setting of the bindings and of the helper. */
+export type SerialportTuning = {
+  /** The wait after a read that returned bytes; default READ_COALESCE_MS. */
+  coalesceMs?: number;
+  /** Stands in for the bindings' `set` of DTR and RTS. */
+  bindingSet?: (lines: LineState) => Promise<void>;
+  /** The interpreter of the DTR/RTS helper (line-helper.ts); default `python3`. */
+  python?: string;
+};
+
 /**
  * Opens `options.path` at `options.baud`, 8N1, no flow control, no hang-up on close, and starts reading it.
- * `tuning.coalesceMs` (default READ_COALESCE_MS) is the wait after a read that returned bytes; tests lengthen it.
+ * `tuning` is for tests (SerialportTuning).
  */
 export async function openSerialportTransport(
   options: TransportOpenOptions,
   handlers: TransportHandlers,
-  tuning: { coalesceMs?: number } = {},
+  tuning: SerialportTuning = {},
 ): Promise<SerialTransport> {
   const port = await autoDetect().open({ path: options.path, baudRate: options.baud, hupcl: false });
-  return new SerialportTransport(options.path, port, handlers, tuning.coalesceMs ?? READ_COALESCE_MS);
+  return new SerialportTransport(options.path, port, handlers, tuning);
+}
+
+/**
+ * The bindings' `set` failed with EOPNOTSUPP: it clears the break (TIOCCBRK) before it sets the lines, and the tty's
+ * driver offers no break (`cdc_acm` on a CH9102), so the lines were not changed.
+ */
+function refusesBreak(error: unknown): error is Error {
+  return error instanceof Error && error.message.includes("Operation not supported");
 }
 
 class SerialportTransport implements SerialTransport {
@@ -169,14 +188,26 @@ class SerialportTransport implements SerialTransport {
   #closing: Promise<void> | undefined;
   /** The last rate change, so changes run one after another. */
   #changing: Promise<void> = Promise.resolve();
+  readonly #bindingSet: (lines: LineState) => Promise<void>;
+  readonly #python: string | undefined;
+  /** The last change of the lines, so changes run one after another. */
+  #linesChanging: Promise<void> = Promise.resolve();
+  /** The bindings' refusal of the lines (`refusesBreak`); from then on the lines go through the DTR/RTS helper. */
+  #breakRefusal: Error | null = null;
+  /** The DTR/RTS helper, started at the first refusal and again when it exited while the port stayed open. */
+  #lineHelper: Promise<LineHelper> | null = null;
+  /** The loss of the tty, while `#lost` ends the helper; a helper start that fails meanwhile reports it. */
+  #loss: Error | null = null;
 
-  constructor(path: string, port: BindingPort, handlers: TransportHandlers, coalesceMs: number) {
+  constructor(path: string, port: BindingPort, handlers: TransportHandlers, tuning: SerialportTuning) {
     this.path = path;
     this.#port = port;
     this.#handlers = handlers;
+    this.#bindingSet = tuning.bindingSet ?? ((lines) => port.set({ dtr: lines.dtr, rts: lines.rts }));
+    this.#python = tuning.python;
     const fd = port.fd;
     if (typeof fd !== "number") throw new Error(`${path} opened without a descriptor.`);
-    this.#reader = reader.start(fd, coalesceMs, {
+    this.#reader = reader.start(fd, tuning.coalesceMs ?? READ_COALESCE_MS, {
       data: (chunk) => {
         if (!this.#closed) this.#handlers.data(chunk);
       },
@@ -269,8 +300,78 @@ class SerialportTransport implements SerialTransport {
     return change;
   }
 
+  /**
+   * Sets both lines through the bindings, or, once they refused because the tty offers no break, through the DTR/RTS
+   * helper, which this port then keeps until it closes. Changes run one after another, in the order they were asked.
+   */
   setLines(lines: LineState): Promise<void> {
-    return this.#port.set({ dtr: lines.dtr, rts: lines.rts });
+    const change = this.#linesChanging.then(() => this.#setLines(lines));
+    this.#linesChanging = change.catch(() => {});
+    return change;
+  }
+
+  async #setLines(lines: LineState): Promise<void> {
+    if (this.#breakRefusal === null) {
+      try {
+        await this.#bindingSet(lines);
+        return;
+      } catch (error) {
+        if (!refusesBreak(error)) throw error;
+        this.#breakRefusal ??= error;
+      }
+    }
+    const helper = await this.#runningLineHelper();
+    try {
+      await helper.set(lines);
+    } catch (error) {
+      // A helper that died with the change in flight: the change goes to the next one.
+      if (helper.running) throw error;
+      await (await this.#runningLineHelper()).set(lines);
+    }
+  }
+
+  /** The helper that sets the lines: started the first time, and again when the last one exited (killed, crashed). */
+  async #runningLineHelper(): Promise<LineHelper> {
+    // Never a helper after a loss: it would keep a copy of the descriptor, and the tty's lock, with nothing to end it.
+    if (this.#closed || this.#closing !== undefined || this.#loss !== null) throw new Error("The tty is closed.");
+    if (this.#lineHelper !== null) {
+      // Changes run one at a time (`setLines`), so no other change replaces the helper while this one waits for it.
+      const helper = await this.#lineHelper;
+      if (helper.running) return helper;
+    }
+    this.#lineHelper = this.#startLineHelper();
+    return this.#lineHelper;
+  }
+
+  /** Starts the helper with the reader held, since the spawn can leave the descriptor blocking until it is up. */
+  #startLineHelper(): Promise<LineHelper> {
+    return this.#withDescriptor(async (fd) => {
+      await reader.hold(this.#reader, false);
+      try {
+        return await startLineHelper(fd, { python: this.#python });
+      } catch (error) {
+        this.#lineHelper = null;
+        // The descriptor may still be blocking: stop reading and close it while the reader still holds it, as the
+        // purge does. Not through close(), which may be running already and waiting for this start.
+        await reader.stop(this.#reader);
+        if (this.#port.isOpen) await this.#port.close().catch(() => {});
+        this.#closing ??= Promise.resolve();
+        this.#finish(this.#loss);
+        throw new Error(
+          `DTR and RTS cannot be set on ${this.path}: its driver refuses the break ioctl the serial bindings send ` +
+            `first (${this.#breakRefusal?.message}), and the helper that sets the lines without it failed: ` +
+            (error as Error).message,
+        );
+      } finally {
+        reader.resume(this.#reader, false);
+      }
+    });
+  }
+
+  /** Ends the DTR/RTS helper, which holds a copy of the descriptor, so closing the port really closes the tty. */
+  async #stopLineHelper(): Promise<void> {
+    const helper = await this.#lineHelper?.catch(() => null);
+    await helper?.close();
   }
 
   setReadCoalescing(enabled: boolean): void {
@@ -281,8 +382,8 @@ class SerialportTransport implements SerialTransport {
     if (this.#closing === undefined) {
       // The kernel drops what the tty holds when the descriptor closes: the reader reads it first, and closing waits
       // until nothing reads the descriptor any more.
-      this.#closing = reader
-        .stop(this.#reader)
+      this.#closing = this.#stopLineHelper()
+        .then(() => reader.stop(this.#reader))
         .then(() => (this.#port.isOpen ? this.#port.close() : undefined))
         .then(() => this.#finish(null));
     }
@@ -290,7 +391,10 @@ class SerialportTransport implements SerialTransport {
   }
 
   async #lost(error: Error): Promise<void> {
-    // A tty that fails while closing is the close's to report.
+    // A tty that fails while closing is the close's to report, also when close() starts while the helper ends.
+    if (this.#closing !== undefined) return;
+    this.#loss = error;
+    await this.#stopLineHelper();
     if (this.#closing !== undefined) return;
     if (this.#port.isOpen) await this.#port.close().catch(() => {});
     this.#finish(error);

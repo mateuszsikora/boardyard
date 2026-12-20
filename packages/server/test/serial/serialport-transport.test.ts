@@ -9,14 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openSerialportTransport } from "../../src/serial/serialport-transport.ts";
+import { openSerialportTransport, type SerialportTuning } from "../../src/serial/serialport-transport.ts";
 import type { SerialTransport } from "../../src/serial/transport.ts";
+import { lineHelperStandIn } from "./line-helper-stand-in.ts";
 
 /** Long enough that a test sees the wait without racing it. */
 const COALESCE_MS = 400;
 
 // Opens a pty, prints the slave's name, then writes every line it reads on stdin (without the newline) to the master.
 // `FLOOD <n>` writes n bytes instead, which blocks while nobody reads the slave, and then prints the wall time.
+// `HANGUP` closes the master, which the transport sees as a lost tty.
 const KEEPER = `
 import os, pty, sys, time, tty
 master, slave = pty.openpty()
@@ -29,16 +31,23 @@ for line in sys.stdin:
         while data:
             data = data[os.write(master, data):]
         print("flooded", time.time(), flush=True)
+    elif line == "HANGUP":
+        os.close(master)
     else:
         os.write(master, line.encode())
 `;
+
+/** Bindings whose `set` fails as on a tty that offers no break (`cdc_acm` on a CH9102). */
+const refuseBreak = async () => {
+  throw new Error("Error: Operation not supported, cannot set");
+};
 
 const stops: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
 });
 
-async function setup(coalesceMs = COALESCE_MS) {
+async function setup(coalesceMs = COALESCE_MS, tuning: Omit<SerialportTuning, "coalesceMs"> = {}) {
   const keeper = spawn("python3", ["-I", "-S", "-c", KEEPER]);
   const exited = once(keeper, "close");
   stops.push(async () => {
@@ -59,7 +68,7 @@ async function setup(coalesceMs = COALESCE_MS) {
       },
       closed: (error) => closed.push(error),
     },
-    { coalesceMs },
+    { coalesceMs, ...tuning },
   );
   // Closed before the keeper (stops run in reverse), so the teardown is a normal close and not a lost device.
   stops.push(() => transport.close());
@@ -166,6 +175,99 @@ describe.skipIf(process.platform === "win32")("openSerialportTransport", () => {
     expect(flooded).toBeLessThan(busyUntil);
     await vi.waitFor(() => expect(received.join("").length).toBe(bytes), { timeout: 5000 });
   });
+  it("sets the lines through the helper once the bindings refuse the break, reads on, and ends it at close", async () => {
+    const helper = lineHelperStandIn();
+    let bindingCalls = 0;
+    const { transport, received, closed, board } = await setup(COALESCE_MS, {
+      bindingSet: () => {
+        bindingCalls++;
+        return refuseBreak();
+      },
+      python: helper.python,
+    });
+    await transport.setLines({ dtr: false, rts: false });
+    await transport.setLines({ dtr: false, rts: true });
+    expect(bindingCalls).toBe(1);
+    expect(helper.received()).toEqual(["0 0", "0 1"]);
+    board("a");
+    await vi.waitFor(() => expect(received).toEqual(["a"]));
+    await transport.close();
+    expect(closed).toEqual([null]);
+    expect(() => process.kill(helper.pid(), 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  });
+
+  it("starts the helper once for changes asked one after another without waiting, and keeps their order", async () => {
+    const helper = lineHelperStandIn();
+    const { transport } = await setup(COALESCE_MS, { bindingSet: refuseBreak, python: helper.python });
+    await Promise.all([
+      transport.setLines({ dtr: false, rts: true }),
+      transport.setLines({ dtr: true, rts: false }),
+      transport.setLines({ dtr: false, rts: false }),
+    ]);
+    expect(helper.starts()).toBe(1);
+    expect(helper.received()).toEqual(["0 1", "1 0", "0 0"]);
+  });
+
+  it("starts the helper again when it died while the port stayed open", async () => {
+    const helper = lineHelperStandIn();
+    const { transport, closed } = await setup(COALESCE_MS, { bindingSet: refuseBreak, python: helper.python });
+    await transport.setLines({ dtr: false, rts: false });
+    process.kill(helper.pid(), "SIGKILL");
+    await transport.setLines({ dtr: false, rts: true });
+    expect(helper.starts()).toBe(2);
+    expect(helper.received()).toEqual(["0 0", "0 1"]);
+    expect(closed).toEqual([]);
+  });
+
+  it("ends the helper when the tty is lost, and reports the loss", async () => {
+    const helper = lineHelperStandIn();
+    const { transport, closed, board } = await setup(COALESCE_MS, { bindingSet: refuseBreak, python: helper.python });
+    await transport.setLines({ dtr: false, rts: false });
+    board("HANGUP");
+    await vi.waitFor(() => expect(closed).toHaveLength(1), { timeout: 3000 });
+    expect(closed[0]).toBeInstanceOf(Error);
+    expect(() => process.kill(helper.pid(), 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  });
+
+  it("closes once when close() runs during a helper start that fails", async () => {
+    const helper = lineHelperStandIn("ok", { failStart: true });
+    const { transport, closed } = await setup(COALESCE_MS, { bindingSet: refuseBreak, python: helper.python });
+    const change = transport.setLines({ dtr: false, rts: false }).then(
+      () => "set",
+      (error: Error) => error.message,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await transport.close();
+    expect(await change).toMatch(/^DTR and RTS cannot be set on /);
+    expect(closed).toEqual([null]);
+  });
+
+  it("reports any other refusal of the bindings as it is, without the helper", async () => {
+    const helper = lineHelperStandIn();
+    const { transport, closed } = await setup(COALESCE_MS, {
+      bindingSet: async () => {
+        throw new Error("Error: Input/output error, cannot set");
+      },
+      python: helper.python,
+    });
+    await expect(transport.setLines({ dtr: false, rts: false })).rejects.toThrow(
+      "Error: Input/output error, cannot set",
+    );
+    expect(helper.received()).toEqual([]);
+    expect(closed).toEqual([]);
+  });
+
+  it("closes the port when the helper cannot start, and says why", async () => {
+    const { transport, closed } = await setup(COALESCE_MS, {
+      bindingSet: refuseBreak,
+      python: "/nonexistent/python3",
+    });
+    await expect(transport.setLines({ dtr: false, rts: false })).rejects.toThrow(
+      /^DTR and RTS cannot be set on \S+: its driver refuses the break ioctl the serial bindings send first \(Error: Operation not supported, cannot set\), and the helper that sets the lines without it failed: /,
+    );
+    await vi.waitFor(() => expect(closed).toEqual([null]));
+  });
+
   it("lets the process exit by itself once its last tty hung up", async () => {
     // A process of its own, since this one keeps running: it opens a pty, the keeper closes the master (a hang-up),
     // and once the transport reported the lost tty nothing may keep the process alive, not the reader thread either.

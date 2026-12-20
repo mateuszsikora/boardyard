@@ -240,7 +240,7 @@ type SelectorValues = {
   until?: string | undefined;
 };
 
-/** How long `acquire` and `run` wait in the queue without `--wait`, or with `--wait` alone (docs/spec.md). */
+/** How long `acquire`, `run` and `exec` wait in the queue without `--wait`, or with `--wait` alone (docs/spec.md). */
 export const DEFAULT_WAIT_SECONDS = 600;
 
 /**

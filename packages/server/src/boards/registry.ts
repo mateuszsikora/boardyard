@@ -72,6 +72,11 @@ export interface BoardPresence {
    * `capabilities.power` only then. Absent: it cannot.
    */
   switchesPorts?(): boolean;
+  /**
+   * Whether `slotId` is a slot now: a port of a hub the device source reports plugged in, which leads to no hub.
+   * Absent: every recorded slot counts.
+   */
+  hasSlot?(slotId: string): boolean;
 }
 
 export type BoardRegistryOptions = {
@@ -199,6 +204,8 @@ export class BoardRegistry implements BoardPresence {
   readonly #graceMs: number;
   /** Every device the registry follows, by its key. */
   readonly #devices = new Map<string, Tracked>();
+  /** The slot IDs of each hub the device source reports plugged in now, by hub path. */
+  readonly #hubs = new Map<string, ReadonlySet<string>>();
   /** The present interfaces of each board. */
   readonly #interfaces = new Map<string, Map<InterfaceType, SerialDevice>>();
   // A native interface may change its USB identity when a leased ESP boots CDC firmware.
@@ -253,6 +260,11 @@ export class BoardRegistry implements BoardPresence {
     return this.#switchesPorts;
   }
 
+  hasSlot(slotId: string): boolean {
+    for (const slots of this.#hubs.values()) if (slots.has(slotId)) return true;
+    return false;
+  }
+
   isPresent(boardId: string): boolean {
     return (
       (this.#interfaces.get(boardId)?.size ?? 0) > 0 ||
@@ -286,6 +298,7 @@ export class BoardRegistry implements BoardPresence {
     try {
       switch (event.type) {
         case "hub-added": {
+          this.#hubs.set(event.hub.path, new Set(event.hub.slots.map((each) => each.id)));
           const { replaced } = recordHub(this.#repo, event.hub, this.#clock.now());
           if (replaced !== null) {
             this.#logger.warn(
@@ -296,6 +309,7 @@ export class BoardRegistry implements BoardPresence {
           return;
         }
         case "hub-removed":
+          this.#hubs.delete(event.hub.path);
           return;
         case "added":
           this.#added(event.device);

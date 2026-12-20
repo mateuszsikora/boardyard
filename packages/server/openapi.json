@@ -6293,7 +6293,7 @@
             "items": {
               "$ref": "#/components/schemas/Slot"
             },
-            "description": "Every slot the farm has recorded, by hub path, then port."
+            "description": "Every slot the farm has recorded that is a slot now, by hub path, then port."
           }
         },
         "required": [
@@ -9182,11 +9182,11 @@
     "/api/v1/slots": {
       "get": {
         "operationId": "listSlots",
-        "summary": "Every hub slot the farm has recorded, empty ones included, with its power and the board in it",
+        "summary": "Every slot of the hubs plugged in now, empty ones included, with its power and the board in it",
         "x-boardyard-scope": "owner",
         "responses": {
           "200": {
-            "description": "Every recorded slot by hub path, then port, with the board present in it now.",
+            "description": "Every recorded slot that is a slot now, by hub path, then port, with the board present in it now.",
             "content": {
               "application/json": {
                 "schema": {

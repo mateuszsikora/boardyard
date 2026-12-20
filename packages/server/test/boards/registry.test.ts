@@ -1,10 +1,17 @@
-import type { Board, BoardStatus, FarmEvent } from "@boardyard/shared";
+import { type Board, type BoardStatus, ErrorBodySchema, type FarmEvent, SlotListSchema } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { boardIdFor, REENUMERATION_GRACE_MS } from "../../src/boards/identity.ts";
 import { BoardRegistry, PROBE_TIMEOUT_MS, REFRESH_TIMEOUT_MS } from "../../src/boards/registry.ts";
 import { updateBoardSettings } from "../../src/boards/settings.ts";
-import { board, boardInterface, boardSettings, event, lease as leaseTable } from "../../src/db/schema.ts";
+import {
+  board,
+  boardInterface,
+  boardSettings,
+  event,
+  lease as leaseTable,
+  slot as slotTable,
+} from "../../src/db/schema.ts";
 import { FakeDeviceSource, type FakePlug } from "../../src/devices/fake-source.ts";
 import type { Driver, DriverCall, DriverTarget, ProbedHardware, ProbeResult } from "../../src/drivers/contract.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
@@ -864,6 +871,57 @@ describe("GET /boards", () => {
     const after = (await list()).find((b) => b.id === esp?.id);
     expect(after).toMatchObject({ status: "offline", power: null });
     expect(after?.interfaces[0]).toMatchObject({ present: false, tty: null });
+  });
+});
+
+describe("GET /slots", () => {
+  it("lists only what is a slot now: a hub moved to another socket shows once, a port leading to a hub not at all", async () => {
+    const devices = FakeDeviceSource.uh720();
+    const fake = new FakeDriver().answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
+    fake.answer("1-3.1.3", { chip: "esp32c6", mac: C6_MAC });
+    devices.plug(cp2102());
+    const { server } = await startTestServer({ devices, drivers: [fake] });
+    await server.boards.settled();
+    const slots = async () =>
+      SlotListSchema.parse(await (await fetch(`${server.url}/api/v1/slots`)).json()).slots.map((each) => [
+        each.id,
+        each.boardId,
+      ]);
+    const before = await slots();
+    expect(before.map(([id]) => id)).toEqual(["1-2:2", "1-2:3", "1-2:4", "1-2.1:1", "1-2.1:2", "1-2.1:3", "1-2.1:4"]);
+    const boardId = before.find(([id]) => id === "1-2.1:3")?.[1];
+    expect(boardId).toMatch(/^c6-/);
+
+    devices.unplug("1-2");
+    devices.unplug("2-2");
+    expect(await slots()).toEqual([]);
+    devices.addHub({ path: "1-3", vid: "0bda", pid: "5411", ports: 4, speed: 480, twin: "2-3" });
+    devices.addHub({ path: "2-3", vid: "0bda", pid: "0411", ports: 4, speed: 5000, twin: "1-3" });
+    devices.addHub({ path: "1-3.1", vid: "0bda", pid: "5411", ports: 4, speed: 480, twin: "2-3.1" });
+    devices.addHub({ path: "2-3.1", vid: "0bda", pid: "0411", ports: 4, speed: 5000, twin: "1-3.1" });
+    devices.plug(cp2102({ usbPath: "1-3.1.3" }));
+    await server.boards.settled();
+
+    // 1-3 came alone first, so 1-3:1 was recorded as a slot before 1-3.1 appeared in it; it leads to a hub now.
+    expect(server.repo.db.select().from(slotTable).where(eq(slotTable.id, "1-3:1")).get()).toBeDefined();
+    expect(await slots()).toEqual([
+      ["1-3:2", null],
+      ["1-3:3", null],
+      ["1-3:4", null],
+      ["1-3.1:1", null],
+      ["1-3.1:2", null],
+      ["1-3.1:3", boardId],
+      ["1-3.1:4", null],
+    ]);
+    // A slot that is not listed is not a slot to check the power of again.
+    for (const old of ["1-2.1:3", "1-3:1"]) {
+      const res = await fetch(`${server.url}/api/v1/slots/${old}/power/verify`, { method: "POST" });
+      expect(res.status).toBe(404);
+      expect(ErrorBodySchema.parse(await res.json()).error).toMatchObject({
+        code: "not_found",
+        message: `No slot ${old}.`,
+      });
+    }
   });
 });
 

@@ -44,6 +44,14 @@ The `hub` table is keyed by USB path and holds the hub's VID/PID. When a hub wit
 
 **Rejected:** keeping one hub row per identity, because slot IDs are USB paths, and two hubs with one path would need slot IDs that carry the hub identity, which the API does not have. **Rejected:** resetting the verdict only, because the backend and the stored state would still describe the old hub.
 
+## The slot list shows only what is a slot now
+
+Status: decided
+
+Slot IDs are USB paths, so a hub plugged into another socket of the computer is a new hub to the server, with new slot IDs: the UH720 moved from the Raspberry Pi 4's socket 2 to socket 1 went from `1-1.2` and `1-1.2.1` to `1-1.1` and `1-1.1.1`. Hub and slot rows are never deleted, because boards, their interfaces and their history refer to slots, so the old paths stay recorded, and a list of every recorded slot showed the same hub twice, once with its boards and once empty with the last offline boards. The same list showed the port the UH720's second chip hangs from (`1-1.1:1`) as an empty slot, because a scan can see the first chip before the second and record that port as a slot for that moment. `GET /slots`, which the web app draws its board grid and its power settings from, now lists only the recorded slots that are slots in the device source's topology now (`BoardPresence.hasSlot`). A board last seen in a slot that is not listed shows in the web app's section for boards outside the slots shown. No farm event announces a hub, so the web app reads the slot list again when a board appears in a slot the list it holds lacks; a hub with no board in it shows or goes away there only the next time the app reads the farm again. A farm event for hubs would close that gap and is left for later, since an empty hub has nothing to lease. A slot that is not listed cannot have its power checked again either: `POST /slots/:id/power/verify` answers `not_found`. A hub that comes back at an old path gets its old slots back, with what was learnt about their power.
+
+**Rejected:** deleting a hub's or a slot's rows when it goes away, because board interfaces and lease history refer to slots, and a hub unplugged for a moment would lose its power verdicts. **Rejected:** a `present` field on each slot for the web app to filter, because no reader of `GET /slots` needs a slot that is not there, and such a slot offered for a power check could not be tested anyway.
+
 ## Power verification runs in v1, reads the heartbeat's uptime, and tests one slot per hub
 
 Status: decided

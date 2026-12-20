@@ -274,7 +274,9 @@ export type Slot = z.infer<typeof SlotSchema>;
 
 /** Response of `GET /slots`. */
 export const SlotListSchema = z
-  .object({ slots: z.array(SlotSchema).describe("Every slot the farm has recorded, by hub path, then port.") })
+  .object({
+    slots: z.array(SlotSchema).describe("Every slot the farm has recorded that is a slot now, by hub path, then port."),
+  })
   .meta({ id: "SlotList" });
 export type SlotList = z.infer<typeof SlotListSchema>;
 

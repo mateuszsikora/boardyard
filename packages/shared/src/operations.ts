@@ -697,7 +697,7 @@ export const OPERATIONS = [
     scope: "owner",
     resend: "safe",
     perBoard: false,
-    summary: "Every hub slot the farm has recorded, empty ones included, with its power and the board in it",
+    summary: "Every slot of the hubs plugged in now, empty ones included, with its power and the board in it",
   },
   {
     id: "verifySlotPower",

@@ -1,0 +1,147 @@
+import { once } from "node:events";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { type BoardyardError, VersionResponseSchema } from "@boardyard/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { Client, type ClientOptions } from "../src/client.ts";
+import { httpFetch } from "../src/http.ts";
+
+type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: Buffer };
+
+const servers: http.Server[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+/** A raw HTTP server: `answer` writes the answer to each request, after the request's body has arrived. */
+async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Promise<{ url: URL; seen: Seen[] }> {
+  const seen: Seen[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const request = {
+        method: req.method ?? "",
+        url: req.url ?? "",
+        headers: req.headers,
+        body: Buffer.concat(chunks),
+      };
+      seen.push(request);
+      answer(request, res);
+    });
+  });
+  servers.push(server);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), seen };
+}
+
+const json = (res: http.ServerResponse, status: number, body: unknown) => {
+  res.writeHead(status, { "content-type": "application/json", "x-extra": "1" });
+  res.end(JSON.stringify(body));
+};
+
+const failure = (promise: Promise<unknown>) =>
+  promise.then(
+    () => {
+      throw new Error("expected a failure");
+    },
+    (error: unknown) => error as BoardyardError,
+  );
+
+describe("httpFetch", () => {
+  it("sends a FormData body as multipart with its length, and returns the answer's status, headers and body", async () => {
+    const farm = await serve((_, res) => json(res, 201, { ok: true }));
+    const form = new FormData();
+    form.append("image", new Blob([new Uint8Array([1, 2, 3])]), "app.bin");
+    form.append("capture", "300");
+    const response = await httpFetch(new URL("upload?x=1", farm.url), {
+      method: "POST",
+      headers: { authorization: "Bearer t" },
+      body: form,
+    });
+    expect(response.status).toBe(201);
+    expect(response.headers.get("x-extra")).toBe("1");
+    expect(await response.json()).toEqual({ ok: true });
+    const [seen] = farm.seen;
+    expect(seen?.method).toBe("POST");
+    expect(seen?.url).toBe("/upload?x=1");
+    expect(seen?.headers.authorization).toBe("Bearer t");
+    expect(seen?.headers["content-type"]).toMatch(/^multipart\/form-data; boundary=/);
+    expect(Number(seen?.headers["content-length"])).toBe(seen?.body.length);
+    expect(seen?.body.toString("latin1")).toContain('name="capture"\r\n\r\n300\r\n');
+  });
+
+  it("sends a JSON body and returns an answer without a body", async () => {
+    const farm = await serve((_, res) => {
+      res.writeHead(204);
+      res.end();
+    });
+    const response = await httpFetch(farm.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "normal" }),
+    });
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+    expect(farm.seen[0]?.body.toString()).toBe('{"mode":"normal"}');
+    expect(farm.seen[0]?.headers["content-type"]).toBe("application/json");
+  });
+
+  it("rejects with the signal's reason on an abort, and with fetch failed on a refused connection", async () => {
+    const farm = await serve(() => {});
+    const controller = new AbortController();
+    const pending = httpFetch(farm.url, { method: "GET", signal: controller.signal });
+    setTimeout(() => controller.abort(new Error("stop")), 50);
+    await expect(pending).rejects.toThrow("stop");
+
+    const closed = await serve(() => {});
+    servers[1]?.close();
+    servers[1]?.closeAllConnections();
+    await once(servers[1] as http.Server, "close");
+    const refused = await httpFetch(closed.url, { method: "GET" }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(TypeError);
+    expect((refused as TypeError).message).toBe("fetch failed");
+    expect(((refused as TypeError).cause as { code?: string }).code).toBe("ECONNREFUSED");
+  });
+});
+
+describe("Client's wait for an answer (issue #160)", () => {
+  const client = (url: URL, options: Partial<ClientOptions> = {}) =>
+    new Client({ server: url, token: "t", version: "0.4.0", signal: new AbortController().signal, ...options });
+
+  it("waits past its usual wait by the time the call adds, with its own transport", async () => {
+    // Answers after 600 ms, longer than the 200 ms this client waits by default.
+    const farm = await serve((_, res) => setTimeout(() => json(res, 200, { boards: [] }), 600));
+    const slow = client(farm.url, { answerTimeoutMs: 200 });
+    expect(await slow.call("listBoards", z.unknown(), { extraAnswerMs: 1000 })).toEqual({ boards: [] });
+  });
+
+  it("reports an answer that does not come in time as server_timeout, once, without the address hint", async () => {
+    const farm = await serve(() => {});
+    const tries = { count: 0 };
+    const error = await failure(
+      client(farm.url, { answerTimeoutMs: 200 }).call("getVersion", VersionResponseSchema, { tries }),
+    );
+    expect(error.code).toBe("server_timeout");
+    expect(error.message).toBe(`The server at ${farm.url.origin} did not answer /api/version within 0.2 s.`);
+    expect(error.hint).not.toContain("config.toml");
+    expect(error.exitCode).toBe(1);
+    // A safe route is sent again after a network failure, but not after a timeout.
+    expect(tries.count).toBe(1);
+  });
+
+  it("still reports a server that cannot be reached as server_unreachable", async () => {
+    const farm = await serve(() => {});
+    servers[0]?.close();
+    servers[0]?.closeAllConnections();
+    await once(servers[0] as http.Server, "close");
+    const error = await failure(client(farm.url).call("getVersion", VersionResponseSchema));
+    expect(error.code).toBe("server_unreachable");
+    expect(error.message).toMatch(/could not be reached: connect ECONNREFUSED/);
+  });
+});

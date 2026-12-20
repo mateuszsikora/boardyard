@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { BoardyardError } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { RunResultSchema, runOutcome } from "../../src/commands/run.ts";
 import { Interrupted } from "../../src/context.ts";
+import { httpFetch } from "../../src/http.ts";
 import {
   BANNER,
   by,
@@ -258,6 +260,47 @@ describe("by run", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toBe(`${join(out, "round-1.bin")}\n`);
     expect(readFileSync(join(out, "round-1.bin"), "latin1")).toContain(`${BANNER}\r\n`);
+  });
+
+  it("waits for a flash answer beyond the usual wait by the capture's duration (issue #160)", async () => {
+    const farm = await startFarm();
+    const flash = (request: { method: string; path: string }) =>
+      request.method === "POST" && request.path.endsWith("/flash");
+    // The client waits 500 ms for an answer here, and the flash answers after 1 s: the 2 s capture covers it.
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "2s"], {
+      answerTimeoutMs: 500,
+      intercept: (request) =>
+        flash(request)
+          ? sleep(1000).then(() =>
+              httpFetch(new URL(request.path, farm.server.url), {
+                method: request.method,
+                headers: request.headers,
+                body: request.body as RequestInit["body"],
+              }),
+            )
+          : undefined,
+    });
+    expect(result.stderr).not.toContain("did not answer");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(BANNER);
+  });
+
+  it("reports a flash answer that does not come in time as server_timeout, without the address hint", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", appFile(), "--capture", "1s", "--json"], {
+      answerTimeoutMs: 300,
+      intercept: (request) =>
+        request.method === "POST" && request.path.endsWith("/flash") ? new Promise<Response>(() => {}) : undefined,
+    });
+    expect(result.code).toBe(1);
+    const run = RunResultSchema.parse(JSON.parse(result.stdout));
+    expect(run.error?.code).toBe("server_timeout");
+    expect(run.released).toBe(true);
+    // The wait was 300 ms plus the 1 s capture.
+    expect(result.stderr).toMatch(/did not answer \/api\/v1\/leases\/[\w-]+\/flash within 1\.3 s\./);
+    expect(result.stderr).not.toContain("could not be reached");
+    expect(result.stderr).not.toContain("config.toml");
+    expect(result.stderr).toContain("may still be carrying it out");
   });
 
   it("prints its result with an error when the release does not answer in time", async () => {

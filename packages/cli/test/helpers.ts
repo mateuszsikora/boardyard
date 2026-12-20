@@ -18,6 +18,7 @@ import { type Lease, LeaseRequestResultSchema, LeaseSchema } from "@boardyard/sh
 import { afterEach } from "vitest";
 import type { FetchLike } from "../src/client.ts";
 import type { Terminal } from "../src/context.ts";
+import { httpFetch } from "../src/http.ts";
 import { main } from "../src/main.ts";
 
 export { eventually };
@@ -212,6 +213,8 @@ export type ByOptions = {
   cwd?: string;
   /** Replaces the CLI's 10 s limit on releases and cancels. */
   cleanupTimeoutMs?: number;
+  /** Replaces the CLI's 300 s wait for an answer (ANSWER_TIMEOUT_MS). */
+  answerTimeoutMs?: number;
   /** Replaces the tunnels' reconnect pauses (50, 100, 200 ms here) and first-connect wait. */
   tunnel?: { delays?: readonly number[]; firstConnectMs?: number };
   /** What `by login` may ask and open; none by default. */
@@ -258,7 +261,8 @@ export async function by(
     });
     aborted.catch(() => {});
     const answer = await Promise.race([Promise.resolve(options.intercept?.(request)), aborted]);
-    return answer ?? fetch(url, init);
+    // Not intercepted: sent with by's own transport, as the bin sends it.
+    return answer ?? httpFetch(url, init);
   };
   const code = await main(args, {
     stdout: (chunk) => stdout.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk),
@@ -280,6 +284,7 @@ export async function by(
     ...("clock" in farm ? { now: () => farm.clock.now().getTime() } : {}),
     ...(options.terminal === undefined ? {} : { terminal: options.terminal }),
     ...(options.cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
+    ...(options.answerTimeoutMs === undefined ? {} : { answerTimeoutMs: options.answerTimeoutMs }),
   });
   return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr, requests };
 }

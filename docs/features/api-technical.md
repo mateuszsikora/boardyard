@@ -541,6 +541,7 @@ The error body (`ErrorBodySchema`, its inner object `ErrorDetailSchema`) is `{"e
 | `internal_error` | 500 | 1 | yes | `The server failed unexpectedly.` | `Try again; if it persists, the server log has the details.` |
 | `queue_timeout` | none (client only) | 4 | yes | `No board was granted before the wait ended.` | `Wait longer (--wait), or relax the selector.` |
 | `server_unreachable` | none (client only) | 1 | yes | `The server could not be reached.` | `Check the server address in ~/.config/boardyard/config.toml (default boardyard.local) and the network.` |
+| `server_timeout` | none (client only) | 1 | yes | `The server did not answer in time.` | `The server got the request and may still be carrying it out: see what it did (by log LEASE, the MCP tool read_serial) before sending it again.` |
 | `config_invalid` | none (client only) | 1 | no | `The configuration file cannot be used.` | `~/.config/boardyard/config.toml must be readable by its owner only (chmod 600) and hold server and token as TOML strings.` |
 
 The `by` exit codes (`EXIT_CODES`, from [the specification](../spec.md#client-cli-and-mcp)):

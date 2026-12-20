@@ -239,6 +239,13 @@ export const ERRORS = {
     message: "The server could not be reached.",
     hint: "Check the server address in ~/.config/boardyard/config.toml (default boardyard.local) and the network.",
   },
+  server_timeout: {
+    status: null,
+    exit: "error",
+    retryable: true,
+    message: "The server did not answer in time.",
+    hint: "The server got the request and may still be carrying it out: see what it did (by log LEASE, the MCP tool read_serial) before sending it again.",
+  },
   config_invalid: {
     status: null,
     exit: "error",

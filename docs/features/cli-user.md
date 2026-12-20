@@ -139,6 +139,8 @@ A capture records the board's output from before the reset, so on a UART bridge 
 
 Without `--json`, a `lines` capture is printed as the board's lines, one per line, and a `raw` capture as the board's bytes; markers (such as the reset) and the bytes sent to the board are left out. With `--json` the whole capture is in the result.
 
+The server answers a flash or reset with a capture only after the capture ends, so `by` waits for the answer 5 minutes plus the capture's duration (15 minutes for `--capture 10m`). When no answer comes by then, `by` exits 1 with `server_timeout`, `The server at <address> did not answer <path> within <n> s.`: the server got the request and may still be carrying it out, so look at the board's output with `by log` before you send it again.
+
 ### Images (`flash`, `run`)
 
 IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` uploads only the files `flash_files` lists; or a single `.bin`. A `.bin` is written at `--offset` (decimal or `0x` hexadecimal). Without `--offset`, an application image goes to `0x10000` and a merged image (the bootloader at `0x0`, or at `0x1000` as on the ESP32, and a partition table at `0x8000`) to `0x0`; for any other file, a bootloader alone included, `by` stops with exit 2 and asks for `--offset`.
@@ -378,7 +380,7 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | Exit | Meaning |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | any other failure: `--until` of `by log` did not match in time, the server cannot be reached, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
+| 1 | any other failure: `--until` of `by log` did not match in time, the server cannot be reached or does not answer in time, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
 | 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, a malformed `--part` or two files that share a flash erase sector, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, a skill it cannot write, `by login --token`, or `by logout` with the file's token and another server) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |

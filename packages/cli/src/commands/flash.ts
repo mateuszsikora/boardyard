@@ -7,6 +7,7 @@ import {
   CAPTURE_OPTIONS,
   type CaptureRequest,
   captureFields,
+  captureMs,
   captureRequest,
   parseCommand,
   usage,
@@ -50,6 +51,7 @@ export async function flashImage(
   return ctx.client.call("flashBoard", FlashResultSchema, {
     params: { id: leaseId },
     form: imageForm(image, fields),
+    extraAnswerMs: captureMs(capture),
   });
 }
 

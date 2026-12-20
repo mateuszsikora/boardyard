@@ -38,7 +38,7 @@ For each chip:
 by run --board <board> boardyard-idle-<chip>.bin --capture 8s
 ```
 
-Passes when `by run` exits 0 after `Flashed <board>: 0x0 (<n> bytes); verified.` and the capture ends with heartbeats `BOARDYARD-IDLE v1 chip=<chip> mac=<the board's MAC> uptime=0 …`, `uptime=1` and on. Write down the interface each capture went through: on a UART bridge the capture starts with the ROM's banner (`ets Jun  8 2016 …` on an ESP32, `ESP-ROM:…` on the others), while on native USB it can start later, in the bootloader's or the application's output ([session logs](../features/serial-logs-user.md)).
+Passes when `by run` exits 0 after `Flashed <board>: 0x0 (<n> bytes); verified.` and the capture ends with heartbeats `BOARDYARD-IDLE v1 chip=<chip> mac=<the board's MAC> uptime=0 …`, `uptime=1` and on. Write down the interface each capture went through: on a UART bridge and on USB-Serial/JTAG the capture starts with the ROM's banner (`ets Jun  8 2016 …` on an ESP32, `ESP-ROM:…` on the others), while on `usb-cdc` it can start later, in the bootloader's or the application's output ([session logs](../features/serial-logs-user.md)).
 
 ### 4. esptool writes through a tunnel from a laptop
 

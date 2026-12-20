@@ -547,7 +547,7 @@ describe("EspDriver", () => {
     ]);
   });
 
-  it("gives esptool's line sequences for a UART bridge, and none for native USB", () => {
+  it("gives esptool's line sequences for a UART bridge, its USB hard reset on USB-Serial/JTAG, and none on usb-cdc", () => {
     // The DevKit auto-reset model of plan KTD9 reads them as the reset they are.
     const kinds = (steps: ReturnType<typeof resetLines>) => {
       const detector = new EspResetDetector();
@@ -555,7 +555,12 @@ describe("EspDriver", () => {
     };
     expect(kinds(resetLines("uart", "run"))).toEqual(["run"]);
     expect(kinds(resetLines("uart", "bootloader"))).toEqual(["bootloader"]);
-    expect(resetLines("usb-serial-jtag", "run")).toBeNull();
+    // esptool's HardReset with uses_usb: RTS held for 200 ms, and 200 ms after the release (#167).
+    expect(resetLines("usb-serial-jtag", "run")).toEqual([
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ]);
+    expect(kinds(resetLines("usb-serial-jtag", "run"))).toEqual(["run"]);
     expect(resetLines("usb-serial-jtag", "bootloader")).toBeNull();
     expect(resetLines("usb-cdc", "run")).toBeNull();
     expect(new EspDriver().resetLines("uart", "run")).toEqual(resetLines("uart", "run"));

@@ -182,6 +182,7 @@ export class LeaseRecordings {
         logger: this.#options.logger,
         recorder: writer,
         wait: (ms) => new Promise((resolve) => this.#options.clock.setTimeout(resolve, ms)),
+        now: () => this.#options.clock.monotonic(),
       },
       device,
     );

@@ -10,7 +10,7 @@ import {
   ResetResultSchema,
 } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from "../../src/api/flash.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { boardHealth, leaseItem, operation } from "../../src/db/schema.ts";
@@ -30,29 +30,33 @@ const DOWNLOAD =
 const APP = "I (300) app: hello at 921600\r\n";
 const FIXTURES = join(import.meta.dirname, "../fixtures/images");
 
+const MAC = "7c:df:a1:00:00:01";
+const USB_PATH = "1-2.2";
+/** An ESP32-C3 on its USB-Serial/JTAG, as the device source shows it after a re-enumeration onto `tty`. */
+const jtag = (tty: string) => ({ usbPath: USB_PATH, vid: "303a", pid: "1001", tty, serial: MAC.toUpperCase() });
+
 /**
- * A server with one ESP32 on a CP2102 and a fake board behind its tty: a reset with the lines prints the ROM banner
- * and the bootloader at 115200 and then the application at 921600, or waits in download mode; bytes sent at a baud
- * rate the port does not use arrive as garbage, as on a real UART.
+ * A server with one ESP32 on a CP2102 (or, with `native`, an ESP32-C3 on its USB-Serial/JTAG) and a fake board
+ * behind its tty: a reset with the lines prints the ROM banner and the bootloader at 115200 and then the
+ * application at 921600, or waits in download mode; bytes sent at a baud rate the port does not use arrive as
+ * garbage, as on a real UART.
  */
-async function setup(driverOptions: FakeDriverOptions = {}) {
+async function setup(driverOptions: FakeDriverOptions = {}, native = false) {
   const clock = new FakeClock();
   const devices = FakeDeviceSource.uh720();
-  const usbPath = "1-2.2";
-  devices.plug({ usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" });
-  const driver = new FakeDriver(driverOptions).answer(usbPath, {
-    chip: "esp32",
-    mac: "7c:df:a1:00:00:01",
-    flashSize: 4 * 1024 * 1024,
-  });
+  const usbPath = USB_PATH;
+  const tty = native ? "/dev/ttyACM0" : TTY;
+  devices.plug(native ? jtag("ttyACM0") : { usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" });
+  const chip = native ? "esp32c3" : "esp32";
+  const driver = new FakeDriver(driverOptions).answer(usbPath, { chip, mac: MAC, flashSize: 4 * 1024 * 1024 });
   const transports = new FakeTransports();
   const detector = new EspResetDetector();
   let portBaud = 115200;
   const send = (text: string, baud: number) =>
-    transports.emit(TTY, portBaud === baud ? text : Buffer.alloc(text.length, 0xff));
+    transports.emit(tty, portBaud === baud ? text : Buffer.alloc(text.length, 0xff));
   let app = false;
   transports.listen((call) => {
-    if (call.path !== TTY) return;
+    if (call.path !== tty) return;
     if (call.op === "open") portBaud = call.baud;
     if (call.op === "baud") {
       portBaud = call.baud;
@@ -80,7 +84,7 @@ async function setup(driverOptions: FakeDriverOptions = {}) {
       await fetch(`${server.url}/api/v1/leases`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ selector: { chip: "esp32" } }),
+        body: JSON.stringify({ selector: { chip } }),
       })
     ).json(),
   );
@@ -119,8 +123,10 @@ async function setup(driverOptions: FakeDriverOptions = {}) {
     server,
     dataDir,
     clock,
+    devices,
     driver,
     transports,
+    tty,
     events,
     id,
     boardId,
@@ -128,7 +134,7 @@ async function setup(driverOptions: FakeDriverOptions = {}) {
     flash,
     post,
     lease: () => server.engine.getLease(id),
-    lines: () => transports.calls.flatMap((call) => (call.path === TTY && call.op === "lines" ? [call.lines] : [])),
+    lines: () => transports.calls.flatMap((call) => (call.op === "lines" ? [call.lines] : [])),
   };
 }
 
@@ -331,6 +337,59 @@ it("says the image was written when only the reset into it fails", async () => {
   expect(body.error.message).toContain("The image was written and verified, but the reset into it failed");
   expect(body.error.message).not.toContain("POST /leases");
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
+});
+
+it("resets a board on USB-Serial/JTAG on the open port, so the capture holds its first lines (#167)", async () => {
+  // Reset by esptool, firmware that printed for a quarter of a second after boot was done before the port reopened.
+  const t = await setup({}, true);
+  const flash = vi.spyOn(t.driver, "flash");
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000", capture: "10" })));
+  expect(response.status).toBe(200);
+  const result = FlashResultSchema.parse(await response.json());
+  expect(t.driver.callsOf("flash")[0]?.options).toEqual({ reset: false });
+  // A leased board's driver call gets no `current`, so the esp driver never follows a successor with a 1200 baud
+  // touch here, which would leave the "force download boot" bit that only a watchdog reset clears.
+  expect(flash.mock.calls[0]?.[0].current).toBeUndefined();
+  // No line change at the opens (USB-Serial/JTAG gets none); on the port just reopened both lines released, which
+  // hands over the chip's backlog before the reset's marker, then esptool's USB hard reset.
+  expect(t.lines()).toEqual([
+    { dtr: false, rts: false },
+    { dtr: false, rts: true },
+    { dtr: false, rts: false },
+  ]);
+  const log = result.capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "run" });
+  expect(text(log.entries)).toContain("I (120) boot: Loaded app");
+
+  const reset = ResetResultSchema.parse(await (await t.drive(t.post("/reset", { mode: "normal", capture: 5 }))).json());
+  expect(t.driver.callsOf("reset")).toHaveLength(0);
+  if (reset.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(reset.capture.log.entries)).toContain("I (120) boot: Loaded app");
+});
+
+it("captures what a USB-Serial/JTAG board prints after it re-enumerates during the reset", async () => {
+  // Firmware with its own USB stack takes the bus once the chip restarts: the reset is done, and the capture goes on
+  // on the device that takes its place.
+  const t = await setup({}, true);
+  const stop = t.transports.listen((call) => {
+    if (call.op === "lines" && call.lines.rts) {
+      t.transports.lose(t.tty);
+      t.devices.plug(jtag("ttyACM1"));
+    }
+    if (call.op === "open" && call.path === "/dev/ttyACM1") {
+      setTimeout(() => t.transports.emit("/dev/ttyACM1", "I (300) app: back on the bus\r\n"), 0);
+    }
+  });
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000", capture: "10" })));
+  stop();
+  expect(response.status).toBe(200);
+  const result = FlashResultSchema.parse(await response.json());
+  const log = result.capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(log.entries)).toContain("[interface_changed /dev/ttyACM1 (usb-serial-jtag)]");
+  expect(text(log.entries)).toContain("I (300) app: back on the bus");
+  expect(t.lease()?.state).toBe("active");
 });
 
 it("refuses flasher_args.json paths outside the build directory before esptool runs", async () => {

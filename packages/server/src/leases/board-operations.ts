@@ -50,7 +50,8 @@ export const RESET_TIMEOUT_MS = 30_000;
 /**
  * The driver's DTR/RTS sequence that resets a board behind `port`'s interface into `kind`, run on the open port
  * (`LogicalPort.pulse`); null when the driver has none for the interface, which then resets through the driver
- * with the port lent to it. Flash, `POST /leases/:id/reset` and the tunnel's recognised resets choose with it.
+ * with the port lent to it. Flash and `POST /leases/:id/reset` choose with it; the tunnel's recognised resets ask
+ * it only on a UART bridge and lend the port to the driver on native USB (`main.ts`).
  */
 export function resetLinesOf(driver: Driver, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
   return driver.resetLines?.(port.device.interfaceType, kind) ?? null;
@@ -343,9 +344,9 @@ export class BoardOperations {
     kind: ResetKind,
     signal: AbortSignal,
   ): Promise<LogCursor> {
-    const cursor = port.cursor() ?? this.#hardware.cursor(leaseId, boardId);
-    await port.pulse(lines, (ms) => sleep(this.#engine.scheduler.clock, ms, signal), kind);
-    return cursor;
+    // The port's position at its marker: on USB-Serial/JTAG the chip's backlog lands between the call and the marker.
+    const before = port.cursor() ?? this.#hardware.cursor(leaseId, boardId);
+    return (await port.pulse(lines, (ms) => sleep(this.#engine.scheduler.clock, ms, signal), kind)) ?? before;
   }
 
   /**

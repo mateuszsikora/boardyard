@@ -465,12 +465,14 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       read: (read) => serial.read(read),
       reserve: (boardId, run) => powerService.withBoard(boardId, run),
     });
-    // A reset the tunnel recognised runs the driver's line sequence on the open port where the driver has one for
-    // the interface (a UART bridge), as `POST /leases/:id/reset` does: the port keeps the agent's writes and the
-    // ROM's answers, where an esptool run would hold the tty for a second or more and drop the agent's first SYNCs.
+    // A reset the tunnel recognised on a UART bridge runs the driver's line sequence on the open port, as
+    // `POST /leases/:id/reset` does: the port keeps the agent's writes and the ROM's answers, where an esptool run
+    // would hold the tty for a second or more and drop the agent's first SYNCs. On native USB it stays a driver
+    // reset, also where the driver has a sequence (`run` on USB-Serial/JTAG): such a reset can come while the board
+    // is away in its re-enumeration window, which only the driver waits out.
     const tunnelReset = async (id: string, boardId: string, kind: ResetKind) => {
       const { port, leaseSignal } = await leasePort(id, boardId);
-      const lines = resetLinesOf(driverOf(boardId), port, kind);
+      const lines = port.device.interfaceType === "uart" ? resetLinesOf(driverOf(boardId), port, kind) : null;
       if (lines === null) return driverReset(port, leaseSignal, boardId, kind);
       return port.pulse(lines, (ms) => sleep(clock, ms, leaseSignal), kind);
     };

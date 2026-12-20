@@ -108,7 +108,7 @@ SELECTOR is `key=value` pairs separated by commas, with the keys `chip`, `family
 
 ### A long lease (`acquire --until`)
 
-`by acquire --until TIME` takes a [long lease](leases-user.md#long-leases), for a test that runs for hours or days, or a debugging session with long pauses: it does not end after `--idle-timeout` without activity or after the farm's `maxDuration` (2 hours by default), only at TIME or when you release it.
+`by acquire --until TIME` takes a long lease ([leases, tickets and the queue](leases-user.md), "Long leases"), for a test that runs for hours or days, or a debugging session with long pauses: it does not end after `--idle-timeout` without activity or after the farm's `maxDuration` (2 hours by default), only at TIME or when you release it.
 
 ```bash
 LEASE=$(by acquire --chip esp32c6 --until 4h --label soak)

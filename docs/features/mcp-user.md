@@ -54,7 +54,7 @@ A lease ends after `idleTimeout` seconds without a call that names it: `get_leas
 
 ### A long lease
 
-For work that outlasts that, such as a soak test, an overnight run or hours of debugging with long pauses, pass `until` to `acquire`: `{"selector": {"chip": "esp32c6"}, "until": "4h", "label": "soak"}`. It takes a [long lease](leases-user.md#long-leases), which has no idle end and no `maxDuration` and ends at `until` whatever its activity, or when you `release` it.
+For work that outlasts that, such as a soak test, an overnight run or hours of debugging with long pauses, pass `until` to `acquire`: `{"selector": {"chip": "esp32c6"}, "until": "4h", "label": "soak"}`. It takes a long lease ([leases, tickets and the queue](leases-user.md), "Long leases"), which has no idle end and no `maxDuration` and ends at `until` whatever its activity, or when you `release` it.
 
 - `until` is an ISO 8601 time with its zone, `2026-12-21T08:00:00Z`, `2026-12-21T09:00+01:00` or `2026-12-21T09:00:00+0100`, or a duration from now with its unit, `4h`, `90m` or `2d`, counted from this machine's clock and rounded down to the second; the MCP server sends it in UTC. Anything else answers `invalid_request` with `details.field` `until` before anything is sent: `until takes an ISO 8601 time with its zone, such as 2026-12-21T08:00:00Z, or a duration from now, such as 4h or 2d, not "tomorrow".`
 - The farm refuses a time in the past, one more than `longLeaseMaxDuration` (7 days by default) after the grant, or one after your token expires, with `invalid_request` and `details.field` `until`, and answers `long_lease_limit` when the owner's cap on long leases of the chip is reached.

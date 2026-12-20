@@ -2,7 +2,7 @@
 // talks to createMcpServer() over an in-memory transport, so every answer is also checked against the tool's
 // output schema by the SDK's client. The session measures the agent's activity with the server's fake clock.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ import { CONFIG_PATH, readConfigFile } from "../../src/config.ts";
 import type { Context } from "../../src/context.ts";
 import { CLIENT_VERSION } from "../../src/main.ts";
 import { type BoardyardMcp, createMcpServer, TOOLS } from "../../src/mcp/server.ts";
-import { AcquireResultSchema } from "../../src/mcp/tools/leases.ts";
+import { AcquireResultSchema, MyLeasesSchema } from "../../src/mcp/tools/leases.ts";
 import { ReadSerialResultSchema, WriteSerialResultSchema } from "../../src/mcp/tools/serial.ts";
 import { TunnelResultSchema } from "../../src/mcp/tools/tunnels.ts";
 import { Output } from "../../src/output.ts";
@@ -63,9 +63,16 @@ async function until<T>(check: () => Promise<T | undefined> | T | undefined, tim
 
 /**
  * An agent connected to a new `by mcp` of the token `as`, with what the server wrote to stderr. `home` makes it read
- * its token again from that home's config.toml, as `by mcp` does with a token from the file.
+ * its token again from that home's config.toml, as `by mcp` does with a token from the file. Each one is its own
+ * agent session, as `by mcp` is without BOARDYARD_SESSION, unless `session` names one.
  */
-async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike, home?: string) {
+async function agent(
+  farm: Farm,
+  as: string | null = "alice",
+  fetch?: FetchLike,
+  home?: string,
+  session: string = randomUUID(),
+) {
   const notes: string[] = [];
   const controller = new AbortController();
   const ctx: Context = {
@@ -73,6 +80,7 @@ async function agent(farm: Farm, as: string | null = "alice", fetch?: FetchLike,
       server: new URL(`${farm.server.url}/`),
       token: as,
       version: CLIENT_VERSION,
+      agentSession: session,
       signal: controller.signal,
       ...(fetch === undefined ? {} : { fetch }),
       ...(home === undefined
@@ -340,15 +348,42 @@ describe("by mcp: a lease from acquire to release", () => {
     expect(farm.leaseNow(leaseId)?.ended).toBeNull();
 
     const second = await agent(farm);
-    const mine = await second.call("list_my_leases", {}, LeaseListSchema);
+    const mine = await second.call("list_my_leases", {}, MyLeasesSchema);
     const found = mine.leases.find((each) => each.id === leaseId);
-    expect(found).toBeDefined();
+    // A new process is a new session: the lease is listed, but not as this session's.
+    expect(found?.thisSession).toBe(false);
     const read = await second.call(
       "read_serial",
       { leaseId, since: found?.createdAt, untilPattern: "rst:0x1" },
       ReadSerialResultSchema,
     );
     expect(read.matched).toBe(true);
+  });
+});
+
+describe("by mcp: agent sessions that share one token", () => {
+  it("marks only the calling session's leases thisSession in list_my_leases", async () => {
+    const farm = await startFarm();
+    const one = await agent(farm, "alice", undefined, undefined, "session-one");
+    const two = await agent(farm, "alice", undefined, undefined, "session-two");
+    const first = LeaseSchema.parse(
+      (await one.call("acquire", { selector: { chip: "esp32" }, label: "task one" }, AcquireResultSchema)).lease,
+    );
+    const second = LeaseSchema.parse(
+      (await two.call("acquire", { selector: { chip: "esp32c6" } }, AcquireResultSchema)).lease,
+    );
+    expect([first.session, second.session]).toEqual(["session-one", "session-two"]);
+
+    const marks = async (as: typeof one) => {
+      const listed = await as.call("list_my_leases", {}, MyLeasesSchema);
+      // Keyed by lease: both may be granted in one tick of the farm's clock, which leaves their order to their IDs.
+      return {
+        session: listed.session,
+        leases: Object.fromEntries(listed.leases.map((each) => [each.id, each.thisSession])),
+      };
+    };
+    expect(await marks(one)).toEqual({ session: "session-one", leases: { [first.id]: true, [second.id]: false } });
+    expect(await marks(two)).toEqual({ session: "session-two", leases: { [first.id]: false, [second.id]: true } });
   });
 });
 

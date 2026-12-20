@@ -2102,6 +2102,13 @@
               "null"
             ]
           },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent session that requested the lease, as its client named it in the Boardyard-Session header; null when it named none. Sessions that share one token tell their leases apart by it."
+          },
           "note": {
             "type": [
               "string",
@@ -2209,6 +2216,7 @@
           "mode",
           "owner",
           "label",
+          "session",
           "note",
           "createdAt",
           "claimedAt",
@@ -7015,6 +7023,17 @@
             "required": false,
             "description": "Makes the request idempotent for 10 minutes: a retry with the same key gets the same lease or ticket.",
             "name": "idempotency-key",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\x21-\\x7e]{1,128}$",
+              "description": "The agent session the request comes from; stored on the lease it creates as session."
+            },
+            "required": false,
+            "description": "The agent session the request comes from; stored on the lease it creates as session.",
+            "name": "boardyard-session",
             "in": "header"
           }
         ],

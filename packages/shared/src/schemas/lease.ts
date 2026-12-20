@@ -41,6 +41,19 @@ export const IdempotencyKeySchema = z
   .regex(/^[\x21-\x7e]{1,255}$/, "Not an idempotency key: 1 to 255 visible ASCII characters, e.g. a UUID.")
   .describe("Makes the request idempotent for 10 minutes: a retry with the same key gets the same lease or ticket.");
 
+/**
+ * Header by which a client names the agent session it works for, e.g. one `by mcp` process or one agent harness
+ * session: every session of a machine sends the same token since `by login`, so the token's name alone does not tell
+ * their leases apart. `POST /leases` stores it on the lease as `session` (docs/decisions/leases.md).
+ */
+export const SESSION_HEADER = "Boardyard-Session";
+
+/** A value of SESSION_HEADER: 1 to 128 visible ASCII characters, e.g. a UUID. */
+export const ClientSessionSchema = z
+  .string()
+  .regex(/^[\x21-\x7e]{1,128}$/, "Not a session ID: 1 to 128 visible ASCII characters, e.g. a UUID.")
+  .describe("The agent session the request comes from; stored on the lease it creates as session.");
+
 export const LeaseStateSchema = z.enum(["active", "busy", "power_cycling", "reenumerating", "recovering", "ended"]);
 export type LeaseState = z.infer<typeof LeaseStateSchema>;
 
@@ -169,6 +182,12 @@ export const LeaseSchema = z
     mode: LeaseModeSchema,
     owner: OwnerSchema,
     label: z.string().nullable(),
+    session: z
+      .string()
+      .nullable()
+      .describe(
+        "The agent session that requested the lease, as its client named it in the Boardyard-Session header; null when it named none. Sessions that share one token tell their leases apart by it.",
+      ),
     note: z.string().nullable().describe("The owner's note on a manual hold, e.g. on my desk; null otherwise."),
     createdAt: TimestampSchema,
     claimedAt: TimestampSchema.nullable().describe("First call that named the lease; null while unclaimed."),

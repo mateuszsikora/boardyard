@@ -5,6 +5,7 @@
 import { fileURLToPath } from "node:url";
 import { LeaseSchema, TicketSchema } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
+import { MyLeasesSchema } from "../../src/mcp/tools/leases.ts";
 import { startFarm, tempDir } from "../helpers.ts";
 import { connectStdioAgent } from "./stdio-agent.ts";
 
@@ -50,6 +51,48 @@ describe("by mcp over stdio", () => {
       socket.on("error", () => resolve(true));
     });
     expect(refused).toBe(true);
+  });
+
+  it("names a session of its own, or the harness's, and marks its leases thisSession", {
+    timeout: 30_000,
+  }, async () => {
+    const farm = await startFarm();
+    // Without the variables of the agent session that runs the tests.
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          entry[1] !== undefined && entry[0] !== "BOARDYARD_SESSION" && entry[0] !== "CLAUDE_CODE_SESSION_ID",
+      ),
+    );
+    const start = (extra: Record<string, string>) =>
+      connectStdioAgent({
+        command: process.execPath,
+        args: [MAIN, "mcp"],
+        env: {
+          ...env,
+          BOARDYARD_SERVER: farm.server.url,
+          BOARDYARD_TOKEN: "alice",
+          HOME: tempDir("by-home-"),
+          ...extra,
+        },
+      });
+    const own = await start({});
+    const harness = await start({ CLAUDE_CODE_SESSION_ID: "0b6c1f0e-8d2a-4b55-9c1e-2f4a5d6e7f80" });
+    try {
+      const first = LeaseSchema.parse((await own.call("acquire", { selector: { chip: "esp32c6" } })).lease);
+      const second = LeaseSchema.parse((await harness.call("acquire", { selector: { chip: "esp32" } })).lease);
+      expect(first.session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(second.session).toBe("0b6c1f0e-8d2a-4b55-9c1e-2f4a5d6e7f80");
+      const listed = MyLeasesSchema.parse(await own.call("list_my_leases"));
+      expect(listed.session).toBe(first.session);
+      expect(Object.fromEntries(listed.leases.map((lease) => [lease.id, lease.thisSession]))).toEqual({
+        [first.id]: true,
+        [second.id]: false,
+      });
+    } finally {
+      await own.close();
+      await harness.close();
+    }
   });
 
   it("exits 1 before serving anything when the server cannot be reached", { timeout: 30_000 }, async () => {

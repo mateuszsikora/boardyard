@@ -6,6 +6,7 @@
 
 import {
   BoardyardError,
+  ClientSessionSchema,
   IdempotencyKeySchema,
   type Lease,
   LeaseIdSchema,
@@ -43,7 +44,10 @@ const leaseParams = z.object({ id: LeaseIdSchema });
 
 const createLease = defineRoute("createLease", {
   request: {
-    headers: z.object({ "idempotency-key": IdempotencyKeySchema.optional() }),
+    headers: z.object({
+      "idempotency-key": IdempotencyKeySchema.optional(),
+      "boardyard-session": ClientSessionSchema.optional(),
+    }),
     body: { required: true, content: { "application/json": { schema: LeaseRequestSchema } } },
   },
   responses: {
@@ -141,6 +145,7 @@ export function leaseResponses(
     mode: view.mode,
     owner: view.owner,
     label: view.label,
+    session: view.session,
     note: view.note,
     createdAt: view.createdAt,
     claimedAt: view.claimedAt,
@@ -179,12 +184,13 @@ export function leaseResponse(
 export function registerLeaseRoutes(app: OpenAPIHono<AppEnv>, services: () => Services): void {
   app.openapi(createLease, (c) => {
     const { repo, engine, logCursor, presence = null } = services();
-    const key = c.req.valid("header")["idempotency-key"];
-    const outcome = engine.requestLease(
-      callerOf(c).owner,
-      c.req.valid("json"),
-      key === undefined ? {} : { idempotencyKey: key },
-    );
+    const headers = c.req.valid("header");
+    const key = headers["idempotency-key"];
+    const session = headers["boardyard-session"];
+    const outcome = engine.requestLease(callerOf(c).owner, c.req.valid("json"), {
+      ...(key === undefined ? {} : { idempotencyKey: key }),
+      ...(session === undefined ? {} : { session }),
+    });
     if (outcome.kind === "lease") {
       return c.json({ kind: "lease" as const, lease: leaseResponse(repo.db, outcome.lease, logCursor, presence) }, 201);
     }

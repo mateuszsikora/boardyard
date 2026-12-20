@@ -275,6 +275,7 @@ describe("LeaseSchema", () => {
       mode: "normal",
       owner: { kind: "token", name: "laptop-claude" },
       label: null,
+      session: "0b6c1f0e-8d2a-4b55-9c1e-2f4a5d6e7f80",
       note: null,
       createdAt: "2026-11-27T10:00:00Z",
       claimedAt: "2026-11-27T10:00:01Z",

@@ -101,6 +101,12 @@ export type LeaseRequestOutcome =
 export type LeaseRequestOptions = {
   /** The request's `Idempotency-Key` (plan KTD11), checked by the route with IdempotencyKeySchema. */
   idempotencyKey?: string;
+  /**
+   * The agent session the request comes from (`Boardyard-Session`, checked by the route with ClientSessionSchema),
+   * stored on the lease, or on the ticket and then its lease. It is no part of the request an idempotency key
+   * stands for.
+   */
+  session?: string;
 };
 
 /**
@@ -628,6 +634,7 @@ export class LeaseEngine {
                   until,
                   idleTimeout: request.idleTimeout,
                   label: request.label ?? null,
+                  session: options.session ?? null,
                   ticketId: null,
                   claimed: true,
                   items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
@@ -636,7 +643,7 @@ export class LeaseEngine {
               }
             : {
                 kind: "ticket" as const,
-                id: this.#createTicket(ctx, settings, owner, request, selectors),
+                id: this.#createTicket(ctx, settings, owner, request, selectors, options.session ?? null),
                 replayed: false,
               };
         if (key !== undefined && hash !== null) {
@@ -1110,6 +1117,7 @@ export class LeaseEngine {
       until: Date | null;
       idleTimeout: number;
       label: string | null;
+      session: string | null;
       ticketId: string | null;
       claimed: boolean;
       items: { selector: Selector; boardId: string }[];
@@ -1129,6 +1137,7 @@ export class LeaseEngine {
         ownerName: spec.owner.name,
         mode: long ? "long" : "normal",
         label: spec.label,
+        session: spec.session,
         ticketId: spec.ticketId,
         idleTimeout: idleMs === null ? null : spec.idleTimeout,
         maxDuration: long ? null : settings.maxDuration,
@@ -1530,6 +1539,7 @@ export class LeaseEngine {
           until: row.until,
           idleTimeout: row.idleTimeout,
           label: row.label,
+          session: row.session,
           ticketId: row.id,
           claimed: false,
           items: selectors.map((selector, i) => ({ selector, boardId: assignment[i] as string })),
@@ -1607,6 +1617,7 @@ export class LeaseEngine {
     owner: Owner,
     request: LeaseRequest,
     selectors: Selector[],
+    session: string | null,
   ): string {
     const id = this.#newId("ticket");
     // Owner tickets need no heartbeat (plan KTD12).
@@ -1623,6 +1634,7 @@ export class LeaseEngine {
         idleTimeout: request.idleTimeout,
         until: request.until === undefined ? null : new Date(request.until),
         label: request.label ?? null,
+        session,
         createdAt: ctx.now,
         lastHeartbeatAt: heartbeat,
       })
@@ -1786,6 +1798,7 @@ export class LeaseEngine {
       mode: row.mode,
       owner: ownerOf(row),
       label: row.label,
+      session: row.session,
       ticketId: row.ticketId,
       note: row.note,
       createdAt: row.createdAt.toISOString(),

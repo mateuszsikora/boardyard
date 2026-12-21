@@ -400,10 +400,23 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           if (lines === null) {
             begin?.();
             await driverReset(port, leaseSignal, boardId, "run", signal, slotId);
-            return;
+            return false;
           }
+          const slotDevice = registry.powerInterface(boardId, slotId)?.key;
+          const portDevice = port.device;
           const stop = AbortSignal.any([signal, leaseSignal]);
           await port.pulse(lines, (ms) => sleep(clock, ms, stop), "run", begin);
+          await registry.rescan("an emulated power cycle");
+          await port.settled();
+          // The USB device in the slot and the port's are the ones from before the reset (their keys hold the USB
+          // device number, which a re-enumeration changes): the same board, as after `by reset`.
+          return (
+            slotDevice !== undefined &&
+            registry.powerInterface(boardId, slotId)?.key === slotDevice &&
+            port.state === "open" &&
+            port.device.tty === portDevice.tty &&
+            port.device.usbPath === portDevice.usbPath
+          );
         },
         fingerprint: async (id, boardId, slotId, signal) => {
           const port = await serial.readyPort(id, boardId);

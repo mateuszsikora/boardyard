@@ -444,6 +444,14 @@ export class BoardRegistry implements BoardPresence {
     }
   }
 
+  /**
+   * Scans the devices once, as at the end of a driver operation, for an operation that ran outside one (`operation`
+   * names it in the warning when the scan takes longer than REFRESH_TIMEOUT_MS): a removal it caused is heard of then.
+   */
+  async rescan(operation: string): Promise<void> {
+    await this.#refreshAfter(operation);
+  }
+
   /** The refresh at the end of an operation, given up after REFRESH_TIMEOUT_MS. */
   async #refreshAfter(operation: string): Promise<void> {
     const refresh = this.#refresh;

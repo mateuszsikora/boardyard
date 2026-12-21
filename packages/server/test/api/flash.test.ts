@@ -339,9 +339,9 @@ it("says the image was written when only the reset into it fails", async () => {
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
 });
 
-it("says the image was written when only the reset into it fails on USB-Serial/JTAG", async () => {
-  // The tty refuses the first change of the lines, the release that lets the chip's backlog through: the chip has
-  // not restarted, so the reset failed.
+it("says the image was written when the USB-Serial/JTAG device goes away before the reset into it", async () => {
+  // The device goes away at the first change of the lines, the release that lets the chip's backlog through, before
+  // the sequence's first step: the chip has not restarted, so the reset failed.
   const t = await setup({}, true);
   const stop = t.transports.listen((call) => {
     if (call.path === t.tty && call.op === "lines") t.transports.lose(t.tty);

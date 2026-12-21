@@ -24,9 +24,10 @@ export type PowerHardware = {
   present(boardId: string): boolean;
   /**
    * The reset of an emulated cycle. `begin`, when given, is called right before the reset's marker, where a capture
-   * window opens.
+   * window opens. Resolves true when the reset left the board's USB devices as they were, so the board that is there
+   * is the one that was: the cycle then skips the check of the returning board, as a reset has none.
    */
-  reset(leaseId: string, boardId: string, signal: AbortSignal, slotId: string, begin?: () => void): Promise<void>;
+  reset(leaseId: string, boardId: string, signal: AbortSignal, slotId: string, begin?: () => void): Promise<boolean>;
   fingerprint(leaseId: string, boardId: string, slotId: string, signal: AbortSignal): Promise<Fingerprint | undefined>;
   /** The end of the lease item's session log. */
   cursor(leaseId: string, boardId: string): LogCursor;
@@ -192,6 +193,7 @@ export class PowerService {
     action: PowerAction,
     signal: AbortSignal,
     begin?: () => void,
+    stayed?: () => void,
   ) {
     const { scheduler } = this.#engine;
     const backend = this.#backend(port);
@@ -200,7 +202,9 @@ export class PowerService {
       action,
       {
         signal,
-        reset: () => this.#hardware.reset(leaseId, boardId, signal, port.id, begin),
+        reset: async () => {
+          if (await this.#hardware.reset(leaseId, boardId, signal, port.id, begin)) stayed?.();
+        },
         wait: (ms) => delay(scheduler.clock, ms, signal),
         changed: (next) => {
           signal.throwIfAborted();
@@ -415,12 +419,17 @@ export class PowerService {
         .run();
     });
     let replaced = false;
+    // An emulated cycle whose reset left the board's USB devices as they were needs no check: it cut no power, and a
+    // check through esptool would reset the board again.
+    let unchanged = false;
     try {
       const state =
         mode === "verify" || (mode === "recover" && port.powerState !== "off")
           ? port.powerState
-          : await this.#switch(leaseId, boardId, port, action, signal, begin);
-      if (action !== "off") {
+          : await this.#switch(leaseId, boardId, port, action, signal, begin, () => {
+              unchanged = true;
+            });
+      if (action !== "off" && !unchanged) {
         const found = await this.#returningFingerprint(leaseId, boardId, port.id, signal, mode === "verify");
         replaced = found.kind !== expected.kind || found.value !== expected.value;
         if (replaced) throw new Error("A different board returned.");

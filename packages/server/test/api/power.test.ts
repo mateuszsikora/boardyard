@@ -223,6 +223,7 @@ it.each([
   await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
   t.transports.emit(c.tty, "before the cycle\r\n");
   await eventually(() => t.server.recordings.cursor(t.id, t.board.id) !== "c_0");
+  const probes = t.driver.callsOf("probe").length;
   let booted = false;
   const stop = t.transports.listen((call) => {
     // The chip runs again when RTS is released, and boots into the port that stayed open.
@@ -238,11 +239,30 @@ it.each([
   const result = PowerResultSchema.parse(await response.json());
   expect(result).toMatchObject({ action: "cycle", emulated: true, state: "unknown" });
   expect(t.driver.callsOf("reset")).toHaveLength(0);
+  // The board's USB device stayed, so no MAC read checks it: on a UART bridge it would reset the board again.
+  expect(t.driver.callsOf("probe")).toHaveLength(probes);
   const log = result.capture?.log;
   if (log?.format !== "lines") throw new Error("expected a lines capture");
   expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "run" });
   expect(text(log.entries)).toContain(BOOT);
   expect(text(log.entries)).not.toContain("before the cycle");
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("checks the board after an emulated cycle whose USB device left during the reset", async () => {
+  // Firmware with its own USB stack takes the bus once the chip restarts: the device is another one, so the cycle
+  // reads the chip's MAC on it before it answers, as after a cut of the power.
+  const t = await setup(false, true, false, undefined, true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  const stop = t.transports.listen((call) => {
+    if (call.path !== "/dev/ttyACM0" || call.op !== "lines" || !call.lines.rts) return;
+    t.unplug();
+    t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", ttys: [{ name: "ttyACM1", interfaceNumber: 2 }] });
+  });
+  const response = await drive(t.clock, t.power("cycle"));
+  stop();
+  expect(PowerResultSchema.parse(await response.json())).toMatchObject({ boardId: t.board.id, emulated: true });
+  expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
   expect(t.lease()?.state).toBe("active");
 });
 

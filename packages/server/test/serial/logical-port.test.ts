@@ -8,7 +8,12 @@ import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { readLog } from "../../src/serial/log-reader.ts";
 import { openSessionLog } from "../../src/serial/log-writer.ts";
 import {
+  BACKLOG_MAX_MS,
+  BACKLOG_QUIET_MS,
+  BACKLOG_WINDOW_MS,
   DEFAULT_BAUD,
+  LEAVE_POLL_MS,
+  LEAVE_WAIT_MS,
   LogicalPort,
   MAX_PENDING_WRITE_BYTES,
   type PortDevice,
@@ -49,7 +54,10 @@ async function setup(
     onError: (error) => errors.push(error),
   });
   cleanup.push(() => log.close());
-  const port = await LogicalPort.open({ boardId: BOARD, open: open ?? transports.open, logger }, device);
+  const port = await LogicalPort.open(
+    { boardId: BOARD, open: open ?? transports.open, logger, now: () => clock.monotonic() },
+    device,
+  );
   cleanup.push(() => port.close());
   port.record(log);
   const read = async (format: "raw" | "lines", since?: string): Promise<LogRead> => {
@@ -276,6 +284,188 @@ describe("LogicalPort", () => {
     ]);
     expect(port.state).toBe("open");
     expect(entries(await read("lines"))).toEqual(["[reset run]", "tx:SYNC"]);
+  });
+
+  it("counts a USB-Serial/JTAG reset done when the device leaves after its first step, and follows it back", async () => {
+    // Firmware with its own USB stack takes the bus once the chip restarts (#167); a UART bridge that goes away
+    // mid-sequence is a failed reset.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    for (const interfaceType of ["usb-serial-jtag", "uart"] as const) {
+      const { transports, port, read } = await setup({ ...JTAG, interfaceType });
+      const stop = transports.listen((call) => {
+        if (call.op === "lines" && call.lines.rts) transports.lose(JTAG.tty);
+      });
+      const pulse = port.pulse(steps, async () => undefined, "run");
+      if (interfaceType === "uart") {
+        await expect(pulse).rejects.toThrow(`the port of ${BOARD} closed during the reset`);
+        stop();
+        continue;
+      }
+      await pulse;
+      stop();
+      expect(port.state).toBe("gone");
+      const back = { ...JTAG, tty: "/dev/ttyACM1" };
+      await port.deviceAdded(back);
+      transports.emit(back.tty, "ESP-ROM:esp32c3-api1-20210207\r\n");
+      expect(port.state).toBe("open");
+      expect(entries(await read("lines"))).toEqual([
+        "[reset run]",
+        "[interface_changed /dev/ttyACM0 disconnected]",
+        "[interface_changed /dev/ttyACM1 (usb-serial-jtag)]",
+        "rx:ESP-ROM:esp32c3-api1-20210207",
+      ]);
+    }
+  });
+
+  it("lets the backlog of a USB-Serial/JTAG port just opened through before the reset's marker", async () => {
+    // The chip keeps what its firmware printed while no host read the port (#167): an ESP32-C6 hands it over just
+    // after the open, an ESP32-C3 at the next change of the lines. A reset sent right after the lease's port opened
+    // put it in the reset's capture.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    const released = { dtr: false, rts: false };
+    const cases = [
+      { name: "c6", jtag: true, age: 0, heard: false, on: "wait", sends: 1, waits: [50, 50, 200, 200] },
+      { name: "c3", jtag: true, age: 0, heard: false, on: "release", sends: 1, waits: [50, 200, 200] },
+      { name: "none", jtag: true, age: 0, heard: false, on: "wait", sends: 0, waits: [50, 200, 200] },
+      { name: "uart", jtag: false, age: 0, heard: false, on: "wait", sends: 1, waits: [200, 200] },
+      // Open long, and the firmware wrote since the open: that write handed the backlog over.
+      { name: "open long", jtag: true, age: BACKLOG_WINDOW_MS, heard: true, on: "wait", sends: 0, waits: [200, 200] },
+      // Open long, but silent since the open: an ESP32-C3's backlog is still in the chip.
+      {
+        name: "silent long",
+        jtag: true,
+        age: BACKLOG_WINDOW_MS,
+        heard: false,
+        on: "release",
+        sends: 1,
+        waits: [50, 200, 200],
+      },
+      {
+        name: "never quiet",
+        jtag: true,
+        age: 0,
+        heard: false,
+        on: "wait",
+        sends: 99,
+        waits: [...Array(10).fill(50), 200, 200],
+      },
+    ] as const;
+    expect([BACKLOG_WINDOW_MS, BACKLOG_QUIET_MS, BACKLOG_MAX_MS]).toEqual([2000, 50, 500]);
+    for (const c of cases) {
+      const { transports, port, clock, read } = await setup({
+        ...JTAG,
+        interfaceType: c.jtag ? "usb-serial-jtag" : "uart",
+      });
+      if (c.heard) transports.emit(JTAG.tty, "uptime=756\r\n");
+      clock.advance(c.age);
+      const waits: number[] = [];
+      let sent = 0;
+      const send = () => transports.emit(JTAG.tty, `uptime=${757 + sent++}\r\n`);
+      const stop = transports.listen((call) => {
+        if (c.on === "release" && call.op === "lines" && sent < c.sends) send();
+      });
+      const wait = async (ms: number) => {
+        waits.push(ms);
+        clock.advance(ms);
+        if (c.on === "wait" && sent < c.sends && waits.length <= 10) send();
+      };
+      let begun = -1;
+      const at = await port.pulse(steps, wait, "run", () => {
+        begun = waits.length;
+      });
+      stop();
+      // A capture's window begins after the backlog, right before the marker.
+      expect({ name: c.name, begun }).toEqual({ name: c.name, begun: c.waits.length - steps.length });
+      const expected = (c.heard ? 1 : 0) + (c.jtag ? Math.min(c.sends, 10) : 0);
+      // Released first on a USB-Serial/JTAG port just opened, then the reset's own steps.
+      const lines = transports.calls.flatMap((call) => (call.op === "lines" ? [call.lines] : []));
+      const release = !c.jtag || c.name === "open long" ? [] : [released];
+      expect({ name: c.name, waits, lines }).toEqual({
+        name: c.name,
+        waits: c.waits,
+        lines: [...release, ...steps.map(({ dtr, rts }) => ({ dtr, rts }))],
+      });
+      // What came before the marker was waited for; on UART it comes during the steps, after it. The reset's
+      // position is the marker's, so a capture from it holds none of the backlog.
+      const all = entries(await read("lines"));
+      expect({ name: c.name, before: all.indexOf("[reset run]") }).toEqual({ name: c.name, before: expected });
+      expect(at).not.toBeNull();
+      expect(entries(await read("lines", at ?? undefined))[0]).toBe("[reset run]");
+    }
+  });
+
+  it("keeps no lines from a USB-Serial/JTAG reset, so a usb-cdc device in its place gets none", async () => {
+    // The lines of usb-cdc belong to the firmware: Arduino's USB CDC sends nothing while DTR is low.
+    const transports = new FakeTransports();
+    const settings: unknown[] = [];
+    const openLines = (device: PortDevice) => (device.interfaceType === "uart" ? { dtr: false, rts: false } : null);
+    const port = await LogicalPort.open(
+      { boardId: BOARD, open: transports.open, openLines, onSettings: (change) => settings.push(change) },
+      JTAG,
+    );
+    cleanup.push(() => port.close());
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    await port.pulse(steps, async () => undefined, "run");
+    const stop = transports.listen((call) => {
+      if (call.op === "lines" && call.lines.rts) transports.lose(JTAG.tty);
+    });
+    await port.pulse(steps, async () => undefined, "run");
+    stop();
+    const cdc: PortDevice = { ...JTAG, tty: "/dev/ttyACM1", interfaceType: "usb-cdc" };
+    await port.deviceAdded(cdc, JTAG);
+    await port.settled();
+    expect(port.state).toBe("open");
+    expect(transports.calls.filter((call) => call.path === cdc.tty && call.op === "lines")).toEqual([]);
+    expect(settings).toEqual([]);
+  });
+
+  it("waits for the loss a USB-Serial/JTAG line change failed on before it counts the reset as failed", async () => {
+    // A tty whose device left refuses TIOCMSET at once; the reader reports the loss a moment later.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    for (const comes of [true, false]) {
+      const transports = new FakeTransports();
+      const open: TransportOpener = async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        const set = transport.setLines.bind(transport);
+        vi.spyOn(transport, "setLines").mockImplementation(async (lines) => {
+          if (!lines.rts) throw new Error("TIOCMSET failed: Input/output error.");
+          return set(lines);
+        });
+        return transport;
+      };
+      const { port, clock } = await setup(JTAG, { open });
+      // Open long enough, and heard since, that the reset has no backlog to let through.
+      transports.emit(JTAG.tty, "uptime=756\r\n");
+      clock.advance(BACKLOG_WINDOW_MS);
+      const waits: number[] = [];
+      const wait = async (ms: number) => {
+        waits.push(ms);
+        // The first wait is the step's own 200 ms; the loss comes on the third poll after the failure.
+        if (comes && waits.length === 4) transports.lose(JTAG.tty);
+      };
+      const pulse = port.pulse(steps, wait, "run");
+      if (comes) {
+        await pulse;
+        expect(port.state).toBe("gone");
+        expect(waits).toEqual([200, LEAVE_POLL_MS, LEAVE_POLL_MS, LEAVE_POLL_MS]);
+      } else {
+        await expect(pulse).rejects.toThrow("TIOCMSET failed: Input/output error.");
+        expect(waits).toHaveLength(1 + LEAVE_WAIT_MS / LEAVE_POLL_MS);
+        expect(port.state).toBe("open");
+      }
+    }
   });
 
   it("sets the open lines after every open until something sets the lines, and only where they apply", async () => {

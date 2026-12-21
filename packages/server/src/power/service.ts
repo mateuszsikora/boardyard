@@ -303,7 +303,8 @@ export class PowerService {
         clock: engine.scheduler.clock,
         settings: capture,
         signal,
-        reset: async () => {
+        reset: async (begin) => {
+          begin();
           const cursor = this.#hardware.cursor(leaseId, boardId);
           try {
             done = await this.#apply(leaseId, boardId, port, action, expected);

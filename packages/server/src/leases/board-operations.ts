@@ -50,7 +50,8 @@ export const RESET_TIMEOUT_MS = 30_000;
 /**
  * The driver's DTR/RTS sequence that resets a board behind `port`'s interface into `kind`, run on the open port
  * (`LogicalPort.pulse`); null when the driver has none for the interface, which then resets through the driver
- * with the port lent to it. Flash, `POST /leases/:id/reset` and the tunnel's recognised resets choose with it.
+ * with the port lent to it. Flash and `POST /leases/:id/reset` choose with it; the tunnel's recognised resets ask
+ * it only on a UART bridge and lend the port to the driver on native USB (`main.ts`).
  */
 export function resetLinesOf(driver: Driver, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
   return driver.resetLines?.(port.device.interfaceType, kind) ?? null;
@@ -132,23 +133,27 @@ export class BoardOperations {
         throw error;
       }
       record(true);
-      const reset = () =>
-        lines === null
-          ? Promise.resolve(flashed.cursor ?? this.#hardware.cursor(leaseId, boardId))
-          : this.#pulse(leaseId, boardId, port, lines, "run", signal).catch((error: unknown) => {
-              if (signal.aborted) throw error;
-              // The image is written and verified: say so, and mark it not retryable, so neither the agent nor a
-              // client that resends retryable errors writes the flash again; a reset is what is missing.
-              throw new BoardyardError("operation_failed", {
-                reason: "reset_failed",
-                retryable: false,
-                hint: `Reset the board with POST /leases/${leaseId}/reset; the image is written, so do not flash again.`,
-                message: `The image was written and verified, but the reset into it failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }.`,
-                details: { written: true },
-              });
-            });
+      const reset = (begin: () => void) => {
+        if (lines === null) {
+          // The driver reset the board after the write already: the window starts now.
+          begin();
+          return Promise.resolve(flashed.cursor ?? this.#hardware.cursor(leaseId, boardId));
+        }
+        return this.#pulse(leaseId, boardId, port, lines, "run", signal, begin).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          // The image is written and verified: say so, and mark it not retryable, so neither the agent nor a
+          // client that resends retryable errors writes the flash again; a reset is what is missing.
+          throw new BoardyardError("operation_failed", {
+            reason: "reset_failed",
+            retryable: false,
+            hint: `Reset the board with POST /leases/${leaseId}/reset; the image is written, so do not flash again.`,
+            message: `The image was written and verified, but the reset into it failed: ${
+              error instanceof Error ? error.message : String(error)
+            }.`,
+            details: { written: true },
+          });
+        });
+      };
       const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
       return {
         boardId,
@@ -169,7 +174,7 @@ export class BoardOperations {
   reset(leaseId: string, boardId: string, mode: ResetMode, capture: CaptureSettings | null): Promise<ResetResult> {
     const kind: ResetKind = mode === "normal" ? "run" : "bootloader";
     return this.#run(leaseId, boardId, "reset", async ({ port, signal, operationId }) => {
-      const reset = () => this.#reset(leaseId, boardId, port, kind, signal);
+      const reset = (begin: () => void) => this.#reset(leaseId, boardId, port, kind, signal, begin);
       const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
       return { boardId, mode, operationId, ...after };
     });
@@ -342,10 +347,11 @@ export class BoardOperations {
     lines: readonly LineStep[],
     kind: ResetKind,
     signal: AbortSignal,
+    begin?: () => void,
   ): Promise<LogCursor> {
-    const cursor = port.cursor() ?? this.#hardware.cursor(leaseId, boardId);
-    await port.pulse(lines, (ms) => sleep(this.#engine.scheduler.clock, ms, signal), kind);
-    return cursor;
+    // The port's position at its marker: on USB-Serial/JTAG the chip's backlog lands between the call and the marker.
+    const before = port.cursor() ?? this.#hardware.cursor(leaseId, boardId);
+    return (await port.pulse(lines, (ms) => sleep(this.#engine.scheduler.clock, ms, signal), kind, begin)) ?? before;
   }
 
   /**
@@ -358,9 +364,11 @@ export class BoardOperations {
     port: LogicalPort,
     kind: ResetKind,
     signal: AbortSignal,
+    begin?: () => void,
   ): Promise<LogCursor> {
     const lines = this.#lines(boardId, port, kind);
-    if (lines !== null) return this.#pulse(leaseId, boardId, port, lines, kind, signal);
+    if (lines !== null) return this.#pulse(leaseId, boardId, port, lines, kind, signal, begin);
+    begin?.();
     const { cursor } = await port.yieldTo(
       () =>
         this.#hardware.operate(
@@ -382,10 +390,10 @@ export class BoardOperations {
     boardId: string,
     port: LogicalPort,
     capture: CaptureSettings | null,
-    reset: () => Promise<LogCursor>,
+    reset: (begin: () => void) => Promise<LogCursor>,
     signal: AbortSignal,
   ): Promise<{ logCursor: LogCursor; capture: Capture | null }> {
-    if (capture === null) return { logCursor: await reset(), capture: null };
+    if (capture === null) return { logCursor: await reset(() => {}), capture: null };
     const from = await recordWindow({ port, clock: this.#engine.scheduler.clock, settings: capture, signal, reset });
     const log = await this.#hardware.read({ leaseId, boardId, format: capture.format, since: from });
     return { logCursor: from, capture: { from, log, duration: capture.seconds } };

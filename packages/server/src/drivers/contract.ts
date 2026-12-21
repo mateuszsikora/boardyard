@@ -88,7 +88,8 @@ export interface Driver {
   /**
    * The DTR/RTS sequence that resets a board behind an interface of `type` into `kind`, for a server that holds the
    * port open and toggles the lines itself, so the session log records the board through the reset (plan U13); null
-   * when the lines reach no reset on that interface, and the caller uses `reset` or `enterBootloader` instead.
+   * when the driver has no such sequence for that interface and kind (the lines reach no reset there, or the reset
+   * needs the driver's own tool), and the caller uses `reset` or `enterBootloader` instead.
    */
   resetLines?(type: InterfaceType, kind: ResetKind): readonly LineStep[] | null;
   /**

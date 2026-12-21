@@ -58,12 +58,20 @@ export function resetInvocation(kind: ResetKind, port: string, interfaceType: In
  * The DTR/RTS sequences of esptool 5 (`esptool/reset.py`), for a server that resets a board on a port it keeps
  * open (plan U13), so the session log records the board's first bytes after the reset. On a UART bridge the
  * DevKit auto-reset circuit makes RTS pull EN low and DTR pull GPIO0 low: `run` is esptool's hard reset (EN low for
- * 100 ms), `bootloader` its classic reset (EN low, then released with GPIO0 held low for 50 ms). Null on native
- * USB: a chip reset through USB-Serial/JTAG can take the USB device away with it, so the port the sequence runs on
- * may vanish half way and a flash that worked would be reported as failed; there, and on `usb-cdc`, where no line
- * reaches a reset, the driver resets through esptool instead.
+ * 100 ms), `bootloader` its classic reset (EN low, then released with GPIO0 held low for 50 ms). On
+ * USB-Serial/JTAG, `run` is esptool's hard reset for a chip on its internal USB (RTS asserted for 200 ms, then a
+ * 200 ms wait after the release): the controller restarts the chip and stays on the bus, so the port that sent the
+ * sequence reads the ROM's and the firmware's first lines (#167). Its `bootloader` stays an esptool run, and so
+ * does every reset on `usb-cdc`, where no line reaches a reset: null there.
  */
 export function resetLines(interfaceType: InterfaceType, kind: ResetKind): readonly LineStep[] | null {
+  if (interfaceType === "usb-serial-jtag" && kind === "run") {
+    // esptool waits 200 ms after the release too, before it sends anything else to the controller.
+    return [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+  }
   if (interfaceType !== "uart") return null;
   return kind === "run"
     ? [

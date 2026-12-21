@@ -91,6 +91,22 @@ async function setup(real = false, native = false, bundle = false, portSwitch?: 
     lease: () => server.engine.getLease(id),
     connect: () => new WebSocket(`${server.url.replace(/^http/, "ws")}/api/v1/leases/${id}/tunnel?board=${board.id}`),
     transports,
+    /**
+     * Runs `then` once, when the emulated cycle's reset restarts the chip: in the driver's reset, or with `lines` at the
+     * sequence's first step on the open port.
+     */
+    onReset: (then: () => void) => {
+      if (!lines) {
+        vi.spyOn(driver, "reset").mockImplementationOnce(async () => then());
+        return;
+      }
+      let done = false;
+      transports.listen((call) => {
+        if (done || call.op !== "lines" || !call.lines.rts) return;
+        done = true;
+        then();
+      });
+    },
     written: (path = "/dev/ttyUSB0") => Buffer.from(transports.written(path)).toString(),
     state: () => server.repo.db.select().from(slot).where(where).get()?.powerState,
   };
@@ -263,6 +279,23 @@ it("checks the board after an emulated cycle whose USB device left during the re
   stop();
   expect(PowerResultSchema.parse(await response.json())).toMatchObject({ boardId: t.board.id, emulated: true });
   expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
+  expect(t.lease()?.state).toBe("active");
+});
+
+it("refuses an emulated cycle while the board's USB device is away, and keeps the lease", async () => {
+  // Firmware that takes over the native USB port leaves it for a few seconds: the lease is reenumerating then, and a
+  // cycle is answered retryable instead of failing and ending the lease board_error.
+  const t = await setup(false, true, false, undefined, true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  t.unplug();
+  await eventually(() => t.lease()?.state === "reenumerating");
+  expect(await (await t.power("cycle")).json()).toMatchObject({
+    error: { code: "board_busy_operation", retryable: true },
+  });
+  t.plug();
+  await eventually(() => t.lease()?.state === "active");
+  const response = await drive(t.clock, t.power("cycle"));
+  expect(response.status).toBe(200);
   expect(t.lease()?.state).toBe("active");
 });
 
@@ -571,31 +604,46 @@ it("resumes verification of an interrupted cycle on the next server", async () =
   expect(server.repo.db.select().from(slot).where(eq(slot.id, t.slotId)).get()?.powerState).toBe("on");
 });
 
-it("verifies the chip when firmware re-enumerates as USB CDC and resumes the same tunnel", async () => {
-  const t = await setup(false, true);
-  const ws = t.connect();
-  await once(ws, "open");
-  try {
-    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
-      t.unplug();
-      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", ttys: [{ name: "ttyACM1", interfaceNumber: 2 }] });
-    });
-    const cycle = await t.power("cycle");
-    expect(PowerResultSchema.parse(await cycle.json())).toMatchObject({ boardId: t.board.id, emulated: true });
-    expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
-    expect(t.events).toContainEqual(
-      expect.objectContaining({
-        type: "board.interface_changed",
-        data: expect.objectContaining({ interface: "usb-cdc" }),
-      }),
-    );
-    ws.send(Buffer.from("after"));
-    await eventually(() => t.written("/dev/ttyACM1") === "after");
-    expect(t.lease()?.state).toBe("active");
-  } finally {
-    ws.close();
-  }
-});
+// The scenarios below run the emulated cycle's reset both ways: through the driver (as on usb-cdc) and with the lines
+// on the open port (as on USB-Serial/JTAG).
+const RESETS = [
+  { reset: "the driver", lines: false },
+  { reset: "the lines", lines: true },
+] as const;
+
+it.each(RESETS)(
+  "verifies the chip when firmware re-enumerates as USB CDC and resumes the same tunnel, reset by $reset",
+  async ({ lines }) => {
+    const t = await setup(false, true, false, undefined, lines);
+    const ws = t.connect();
+    await once(ws, "open");
+    try {
+      t.onReset(() => {
+        t.unplug();
+        t.devices.plug({
+          usbPath: t.usbPath,
+          vid: "cafe",
+          pid: "4001",
+          ttys: [{ name: "ttyACM1", interfaceNumber: 2 }],
+        });
+      });
+      const cycle = await drive(t.clock, t.power("cycle"));
+      expect(PowerResultSchema.parse(await cycle.json())).toMatchObject({ boardId: t.board.id, emulated: true });
+      expect(t.driver.callsOf("probe").at(-1)?.port).toBe("/dev/ttyACM1");
+      expect(t.events).toContainEqual(
+        expect.objectContaining({
+          type: "board.interface_changed",
+          data: expect.objectContaining({ interface: "usb-cdc" }),
+        }),
+      );
+      ws.send(Buffer.from("after"));
+      await eventually(() => t.written("/dev/ttyACM1") === "after");
+      expect(t.lease()?.state).toBe("active");
+    } finally {
+      ws.close();
+    }
+  },
+);
 
 it("ends a lease as board_replaced when another MAC occupies the pinned slot and the original board is still present", async () => {
   const t = await setup(true);
@@ -613,74 +661,84 @@ it("ends a lease as board_replaced when another MAC occupies the pinned slot and
   expect(t.server.repo.db.select().from(boardTable).where(eq(boardTable.id, t.board.id)).get()?.status).toBe("free");
 });
 
-it.each(["stable", "before probe returns", "after probe returns"] as const)(
-  "verifies CDC with a firmware serial when USB is %s",
-  async (timing) => {
-    const t = await setup(false, true);
-    const plug = (tty: string) =>
-      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty });
-    vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
-      t.unplug();
-      plug("ttyACM1");
-    });
-    const probe = t.driver.probe.bind(t.driver);
-    const reads = vi.spyOn(t.driver, "probe").mockImplementation(async (target, call) => {
-      const result = await probe(target, call);
-      if (timing !== "stable") {
-        t.unplug();
-        if (timing === "before probe returns") plug("ttyACM2");
-        else t.clock.setTimeout(() => plug("ttyACM2"), 50);
-      }
-      return result;
-    });
-    const ws = t.connect();
-    await once(ws, "open");
-    try {
-      const cycle = t.power("cycle");
-      await eventually(() => reads.mock.calls.length > 0);
-      await eventually(() => {
-        t.clock.advance(100);
-        return t.lease()?.state !== "power_cycling";
-      });
-      expect(PowerResultSchema.parse(await (await cycle).json())).toMatchObject({
-        boardId: t.board.id,
-        emulated: true,
-      });
-      expect(reads).toHaveBeenCalledTimes(1);
-      expect(t.lease()?.state).toBe("active");
-      ws.send(Buffer.from("ok"));
-      await eventually(() => t.written(timing === "stable" ? "/dev/ttyACM1" : "/dev/ttyACM2") === "ok");
-    } finally {
-      ws.close();
-    }
-  },
-);
-
-it("reads the MAC again when the USB serial changes during the driver's reset", async () => {
-  const t = await setup(false, true);
-  const cdc = (serial: string) =>
-    t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial, tty: "ttyACM1" });
-  vi.spyOn(t.driver, "reset").mockImplementationOnce(async () => {
+it.each(
+  (["stable", "before probe returns", "after probe returns"] as const).flatMap((timing) =>
+    RESETS.map((reset) => ({ timing, ...reset })),
+  ),
+)("verifies CDC with a firmware serial when USB is $timing, reset by $reset", async ({ timing, lines }) => {
+  const t = await setup(false, true, false, undefined, lines);
+  const plug = (tty: string) =>
+    t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial: "BOARD-C6-01", tty });
+  t.onReset(() => {
     t.unplug();
-    cdc("BOARD-C6-01");
+    plug("ttyACM1");
   });
   const probe = t.driver.probe.bind(t.driver);
-  const read = vi.spyOn(t.driver, "probe").mockImplementationOnce(async (target, call) => {
+  const reads = vi.spyOn(t.driver, "probe").mockImplementation(async (target, call) => {
     const result = await probe(target, call);
-    t.unplug();
-    t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
-    cdc("BOARD-C6-02");
+    if (timing !== "stable") {
+      t.unplug();
+      if (timing === "before probe returns") plug("ttyACM2");
+      else t.clock.setTimeout(() => plug("ttyACM2"), 50);
+    }
     return result;
   });
-  const cycle = t.power("cycle");
-  await eventually(() => read.mock.calls.length > 0);
-  await eventually(() => {
-    t.clock.advance(100);
-    return t.lease()?.state === "ended";
-  });
-  expect(await (await cycle).json()).toMatchObject({ error: { code: "lease_ended", reason: "board_replaced" } });
-  expect(read).toHaveBeenCalledTimes(2);
+  const ws = t.connect();
+  await once(ws, "open");
+  try {
+    const cycle = t.power("cycle");
+    await eventually(() => {
+      t.clock.advance(100);
+      return reads.mock.calls.length > 0;
+    });
+    await eventually(() => {
+      t.clock.advance(100);
+      return t.lease()?.state !== "power_cycling";
+    });
+    expect(PowerResultSchema.parse(await (await cycle).json())).toMatchObject({
+      boardId: t.board.id,
+      emulated: true,
+    });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(t.lease()?.state).toBe("active");
+    ws.send(Buffer.from("ok"));
+    await eventually(() => t.written(timing === "stable" ? "/dev/ttyACM1" : "/dev/ttyACM2") === "ok");
+  } finally {
+    ws.close();
+  }
 });
+
+it.each(RESETS)(
+  "reads the MAC again when the USB serial changes during the reset, reset by $reset",
+  async ({ lines }) => {
+    const t = await setup(false, true, false, undefined, lines);
+    const cdc = (serial: string) =>
+      t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", serial, tty: "ttyACM1" });
+    t.onReset(() => {
+      t.unplug();
+      cdc("BOARD-C6-01");
+    });
+    const probe = t.driver.probe.bind(t.driver);
+    const read = vi.spyOn(t.driver, "probe").mockImplementationOnce(async (target, call) => {
+      const result = await probe(target, call);
+      t.unplug();
+      t.driver.answer(t.usbPath, { ...t.chip, mac: "7c:df:a1:00:00:02" });
+      cdc("BOARD-C6-02");
+      return result;
+    });
+    const cycle = t.power("cycle");
+    await eventually(() => {
+      t.clock.advance(100);
+      return read.mock.calls.length > 0;
+    });
+    await eventually(() => {
+      t.clock.advance(100);
+      return t.lease()?.state === "ended";
+    });
+    expect(await (await cycle).json()).toMatchObject({ error: { code: "lease_ended", reason: "board_replaced" } });
+    expect(read).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each(["direct", "via ROM"] as const)(
   "keeps the tunnel when final USB events arrive %s after HTTP success",

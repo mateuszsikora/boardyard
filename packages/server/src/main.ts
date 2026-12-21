@@ -397,7 +397,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         reset: async (id, boardId, signal, slotId, begin) => {
           const { port, leaseSignal } = await leasePort(id, boardId);
           const lines = resetLinesOf(driverOf(boardId), port, "run");
-          if (lines === null) {
+          // A port whose device left after the route let the cycle in (the lease is reenumerating then, which the route
+          // refuses) has nothing to set the lines on: the driver's run waits for the device to come back.
+          if (lines === null || port.state !== "open") {
             begin?.();
             await driverReset(port, leaseSignal, boardId, "run", signal, slotId);
             return false;

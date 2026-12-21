@@ -246,13 +246,36 @@ describe("LinuxDeviceSource", () => {
     await unplugCp2102(t.sys);
     void source.scan();
     release();
-    await failing;
+    // The scan asked for during the failed read read sysfs, so the topology is current.
+    expect(await failing).toBe(true);
     expect(calls).toBe(3);
     expect(summary(events)).toEqual(["removed 1-2.1:3 /dev/ttyUSB0"]);
     expect(t.logger.lines.some((l) => l.level === "error" && l.message === `sysfs scan of ${t.sys} failed:`)).toBe(
       true,
     );
     await source.stop();
+  });
+
+  it("resolves a scan whose read failed to false, and one that read sysfs to true", async () => {
+    const t = await setup();
+    let fail = false;
+    const source = new LinuxDeviceSource({
+      sysRoot: t.sys,
+      clock: t.clock,
+      logger: t.logger,
+      spawnMonitor: () => new FakeMonitor() as unknown as MonitorProcess,
+      read: async (root) => {
+        if (fail) throw new Error("EIO");
+        return readSysfs(root);
+      },
+    });
+    await source.start(() => {});
+    expect(await source.scan()).toBe(true);
+    fail = true;
+    expect(await source.scan()).toBe(false);
+    await source.stop();
+    fail = false;
+    expect(await source.scan()).toBe(false);
   });
 
   it("delivers nothing after stop", async () => {

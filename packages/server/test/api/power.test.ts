@@ -282,6 +282,19 @@ it("checks the board after an emulated cycle whose USB device left during the re
   expect(t.lease()?.state).toBe("active");
 });
 
+it("checks the board after an emulated cycle whose device scan could not read the devices", async () => {
+  // A failed sysfs read leaves the registry as it was before the reset, so it cannot tell the USB device stayed.
+  const t = await setup(false, true, false, undefined, true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  const probes = t.driver.callsOf("probe").length;
+  Object.assign(t.devices, { scan: async () => false });
+  const response = await drive(t.clock, t.power("cycle"));
+  expect(PowerResultSchema.parse(await response.json())).toMatchObject({ boardId: t.board.id, emulated: true });
+  expect(t.driver.callsOf("reset")).toHaveLength(0);
+  expect(t.driver.callsOf("probe")).toHaveLength(probes + 1);
+  expect(t.lease()?.state).toBe("active");
+});
+
 it("refuses an emulated cycle while the board's USB device is away, and keeps the lease", async () => {
   // Firmware that takes over the native USB port leaves it for a few seconds: the lease is reenumerating then, and a
   // cycle is answered retryable instead of failing and ending the lease board_error.

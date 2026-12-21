@@ -42,8 +42,9 @@ class LateSource implements DeviceSource {
     });
     started = true;
   }
-  async scan(): Promise<void> {
+  async scan(): Promise<boolean> {
     this.#flush();
+    return true;
   }
   async stop(): Promise<void> {
     clearTimeout(this.#timer);

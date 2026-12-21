@@ -321,9 +321,8 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       drivers,
       clock,
       logger,
-      refresh: async () => {
-        await options.devices?.scan?.();
-      },
+      // A source without `scan` delivers every change at once, so it is always up to date.
+      refresh: async () => (await options.devices?.scan?.()) ?? true,
       switchesPorts: options.portSwitch !== undefined,
     });
     boards = registry;
@@ -408,16 +407,18 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           const portDevice = port.device;
           const stop = AbortSignal.any([signal, leaseSignal]);
           await port.pulse(lines, (ms) => sleep(clock, ms, stop), "run", begin);
-          await registry.rescan("an emulated power cycle");
+          // Only a scan that read the devices can tell they stayed: after a failed or late one the board is checked.
+          const scanned = await registry.rescan("an emulated power cycle");
           await port.settled();
-          // The USB device in the slot and the port's are the ones from before the reset (their keys hold the USB
-          // device number, which a re-enumeration changes): the same board, as after `by reset`.
+          // The USB device in the slot is the one from before the reset (its key holds the USB device number, which a
+          // re-enumeration changes), and so is the port's (a port takes a new device object each time its interface
+          // comes back): the same board, as after `by reset`.
           return (
+            scanned &&
             slotDevice !== undefined &&
             registry.powerInterface(boardId, slotId)?.key === slotDevice &&
             port.state === "open" &&
-            port.device.tty === portDevice.tty &&
-            port.device.usbPath === portDevice.usbPath
+            port.device === portDevice
           );
         },
         fingerprint: async (id, boardId, slotId, signal) => {

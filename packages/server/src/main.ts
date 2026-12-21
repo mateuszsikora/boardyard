@@ -388,17 +388,22 @@ export async function startServer(config: Config, options: StartOptions = {}): P
           ),
         { kind: "reset", detail: kind },
       );
-    const reset = async (id: string, boardId: string, kind: ResetKind, abort?: AbortSignal, slotId?: string) => {
-      const { port, leaseSignal } = await leasePort(id, boardId);
-      return driverReset(port, leaseSignal, boardId, kind, abort, slotId);
-    };
-
     const powerService = new PowerService(
       engine,
       {
         present: (boardId) => registry.preferredInterface(boardId) !== undefined,
-        reset: async (id, boardId, signal, slotId) => {
-          await reset(id, boardId, "run", signal, slotId);
+        // An emulated cycle is the reset `by reset` does: with the driver's line sequence on the open port when it has
+        // one for the port's interface, so the log holds the boot from its first byte; else through the driver.
+        reset: async (id, boardId, signal, slotId, begin) => {
+          const { port, leaseSignal } = await leasePort(id, boardId);
+          const lines = resetLinesOf(driverOf(boardId), port, "run");
+          if (lines === null) {
+            begin?.();
+            await driverReset(port, leaseSignal, boardId, "run", signal, slotId);
+            return;
+          }
+          const stop = AbortSignal.any([signal, leaseSignal]);
+          await port.pulse(lines, (ms) => sleep(clock, ms, stop), "run", begin);
         },
         fingerprint: async (id, boardId, slotId, signal) => {
           const port = await serial.readyPort(id, boardId);

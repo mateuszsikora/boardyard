@@ -339,6 +339,23 @@ it("says the image was written when only the reset into it fails", async () => {
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
 });
 
+it("says the image was written when only the reset into it fails on USB-Serial/JTAG", async () => {
+  // The tty refuses the first change of the lines, the release that lets the chip's backlog through: the chip has
+  // not restarted, so the reset failed.
+  const t = await setup({}, true);
+  const stop = t.transports.listen((call) => {
+    if (call.path === t.tty && call.op === "lines") t.transports.lose(t.tty);
+  });
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000" })));
+  stop();
+  expect(response.status).toBe(502);
+  const body = (await response.json()) as { error: { code: string; message: string; details?: unknown } };
+  expect(body.error).toMatchObject({ code: "operation_failed", reason: "reset_failed", details: { written: true } });
+  expect(body.error.message).toContain("The image was written and verified, but the reset into it failed");
+  expect(t.driver.callsOf("flash")[0]?.options).toEqual({ reset: false });
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+});
+
 it("resets a board on USB-Serial/JTAG on the open port, so the capture holds its first lines (#167)", async () => {
   // Reset by esptool, firmware that printed for a quarter of a second after boot was done before the port reopened.
   const t = await setup({}, true);

@@ -19,7 +19,11 @@ import type { PortSwitch } from "../../src/power/uhubctl.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { eventually, startTestServer } from "../helpers.ts";
 
-async function setup(real = false, native = false, bundle = false, portSwitch?: PortSwitch) {
+/**
+ * A lease on one board (two with `bundle`) of a UH720, on a UART bridge or with `native` on USB-Serial/JTAG. The driver
+ * resets through esptool, with no line sequences, unless `lines`: the checks of the board's return below hook its reset.
+ */
+async function setup(real = false, native = false, bundle = false, portSwitch?: PortSwitch, lines = false) {
   const clock = new FakeClock();
   const devices = FakeDeviceSource.uh720();
   const usbPath = "1-2.2";
@@ -31,7 +35,7 @@ async function setup(real = false, native = false, bundle = false, portSwitch?: 
         : { usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" },
     );
   plug();
-  const driver = new FakeDriver().answer(usbPath, chip);
+  const driver = new FakeDriver({ lines }).answer(usbPath, chip);
   if (bundle) {
     devices.plug({ usbPath: "1-2.3", vid: "10c4", pid: "ea60", tty: "ttyUSB1" });
     driver.answer("1-2.3", { chip: "esp32s3", mac: "7c:df:a1:00:00:03" });
@@ -207,6 +211,38 @@ it("captures the boot after an emulated cycle, the reset through the driver", as
   const log = result.capture?.log;
   if (log?.format !== "raw") throw new Error("expected a raw capture");
   expect(Buffer.from(log.data, "base64").toString()).toContain(BOOT);
+  expect(t.lease()?.state).toBe("active");
+});
+
+it.each([
+  { name: "a UART bridge", native: false, tty: "/dev/ttyUSB0" },
+  { name: "USB-Serial/JTAG", native: true, tty: "/dev/ttyACM0" },
+])("resets $name with the lines on the open port for an emulated cycle, so the capture holds the boot", async (c) => {
+  // As `by reset` does (#167): through esptool, the chip booted while esptool held the tty, and the start was lost.
+  const t = await setup(false, c.native, false, undefined, true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  t.transports.emit(c.tty, "before the cycle\r\n");
+  await eventually(() => t.server.recordings.cursor(t.id, t.board.id) !== "c_0");
+  let booted = false;
+  const stop = t.transports.listen((call) => {
+    // The chip runs again when RTS is released, and boots into the port that stayed open.
+    if (call.path !== c.tty || call.op !== "lines" || call.lines.rts || booted) return;
+    if (t.transports.calls.some((earlier) => earlier.op === "lines" && earlier.lines.rts)) {
+      booted = true;
+      t.transports.emit(c.tty, `${BOOT}\r\n`);
+    }
+  });
+  const response = await drive(t.clock, t.request({ action: "cycle", capture: 5 }));
+  stop();
+  expect(response.status).toBe(200);
+  const result = PowerResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ action: "cycle", emulated: true, state: "unknown" });
+  expect(t.driver.callsOf("reset")).toHaveLength(0);
+  const log = result.capture?.log;
+  if (log?.format !== "lines") throw new Error("expected a lines capture");
+  expect(log.entries[0]).toMatchObject({ kind: "marker", marker: "reset", detail: "run" });
+  expect(text(log.entries)).toContain(BOOT);
+  expect(text(log.entries)).not.toContain("before the cycle");
   expect(t.lease()?.state).toBe("active");
 });
 
@@ -407,7 +443,7 @@ it("keeps an absent board offline after release during power-on", async () => {
 });
 
 it("refuses a cycle while the RFC2217 bootloader reset owns the board", async () => {
-  const t = await setup();
+  const t = await setup(false, false, false, undefined, true);
   const ws = t.connect();
   await once(ws, "open");
   try {

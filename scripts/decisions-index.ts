@@ -115,15 +115,22 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
   return { content: parts.join("\n"), errors };
 }
 
+const CODE_SPAN = /(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`)/;
+const INLINE_LINK = /!?\[(?<label>(?:`[^`]*`|\\.|[^\\`[\]])*)\]\((?:\\.|\([^()]*\)|[^\\()])*\)/;
+const CELL_TOKEN = new RegExp(`${CODE_SPAN.source}|${INLINE_LINK.source}|${/`+|\\.|\\$|[|[\]]/.source}`, "g");
+
 /**
  * Escape a heading's Markdown for the link text of a table cell. GitHub drops one backslash before each
  * pipe of a table, also in code, where a backslash is content: so every pipe in a code span gets one, and
- * outside code only a pipe that has none. A lone backslash at the end would escape the link's `]`.
+ * outside code only a pipe that has none. A link cannot hold another link, so an inline link becomes its
+ * text; other square brackets, and a lone backslash at the end, would break the link and are escaped.
  */
 function escapeCell(text: string): string {
-  return text.replace(/(`+)(?!`).*?[^`]\1(?!`)|`+|\\.|\\$|\|/g, (m, ticks?: string) => {
-    if (ticks) return m.split("|").join("\\|");
-    return m === "|" || m === "\\" ? `\\${m}` : m;
+  return text.replace(CELL_TOKEN, (token, ...args) => {
+    const { ticks, label } = args.at(-1) as { ticks?: string; label?: string };
+    if (ticks !== undefined) return token.split("|").join("\\|");
+    if (label !== undefined) return escapeCell(label);
+    return ["|", "[", "]", "\\"].includes(token) ? `\\${token}` : token;
   });
 }
 

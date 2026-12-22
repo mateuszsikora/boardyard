@@ -85,6 +85,10 @@ describe("buildIndex and checkIndex", () => {
       ["Open ` a \\| b", "Open ` a \\| b"],
       ["Escaped \\` a \\| b`", "Escaped \\` a \\| b`"],
       ["Tail \\", "Tail \\\\"],
+      ["Bracket ] x [ y \\[ z", "Bracket \\] x \\[ y \\[ z"],
+      ["Code `a[0]`", "Code `a[0]`"],
+      ["Link [a `b]|c`](d(e).md) | x", "Link a `b]\\|c` \\| x"],
+      ["Open [ then [a](b.md)", "Open \\[ then a"],
     ];
     const root = fixture({
       "alpha.md": cells.map(([title]) => `## ${title}\n\nStatus: decided\n`).join("\n"),

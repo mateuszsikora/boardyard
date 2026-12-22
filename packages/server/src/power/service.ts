@@ -375,7 +375,8 @@ export class PowerService {
     }
     const reason = this.#engine.getLease(leaseId)?.ended?.reason;
     if (reason !== undefined) return new BoardyardError("lease_ended", { reason, ...applies });
-    const message = error instanceof Error ? error.message : String(error);
+    // Without its final full stop, since the messages below end with their own.
+    const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, "");
     if (!applied) {
       if (error instanceof BoardyardError) return error;
       return new BoardyardError("operation_failed", { message: `The power ${action} failed: ${message}.` });

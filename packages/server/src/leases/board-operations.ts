@@ -164,13 +164,12 @@ export class BoardOperations {
           if (signal.aborted) throw error;
           // The image is written and verified: say so, and mark it not retryable, so neither the agent nor a
           // client that resends retryable errors writes the flash again; a reset is what is missing.
+          const message = error instanceof Error ? error.message : String(error);
           throw new BoardyardError("operation_failed", {
             reason: "reset_failed",
             retryable: false,
             hint: `Reset the board with POST /leases/${leaseId}/reset; the image is written, so do not flash again.`,
-            message: `The image was written and verified, but the reset into it failed: ${
-              error instanceof Error ? error.message : String(error)
-            }.`,
+            message: `The image was written and verified, but the reset into it failed: ${message.replace(/\.$/, "")}.`,
             details: { written: true },
           });
         });

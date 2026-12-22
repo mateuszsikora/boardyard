@@ -3,7 +3,8 @@
 // event loop's lag under 50 ms at p99. Each port is a pseudo-terminal that a writer process feeds in 32-byte writes,
 // the USB packet size of a CH340, so the reads are as small as on a real USB-UART bridge. Every run reports the
 // maximum lag and the count above 50 ms; a run with BOARDYARD_SPIKE_SECONDS set (as the Raspberry Pi checks of #47 ran it) also
-// holds the maximum under the single-pause limit.
+// holds the maximum under the single-pause limit. The writer's rate and the lag depend on what else loads the machine,
+// so the short run of `pnpm test` measures again, up to twice, when only they fail; a lost or changed byte fails at once.
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -28,6 +29,10 @@ const SECONDS = Number(process.env.BOARDYARD_SPIKE_SECONDS ?? 3);
 const LAG_LIMIT_MS = 50;
 /** The longest single event-loop pause allowed in a hardware run (docs/decisions/server.md). */
 const SINGLE_PAUSE_LIMIT_MS = 250;
+/** Starts the message of a failed check that the machine's load can fail without a fault in the server. */
+const LOAD_DEPENDENT = "depends on the machine's load";
+/** The short run measures again after such a failure; the spike run reports its one measurement. */
+const RETRIES = process.env.BOARDYARD_SPIKE_SECONDS === undefined ? 2 : 0;
 
 /** Byte `n` of a port's output: printable text with a line ending every 80 bytes, repeating every 1520 bytes. */
 const byteAt = (port: number, n: number) => (n % 80 === 79 ? 0x0a : 0x20 + ((n * 7 + port) % 95));
@@ -72,7 +77,11 @@ sys.stdin.read()
 describe("throughput", () => {
   it.skipIf(process.platform === "win32")(
     `records ${PORTS} ports at 921600 baud for ${SECONDS} s without loss and with p99 event-loop lag under 50 ms`,
-    { timeout: (SECONDS + 60) * 1000 },
+    {
+      timeout: (SECONDS + 60) * 1000,
+      // A RegExp: Vitest 5.1 drops a function condition before the test runs, and then retries on every error.
+      retry: { count: RETRIES, condition: new RegExp(`^${LOAD_DEPENDENT}`) },
+    },
     async () => {
       const writer = spawn("python3", [
         "-I",
@@ -159,7 +168,6 @@ describe("throughput", () => {
 
         for (let i = 0; i < PORTS; i++) {
           const bytes = sent[i] ?? 0;
-          expect(bytes).toBeGreaterThan(BYTES_PER_SECOND * SECONDS * 0.95);
           let recorded = 0;
           let mismatches = 0;
           for (const segment of index.list("l_spike", `c6-00000${i}`)) {
@@ -174,7 +182,13 @@ describe("throughput", () => {
           }
           expect({ port: i, recorded, mismatches }).toEqual({ port: i, recorded: bytes, mismatches: 0 });
         }
-        expect(p99LagMs).toBeLessThan(LAG_LIMIT_MS);
+        // Only after every byte was checked: a writer starved of CPU sends less, and a busy host delays the timer.
+        for (const [i, bytes] of sent.entries()) {
+          expect(bytes, `${LOAD_DEPENDENT}: bytes the writer sent to port ${i}`).toBeGreaterThan(
+            BYTES_PER_SECOND * SECONDS * 0.95,
+          );
+        }
+        expect(p99LagMs, `${LOAD_DEPENDENT}: p99 event-loop lag in ms`).toBeLessThan(LAG_LIMIT_MS);
         if (process.env.BOARDYARD_SPIKE_SECONDS !== undefined) expect(maxLagMs).toBeLessThan(SINGLE_PAUSE_LIMIT_MS);
       } finally {
         // Only after a failure is anything left open here.

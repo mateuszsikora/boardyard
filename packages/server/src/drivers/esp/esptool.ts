@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeMac } from "../../boards/identity.ts";
-import { type Clock, systemClock } from "../../clock.ts";
+import { type Clock, systemClock, type TimeoutHandle } from "../../clock.ts";
 import { type DriverCall, DriverError, type DriverFailure, type ProbedHardware } from "../contract.ts";
 
 /** The oldest esptool major version the driver runs: 5 names commands and options with hyphens (plan KTD6). */
@@ -92,8 +92,8 @@ export type ToolRun = ToolResult & { timedOut: boolean; tail: string };
  * code and output. When `signal` aborts, the process gets SIGTERM, and SIGKILL `killGraceMs` later if it is still
  * there; the promise then rejects with the signal's reason once the process is gone. When `timeoutMs` is given and
  * the process is still there after it, it is stopped the same way, and the promise resolves with what it printed and
- * `timedOut` true. A process that cannot be started rejects with the spawn error (`code` `ENOENT` when the
- * executable is not on PATH).
+ * `timedOut` true. Both waits are on `clock`. A process that cannot be started rejects with the spawn error (`code`
+ * `ENOENT` when the executable is not on PATH).
  */
 export function runTool(
   command: readonly string[],
@@ -101,6 +101,7 @@ export function runTool(
   signal: AbortSignal,
   killGraceMs: number = KILL_GRACE_MS,
   timeoutMs?: number,
+  clock: Clock = systemClock,
 ): Promise<ToolRun> {
   const [executable, ...prefix] = command;
   if (executable === undefined) return Promise.reject(new Error("runTool: empty command"));
@@ -118,18 +119,17 @@ export function runTool(
       stderr.push(chunk);
       tail.push(chunk);
     });
-    let killTimer: NodeJS.Timeout | undefined;
+    let killTimer: TimeoutHandle | undefined;
     let timedOut = false;
     const stop = () => {
       if (killTimer !== undefined) return;
       child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), killGraceMs);
-      killTimer.unref();
+      killTimer = clock.setTimeout(() => child.kill("SIGKILL"), killGraceMs);
     };
     const timeout =
       timeoutMs === undefined
         ? undefined
-        : setTimeout(() => {
+        : clock.setTimeout(() => {
             timedOut = true;
             stop();
           }, timeoutMs);
@@ -140,8 +140,8 @@ export function runTool(
     });
     child.on("close", (code, exitSignal) => {
       signal.removeEventListener("abort", stop);
-      if (timeout !== undefined) clearTimeout(timeout);
-      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (timeout !== undefined) clock.clearTimeout(timeout);
+      if (killTimer !== undefined) clock.clearTimeout(killTimer);
       if (signal.aborted) reject(signal.reason);
       else if (spawnError !== undefined) reject(spawnError);
       else
@@ -386,7 +386,7 @@ export type EsptoolOptions = {
   espefuse?: readonly string[];
   /** Default KILL_GRACE_MS. */
   killGraceMs?: number;
-  /** The clock `DriverCall.deadline` is on (its monotonic clock). Default systemClock. */
+  /** The clock `DriverCall.deadline` is on (its monotonic clock), which also times each run. Default systemClock. */
   clock?: Clock;
 };
 
@@ -494,7 +494,7 @@ export class Esptool {
     let result: ToolRun;
     try {
       // Too little time left for that: the call's deadline (withDeadline) ends the run, without its output.
-      result = await runTool(command, args, call.signal, this.#killGraceMs, left > 0 ? left : undefined);
+      result = await runTool(command, args, call.signal, this.#killGraceMs, left > 0 ? left : undefined, this.#clock);
     } catch (error) {
       if (call.signal.aborted) throw error;
       const name = command.join(" ");

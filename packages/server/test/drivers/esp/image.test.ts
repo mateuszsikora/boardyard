@@ -106,6 +106,7 @@ describe("flasher_args.json", () => {
     const error = rejection(() => imageFromBuild(buildUpload(), { ...policy, chip: "esp32s3" }));
     expect(error.code).toBe("invalid_request");
     expect(error.message).toBe("The build is for esp32c6, and the board is an esp32s3.");
+    expect(error.hint).toBe("Build for esp32s3 (idf.py set-target esp32s3), or lease an esp32c6 board for this build.");
   });
 });
 

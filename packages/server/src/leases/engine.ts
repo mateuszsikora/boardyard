@@ -31,6 +31,7 @@ import { boardStatusNotifies, leaseEndNotifies } from "../events/notifications.t
 import { TunnelActivity } from "./activity.ts";
 import {
   assignBoards,
+  type CandidateBoard,
   isAllocatable,
   isAllocatableTo,
   isMatchable,
@@ -67,6 +68,7 @@ import {
 } from "./store.ts";
 import { Timers } from "./timers.ts";
 import { unavailableReason } from "./unavailable.ts";
+import { unservedItems, waitingFor } from "./waiting.ts";
 
 /** Activity and heartbeats are written to SQLite at most this often per lease or ticket (plan KTD2). */
 export const ACTIVITY_WRITE_INTERVAL_MS = 30_000;
@@ -947,7 +949,8 @@ export class LeaseEngine {
    * Not a heartbeat.
    */
   listQueuedTickets(owner?: Owner): Ticket[] {
-    return queuedTickets(this.#repo.db, owner).map((row) => this.#ticketView(row.id));
+    const boards = loadBoards(this.#repo.db);
+    return queuedTickets(this.#repo.db, owner).map((row) => this.#ticketView(row.id, boards));
   }
 
   /** Removes a ticket for the owner (the UI) or on token revocation, whoever holds it. */
@@ -1828,22 +1831,30 @@ export class LeaseEngine {
     };
   }
 
-  #ticketView(ticketId: string): Ticket {
+  /** The ticket as the API answers it; `boards` spares a list of tickets reading the boards for each. */
+  #ticketView(ticketId: string, boards?: readonly CandidateBoard[]): Ticket {
     const db = this.#repo.db;
     const row = getTicket(db, ticketId);
     if (row === undefined) throw new Error(`no ticket ${ticketId}`);
-    const deadline = isQueued(row.state) ? this.#tickets.get(ticketId)?.heartbeatDeadline : null;
+    const queued = isQueued(row.state);
+    const selectors = ticketSelectors(db, ticketId);
+    // A ticket that left the queue waits for no board.
+    const candidates = queued ? (boards ?? loadBoards(db)) : [];
+    const longLeaseCap = queued && row.mode === "long" ? this.#settings(db).longLeaseLimitPerChip : null;
+    const deadline = queued ? this.#tickets.get(ticketId)?.heartbeatDeadline : null;
     return {
       id: row.id,
       state: row.state,
       owner: ownerOf(row),
-      items: ticketSelectors(db, ticketId),
+      items: selectors,
       mode: row.mode,
       idleTimeout: row.idleTimeout,
       until: iso(row.until),
       label: row.label,
       createdAt: row.createdAt.toISOString(),
       position: queuePosition(db, row),
+      waitingFor: waitingFor({ id: row.id, selectors, longLeaseCap }, candidates),
+      unservedItems: queued ? unservedItems(selectors, candidates) : [],
       heartbeatExpiresAt: deadline === null || deadline === undefined ? null : this.#wall(deadline),
       leaseId: row.leaseId,
       ended:

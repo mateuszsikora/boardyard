@@ -9,6 +9,7 @@ import {
   BoardIdSchema,
   ChipSchema,
   compareCodeUnits,
+  espChipName,
   FamilySchema,
   type InterfaceType,
   InterfaceTypeSchema,
@@ -66,6 +67,11 @@ export const AttributeSelectorSchema = z
   .strictObject(
     {
       ...attributeShape,
+      // Only in requests: a response or a backup keeps whatever chip name it carries. An uppercase name already failed
+      // ChipSchema, whose message gives the name to use.
+      chip: ChipSchema.refine((chip) => chip !== chip.toLowerCase() || (espChipName(chip) ?? chip) === chip, {
+        error: (issue) => `Not a chip: write ${String(issue.input)} as ${espChipName(String(issue.input))}.`,
+      }).optional(),
       tags: z
         .array(TagSchema)
         .refine((tags) => new Set(tags).size === tags.length, "tags must not repeat.")
@@ -237,6 +243,11 @@ export const NoMatchingBoardDetailsSchema = z
         "Up to 3 boards that match the selector but are offline, in error, tainted, disabled, unreachable, held or " +
           "excluded from the pool, so no request waits for them; an older server leaves it out.",
       ),
+    unavailableMore: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("How many more such boards there are than `unavailable` lists; an older server leaves it out."),
   })
   .meta({ id: "NoMatchingBoardDetails" });
 export type NoMatchingBoardDetails = z.infer<typeof NoMatchingBoardDetailsSchema>;

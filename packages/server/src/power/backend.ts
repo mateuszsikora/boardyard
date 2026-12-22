@@ -35,7 +35,7 @@ export const hasRealPower = (port: PowerSlot | null | undefined, switchesPorts: 
 export const unreachablePower: SlotBackend = {
   emulated: false,
   async apply() {
-    throw new BoardyardError("capability_missing");
+    throw new BoardyardError("capability_missing", { details: { capability: "power" } });
   },
 };
 

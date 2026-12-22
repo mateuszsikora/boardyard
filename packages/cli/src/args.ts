@@ -8,6 +8,8 @@ import {
   BoardyardError,
   CAPTURE_RULES,
   captureShape,
+  espChipName,
+  IDLE_TIMEOUT,
   LeaseRequestSchema,
   MAX_LEASE_ITEMS,
   refineCaptureOptions,
@@ -129,6 +131,28 @@ export function durationFlag(flag: string, text: string): number {
   return seconds;
 }
 
+/** A whole number of seconds as a duration flag takes it: `10s`, `30m`, `2h`. */
+function durationText(seconds: number): string {
+  if (seconds > 0 && seconds % 3600 === 0) return `${seconds / 3600}h`;
+  if (seconds > 0 && seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+}
+
+/**
+ * The `--idle-timeout` of a lease in seconds; usage error naming its bounds as durations when it is outside them, and
+ * for a longer one what to do instead, which depends on whether the lease is a `long` one already.
+ */
+function idleTimeoutFlag(text: string, long: boolean): number {
+  const seconds = wholeSecondsFlag("--idle-timeout", text);
+  const { min, max } = IDLE_TIMEOUT;
+  if (seconds >= min && seconds <= max) return seconds;
+  const instead = long
+    ? "; leave it out: with --until, the lease does not end when it is idle"
+    : "; a lease that may stay idle longer is a long lease: by acquire --until, e.g. --until 4h";
+  const longer = seconds > max ? instead : "";
+  throw usage(`--idle-timeout takes ${durationText(min)} to ${durationText(max)}, not ${text.trim()}${longer}.`);
+}
+
 /** A duration flag that the API takes in whole seconds. */
 export function wholeSecondsFlag(flag: string, text: string): number {
   const seconds = durationFlag(flag, text);
@@ -166,7 +190,7 @@ export const SELECTOR_OPTIONS = {
 } as const satisfies ParseArgsOptionsConfig;
 
 export const SELECTOR_HELP = `Selector:
-  --chip CHIP               e.g. esp32, esp32s3, esp32c3, esp32c6
+  --chip CHIP               e.g. esp32, esp32s3, esp32c3, esp32c6 (ESP32-C6 works too)
   --family FAMILY           e.g. esp; --family sim for simulated boards
   --tag TAG                 A tag the board must carry; repeat for several.
   --interface TYPE          uart, usb-serial-jtag or usb-cdc
@@ -264,7 +288,7 @@ function flagSelector(values: SelectorValues): Selector {
   const raw: Record<string, unknown> = {};
   if (values.board !== undefined) raw.boardId = values.board;
   if (values.family !== undefined) raw.family = values.family;
-  if (values.chip !== undefined) raw.chip = values.chip;
+  if (values.chip !== undefined) raw.chip = espChipName(values.chip) ?? values.chip;
   if (values.tag !== undefined) raw.tags = values.tag;
   if (values.interface !== undefined) raw.interface = values.interface;
   if (values["allow-efuse-writable"] === true) raw.allowEfuseWritable = true;
@@ -303,7 +327,7 @@ export function itemSelector(text: string): Selector {
       continue;
     }
     if (raw[field] !== undefined) throw usage(`${key} is given twice ${where}; only tag can repeat.`);
-    raw[field] = value;
+    raw[field] = field === "chip" ? (espChipName(value) ?? value) : value;
   }
   if (mixesBoardId(raw)) {
     throw usage(
@@ -357,7 +381,7 @@ export function leaseWish(values: SelectorValues): LeaseWish {
     values.item !== undefined && values.item.length > 0 ? itemSelectors(values, values.item) : [flagSelector(values)];
   const wish: LeaseWish = { items, waitSeconds: DEFAULT_WAIT_SECONDS };
   if (values["idle-timeout"] !== undefined)
-    wish.idleTimeout = wholeSecondsFlag("--idle-timeout", values["idle-timeout"]);
+    wish.idleTimeout = idleTimeoutFlag(values["idle-timeout"], values.until !== undefined);
   if (values.label !== undefined) wish.label = values.label;
   if (values.wait !== undefined && values.wait !== "") wish.waitSeconds = durationFlag("--wait", values.wait);
   if (values.until !== undefined) {

@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { leaseItem } from "@boardyard/server/src/db/schema.ts";
+import { BoardyardError, LeaseRequestResultSchema } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { ExecResultSchema, execOutcome, substitute } from "../../src/commands/exec.ts";
 import { Interrupted } from "../../src/context.ts";
@@ -70,7 +71,129 @@ describe("by attach", () => {
       port: portIn(stderr),
       leaseId: lease.id,
       boardId: lease.items[0]?.board.id,
+      tunnelInUse: false,
     });
+    expect(result.stderr).not.toContain("Warning:");
+  });
+
+  it("warns before the URL when another client holds the tunnel, and still opens the port", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32c6" });
+    const boardId = lease.items[0]?.board.id as string;
+    const monitor = new AbortController();
+    const monitored = by(farm, ["monitor", lease.id], { signal: monitor.signal });
+    await eventually(() => farm.server.engine.activity.isConnected(lease.id, boardId), 5000);
+    let stderr = "";
+    const attached = by(farm, ["attach", lease.id, "--json"], {
+      onStderr: (text) => {
+        stderr = text;
+      },
+    });
+    await eventually(() => portIn(stderr) !== undefined, 5000);
+    // Once the other client is gone, the port works.
+    monitor.abort(new Interrupted("SIGINT"));
+    await monitored;
+    const client = await PyClient.open(portIn(stderr) as number);
+    expect(await client.setBaud(921600)).toBe(921600);
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await attached;
+    expect(result.code).toBe(5);
+    expect(JSON.parse(result.stdout)).toMatchObject({ boardId, tunnelInUse: true });
+    const warning = result.stderr.indexOf(
+      `Warning: another client holds the tunnel to ${boardId}, such as a by monitor`,
+    );
+    expect(warning).toBeGreaterThanOrEqual(0);
+    expect(warning).toBeLessThan(result.stderr.indexOf("rfc2217://"));
+  });
+
+  it("does not warn about a client that has just disconnected, which the server still counted at first", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32c6" });
+    let reads = 0;
+    let stderr = "";
+    const attached = by(farm, ["attach", lease.id, "--json"], {
+      intercept: ({ method, path }) => {
+        if (method !== "GET" || path !== `/api/v1/leases/${lease.id}` || ++reads > 1) return undefined;
+        return jsonResponse(200, { ...lease, items: lease.items.map((item) => ({ ...item, tunnelConnected: true })) });
+      },
+      onStderr: (text) => {
+        stderr = text;
+      },
+    });
+    await eventually(() => portIn(stderr) !== undefined, 5000);
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await attached;
+    expect(reads).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({ tunnelInUse: false });
+    expect(result.stderr).not.toContain("Warning:");
+  });
+
+  it("still opens the port, with the warning, when the second read of the lease fails", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32c6" });
+    let reads = 0;
+    let stderr = "";
+    const attached = by(farm, ["attach", lease.id, "--json"], {
+      intercept: ({ method, path }) => {
+        if (method !== "GET" || path !== `/api/v1/leases/${lease.id}`) return undefined;
+        if (++reads > 1) return jsonResponse(403, new BoardyardError("forbidden").toBody());
+        return jsonResponse(200, { ...lease, items: lease.items.map((item) => ({ ...item, tunnelConnected: true })) });
+      },
+      onStderr: (text) => {
+        stderr = text;
+      },
+    });
+    await eventually(() => portIn(stderr) !== undefined, 5000);
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await attached;
+    expect(reads).toBe(2);
+    expect(result.code).toBe(5);
+    expect(JSON.parse(result.stdout)).toMatchObject({ tunnelInUse: true });
+    expect(result.stderr).toContain("Warning: another client holds the tunnel");
+  });
+
+  it("exits 5 without a URL when the lease ends before the second read", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32c6" });
+    let reads = 0;
+    const result = await by(farm, ["attach", lease.id], {
+      intercept: async ({ method, path }) => {
+        if (method !== "GET" || path !== `/api/v1/leases/${lease.id}`) return undefined;
+        if (++reads > 1) {
+          await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+          return undefined;
+        }
+        return jsonResponse(200, { ...lease, items: lease.items.map((item) => ({ ...item, tunnelConnected: true })) });
+      },
+    });
+    expect(reads).toBe(2);
+    expect(result.code).toBe(5);
+    expect(result.stdout).toBe("");
+  });
+
+  it("does not warn about the tunnel of another board of the lease", async () => {
+    const farm = await startFarm();
+    const items = [{ chip: "esp32" }, { chip: "esp32c6" }];
+    const answer = LeaseRequestResultSchema.parse((await farm.api("POST", "/leases", "alice", { items })).body);
+    if (answer.kind !== "lease") throw new Error("expected a lease");
+    const { lease } = answer;
+    const [taken, free] = lease.items.map((item) => item.board.id) as [string, string];
+    const monitor = new AbortController();
+    const monitored = by(farm, ["monitor", lease.id, "--board", taken], { signal: monitor.signal });
+    await eventually(() => farm.server.engine.activity.isConnected(lease.id, taken), 5000);
+    let stderr = "";
+    const attached = by(farm, ["attach", lease.id, "--board", free, "--json"], {
+      onStderr: (text) => {
+        stderr = text;
+      },
+    });
+    await eventually(() => portIn(stderr) !== undefined, 5000);
+    monitor.abort(new Interrupted("SIGINT"));
+    await monitored;
+    await farm.api("DELETE", `/leases/${lease.id}`, "alice");
+    const result = await attached;
+    expect(JSON.parse(result.stdout)).toMatchObject({ boardId: free, tunnelInUse: false });
+    expect(result.stderr).not.toContain("Warning:");
   });
 
   it("refuses an ended lease and a board outside the lease before it listens", async () => {

@@ -111,7 +111,8 @@ function abortedBy(signal: AbortSignal, error: unknown): boolean {
   return signal.aborted && (error === signal.reason || (error as { name?: string })?.name === "AbortError");
 }
 
-const sleep = (ms: number, signal: AbortSignal) =>
+/** Waits `ms`; rejects with the signal's reason when it aborts first. */
+export const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
     const timer = setTimeout(() => {

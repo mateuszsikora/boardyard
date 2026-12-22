@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { createToken, firstRun, call as rawCall } from "@boardyard/server/test/auth/helpers.ts";
 import {
@@ -24,7 +24,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Client, type FetchLike } from "../../src/client.ts";
 import { CONFIG_PATH, readConfigFile } from "../../src/config.ts";
-import type { Context } from "../../src/context.ts";
+import { type Context, Interrupted } from "../../src/context.ts";
 import { CLIENT_VERSION } from "../../src/main.ts";
 import { type BoardyardMcp, createMcpServer, TOOLS } from "../../src/mcp/server.ts";
 import { AcquireResultSchema, MyLeasesSchema } from "../../src/mcp/tools/leases.ts";
@@ -320,6 +320,7 @@ describe("by mcp: a lease from acquire to release", () => {
     const leaseId = LeaseSchema.parse(lease).id;
     const tunnel = await call("open_tunnel", { leaseId }, TunnelResultSchema);
     expect(tunnel.url).toBe(`rfc2217://localhost:${tunnel.port}`);
+    expect(tunnel.tunnelInUse).toBe(false);
     expect(await call("open_tunnel", { leaseId }, TunnelResultSchema)).toEqual(tunnel);
     expect(mcp.session.tunnelsOf(leaseId)).toHaveLength(1);
     await call("release", { leaseId }, LeaseSchema);
@@ -659,6 +660,76 @@ describe("by mcp: review cases", () => {
     expect(mcp.session.tunnelsOf(leaseId)).toHaveLength(1);
     const moved = await fail("open_tunnel", { leaseId, port: first.port === 65000 ? 65001 : 65000 });
     expect(moved).toMatchObject({ code: "invalid_request", details: { field: "port", url: first.url } });
+  });
+
+  it("says in open_tunnel that another client holds the tunnel, but not for a tool on its own URL", async () => {
+    const farm = await startFarm();
+    // What happens around each read of the lease: `before` it is sent, and `after` its answer, which stays as it was.
+    let reads = 0;
+    let before = async (_read: number) => {};
+    let after = async (_read: number) => {};
+    const fetchLike: FetchLike = async (url, init) => {
+      if (init.method !== "GET" || !/^\/api\/v1\/leases\/[^/]+$/.test(url.pathname)) return fetch(url, init);
+      const read = ++reads;
+      await before(read);
+      const response = await fetch(url, init);
+      await after(read);
+      return response;
+    };
+    const { call, notes, mcp } = await agent(farm, "alice", fetchLike);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const { id: leaseId, items } = LeaseSchema.parse(lease);
+    const boardId = items[0]?.board.id as string;
+    const connected = (wanted: boolean) =>
+      until(() => (farm.server.engine.activity.isConnected(leaseId, boardId) === wanted ? true : undefined), 5000);
+    const own = () => mcp.session.tunnel(leaseId, boardId)?.tunnel.connected === true;
+    const openTunnel = () => {
+      reads = 0;
+      return call("open_tunnel", { leaseId }, TunnelResultSchema);
+    };
+    const attachTool = async (port: number) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => {});
+      await until(() => (own() ? true : undefined), 5000);
+      return socket;
+    };
+
+    const monitor = new AbortController();
+    const monitored = by(farm, ["monitor", leaseId], { signal: monitor.signal });
+    await connected(true);
+    const tunnel = await openTunnel();
+    expect(tunnel.tunnelInUse).toBe(true);
+    const warning = `Warning: another client holds the tunnel to ${boardId}`;
+    expect(notes.filter((note) => note.includes(warning))).toHaveLength(1);
+
+    // The other client leaves and a tool connects to the session's URL before the second read.
+    let local: Socket | undefined;
+    before = async (read) => {
+      if (read !== 2) return;
+      monitor.abort(new Interrupted("SIGINT"));
+      await monitored;
+      await connected(false);
+      local = await attachTool(tunnel.port);
+    };
+    const free = { ...tunnel, tunnelInUse: false };
+    expect(await openTunnel()).toEqual(free);
+    expect(reads).toBe(2);
+    before = async () => {};
+
+    // A tool on the session's URL is known without a second read.
+    expect(await openTunnel()).toEqual(free);
+    expect(reads).toBe(1);
+
+    // The tool disconnects right after the server counted it.
+    after = async (read) => {
+      if (read !== 1) return;
+      local?.destroy();
+      await until(() => (own() ? undefined : true), 5000);
+      await connected(false);
+    };
+    expect(await openTunnel()).toEqual(free);
+    expect(reads).toBe(2);
+    expect(notes.filter((note) => note.includes(warning))).toHaveLength(1);
   });
 
   it("gives back the lease a request created when its answer was lost", async () => {

@@ -122,7 +122,7 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
  */
 function escapeCell(text: string): string {
   return text.replace(/(`+)(?!`).*?[^`]\1(?!`)|`+|\\.|\\$|\|/g, (m, ticks?: string) => {
-    if (ticks) return m.replace(/\|/g, "\\|");
+    if (ticks) return m.split("|").join("\\|");
     return m === "|" || m === "\\" ? `\\${m}` : m;
   });
 }

@@ -70,6 +70,11 @@ export function describeFlash(result: FlashResult): string {
   return `Flashed ${result.boardId}: ${regions}; ${result.verified ? "verified" : "NOT verified"}.`;
 }
 
+/** Prints the answer's `warning` of a flash or reset, when it has one, as a note on stderr. */
+export function noteWarning(ctx: Context, result: { warning: string | null }): void {
+  if (result.warning !== null) ctx.out.note(`Warning: ${result.warning}`);
+}
+
 export const flashCommand: Command = {
   name: "flash",
   summary: "Flash an image onto a leased board, optionally capturing its output.",
@@ -90,6 +95,7 @@ export const flashCommand: Command = {
         ctx.out.note(`Flashing ${describeImage(image)} onto lease ${leaseId}…`);
         const result = await flashImage(ctx, leaseId, image, capture, parsed.values.board);
         ctx.out.note(describeFlash(result));
+        noteWarning(ctx, result);
         ctx.out.result(result, () => (result.capture === null ? "" : logText(result.capture.log)));
         return 0;
       },

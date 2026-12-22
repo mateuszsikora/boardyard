@@ -266,6 +266,17 @@ export const ResetRequestSchema = z
   .meta({ id: "ResetRequest" });
 export type ResetRequest = z.infer<typeof ResetRequestSchema>;
 
+/**
+ * The `warning` of a flash or reset answer: something that went wrong without failing the operation. Today only that
+ * the board's USB device left after the reset and had not come back 5 s after it (#182).
+ */
+const OperationWarningSchema = z
+  .string()
+  .nullable()
+  .describe(
+    "Something to know that did not fail the operation, e.g. that the board's USB device left after the reset and has not come back within 5 s (unplugged, a hub reset, its power cut, or firmware that took over the USB port); null when there is nothing.",
+  );
+
 export const ResetResultSchema = z
   .object({
     boardId: BoardIdSchema,
@@ -273,6 +284,7 @@ export const ResetResultSchema = z
     operationId: OperationIdSchema,
     logCursor: LogCursorSchema.describe("Log position at the reset."),
     capture: CaptureSchema.nullable(),
+    warning: OperationWarningSchema,
   })
   .meta({ id: "ResetResult" });
 export type ResetResult = z.infer<typeof ResetResultSchema>;
@@ -376,6 +388,7 @@ export const FlashResultSchema = z
     verified: z.boolean().describe("True when the flasher's read-back check passed for every region."),
     logCursor: LogCursorSchema.describe("Log position at the reset after flashing."),
     capture: CaptureSchema.nullable(),
+    warning: OperationWarningSchema,
   })
   .meta({ id: "FlashResult" });
 export type FlashResult = z.infer<typeof FlashResultSchema>;

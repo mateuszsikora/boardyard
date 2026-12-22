@@ -147,6 +147,8 @@ by release "$LEASE"
 - The note on stderr gives the end: `Leased c6-a1b2c3 (esp32c6 v0.2) as lease_…; a long lease, ends at 2026-12-21T08:00:00.000Z unless released before.`; `--json` prints the lease with `mode` `long`, its `until`, and `idleTimeout`, `idleExpiresAt` and `hardExpiresAt` null.
 - Nothing ends it before TIME but `by release LEASE` (or the farm's owner), so release it when you are done. `by run` and `by exec` take no `--until`: they release their lease when they end.
 
+When the board's USB device left after the reset of `by flash`, `by reset` or a round of `by run` and had not come back 5 s after it (or by the end of the capture, when that is later), the command still succeeds, and the answer's `warning` says so; `by` notes it on stderr after the command's own note, as `Warning: The image is written and verified, but the board's USB device /dev/ttyACM0 left after the reset and has not come back within 5 s: the board may have been unplugged, its hub reset or its power cut, or its firmware took over the USB port.`, and `--json` keeps it in `warning` (null otherwise, and null too for a device that leaves after the answer: without `--capture` the check runs right after the reset; [the API](api-user.md#flash-reset-and-the-serial-log)).
+
 ### Capture options (`flash`, `reset`, `power`, `run`)
 
 A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too, and on USB-Serial/JTAG for `by flash`, `by run` and `by reset` without `--bootloader`; `by reset --bootloader` there goes through esptool, and on `usb-cdc` and from firmware that takes over the USB bus, so the capture can start later ([session logs](serial-logs-user.md)). A reset through esptool (`usb-cdc`, and `--bootloader` on USB-Serial/JTAG) counts the capture's duration from when the port reopens after it, since nothing is recorded while esptool holds the port. To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
@@ -418,7 +420,7 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | `boardId` | the board |
 | `flash` | `written` (offset, size and SHA-256 of each region) and `verified` of the image's flash |
 | `repeat`, `cold` | the options |
-| `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture` |
+| `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture`, `warning` (the flash's or reset's, below) |
 | `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |
 | `error` | why the run stopped early, or null |
 | `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped it, else null |

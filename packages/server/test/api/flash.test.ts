@@ -17,7 +17,7 @@ import { boardHealth, leaseItem, operation } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
 import { FLASHER_ARGS } from "../../src/drivers/esp/image.ts";
 import { FakeDriver, type FakeDriverOptions } from "../../src/drivers/fake.ts";
-import { flashTimeoutMs } from "../../src/leases/board-operations.ts";
+import { flashTimeoutMs, RETURN_WAIT_MS } from "../../src/leases/board-operations.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { EspResetDetector } from "../../src/tunnel/esp-reset-detector.ts";
 import { eventually, startTestServer } from "../helpers.ts";
@@ -419,6 +419,106 @@ it("captures what a USB-Serial/JTAG board prints after it re-enumerates during t
   expect(text(log.entries)).toContain("[interface_changed /dev/ttyACM1 (usb-serial-jtag)]");
   expect(text(log.entries)).toContain("I (300) app: back on the bus");
   expect(t.lease()?.state).toBe("active");
+  expect(result.warning).toBeNull();
+});
+
+/** What a warning says after the tty of the device that left (#182). */
+const AWAY =
+  "left after the reset and has not come back within 5 s: the board may have been unplugged, its hub reset or its power cut, or its firmware took over the USB port.";
+
+it("warns when the USB-Serial/JTAG device that left during the reset has not come back (#182)", async () => {
+  // The reset counts as done once the device leaves after its first step, whatever made it leave: unplugged, a hub
+  // reset, the slot's power cut. The image is written, so the answer is no error, but it says the board is away.
+  // The device goes from the device source too, as a real one does, so the registry's 10 s window runs meanwhile.
+  for (const capture of [null, "1", "8"] as const) {
+    const t = await setup({}, true);
+    const stop = t.transports.listen((call) => {
+      if (call.op === "lines" && call.lines.rts) {
+        t.transports.lose(t.tty);
+        t.devices.unplug(USB_PATH);
+      }
+    });
+    const start = t.clock.monotonic();
+    const response = await t.drive(t.flash(binForm({ offset: "0x10000", ...(capture && { capture }) })));
+    stop();
+    expect(response.status).toBe(200);
+    const result = FlashResultSchema.parse(await response.json());
+    expect(result.verified).toBe(true);
+    expect(result.warning).toBe(`The image is written and verified, but the board's USB device ${t.tty} ${AWAY}`);
+    // It waited RETURN_WAIT_MS after the reset, or the capture's window when that is longer.
+    const waited = t.clock.monotonic() - start;
+    expect({ capture, waited: waited >= RETURN_WAIT_MS }).toEqual({ capture, waited: true });
+    expect(waited).toBeLessThan((capture === "8" ? 8_000 : RETURN_WAIT_MS) + 1_000);
+    // The wait ends before the registry's window, which would end the lease with board_removed.
+    expect(t.lease()?.ended).toBeNull();
+    // The lease operation's event says so too.
+    const finished = t.events.find((event) => event.type === "lease.operation.finished");
+    expect(finished).toMatchObject({ level: "warning", data: { ok: true, warning: result.warning } });
+  }
+});
+
+it("says nothing when the USB-Serial/JTAG device that left during the reset comes back in time", async () => {
+  const t = await setup({}, true);
+  const stop = t.transports.listen((call) => {
+    if (call.op === "lines" && call.lines.rts) {
+      t.transports.lose(t.tty);
+      t.devices.unplug(USB_PATH);
+      // Firmware with its own USB stack is back on the bus 3 s later.
+      t.clock.setTimeout(() => t.devices.plug(jtag("ttyACM1")), 3_000);
+    }
+  });
+  const response = await t.drive(t.post("/reset", { mode: "normal" }));
+  stop();
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  expect(result.warning).toBeNull();
+  const log = LogReadSchema.parse(
+    await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log?since=${result.logCursor}`)).json(),
+  );
+  if (log.format !== "lines") throw new Error("expected lines");
+  expect(text(log.entries)).toContain("[interface_changed /dev/ttyACM1 (usb-serial-jtag)]");
+  expect(t.lease()?.ended).toBeNull();
+  const finished = t.events.find((event) => event.type === "lease.operation.finished");
+  expect(finished?.level).toBe("info");
+  expect(finished?.data).not.toHaveProperty("warning");
+});
+
+it("waits for a board that a reset through the driver took off the bus, and warns when it stays away", async () => {
+  // Without a line sequence the driver resets the board with the port lent to it; a device that re-enumerates after
+  // the port's reopen attempts leaves the port gone until the registry reports it back.
+  for (const back of [true, false]) {
+    const t = await setup({ lines: false }, true);
+    vi.spyOn(t.driver, "reset").mockImplementation(async () => {
+      t.devices.unplug(USB_PATH);
+      if (back) t.clock.setTimeout(() => t.devices.plug(jtag("ttyACM1")), 3_000);
+    });
+    const response = await t.drive(t.post("/reset", { mode: "normal" }));
+    expect(response.status).toBe(200);
+    const result = ResetResultSchema.parse(await response.json());
+    expect({ back, warning: result.warning }).toEqual({
+      back,
+      warning: back ? null : `The board's USB device ${t.tty} ${AWAY}`,
+    });
+    expect(t.lease()?.ended).toBeNull();
+  }
+});
+
+it("warns after a reset whose USB-Serial/JTAG device left and stayed away", async () => {
+  const t = await setup({}, true);
+  const stop = t.transports.listen((call) => {
+    if (call.op === "lines" && call.lines.rts) {
+      t.transports.lose(t.tty);
+      t.devices.unplug(USB_PATH);
+    }
+  });
+  const response = await t.drive(t.post("/reset", { mode: "normal", capture: 2 }));
+  stop();
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  expect(result.warning).toBe(`The board's USB device ${t.tty} ${AWAY}`);
+  if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(result.capture.log.entries)).toContain(`[interface_changed ${t.tty} disconnected]`);
+  expect(t.lease()?.ended).toBeNull();
 });
 
 it("refuses flasher_args.json paths outside the build directory before esptool runs", async () => {

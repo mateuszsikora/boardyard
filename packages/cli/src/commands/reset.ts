@@ -13,6 +13,7 @@ import {
 } from "../args.ts";
 import type { Command, Context } from "../context.ts";
 import { logText } from "../output.ts";
+import { noteWarning } from "./flash.ts";
 
 const HELP = `Usage: by reset LEASE [--bootloader] [--board BOARD_ID] [capture] [--json]
 
@@ -62,6 +63,7 @@ export const resetCommand: Command = {
       run: async (ctx) => {
         const result = await resetBoard(ctx, leaseId, capture, { mode, board: parsed.values.board });
         ctx.out.note(`Reset ${result.boardId}${mode === "bootloader" ? " into the bootloader" : ""}.`);
+        noteWarning(ctx, result);
         ctx.out.result(result, () => (result.capture === null ? "" : logText(result.capture.log)));
         return 0;
       },

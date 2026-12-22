@@ -121,6 +121,31 @@ describe("the lease commands", () => {
     expect(LeaseSchema.parse(JSON.parse(again.stdout)).id).toBe(lease.id);
   });
 
+  it("notes the warning of a flash or reset, and keeps it in --json", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    const flashed = await by(farm, ["flash", lease.id, appFile(), "--json"]);
+    const flash = FlashResultSchema.parse(JSON.parse(flashed.stdout));
+    expect(flash.warning).toBeNull();
+    expect(flashed.stderr).not.toContain("Warning:");
+    const reset = ResetResultSchema.parse(JSON.parse((await by(farm, ["reset", lease.id, "--json"])).stdout));
+    expect(reset.warning).toBeNull();
+
+    const warning = "The board's USB device /dev/ttyACM0 left after the reset and has not come back within 5 s.";
+    const intercept = (request: { method: string; path: string }) => {
+      if (request.method !== "POST") return undefined;
+      if (request.path.endsWith("/flash")) return jsonResponse(200, { ...flash, warning });
+      if (request.path.endsWith("/reset")) return jsonResponse(200, { ...reset, warning });
+      return undefined;
+    };
+    const human = await by(farm, ["flash", lease.id, appFile()], { intercept });
+    expect(human.code).toBe(0);
+    expect(human.stderr).toContain(`verified.\nWarning: ${warning}\n`);
+    const json = await by(farm, ["reset", lease.id, "--json"], { intercept });
+    expect(json.stderr).toContain(`Warning: ${warning}\n`);
+    expect(ResetResultSchema.parse(JSON.parse(json.stdout)).warning).toBe(warning);
+  });
+
   it("flash writes --part files without IMAGE, and with a .bin IMAGE at its --offset", async () => {
     const farm = await startFarm();
     const lease = await farm.lease("alice", { chip: "esp32" });

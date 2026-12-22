@@ -48,6 +48,20 @@ export function flashTimeoutMs(bytes: number): number {
 export const RESET_TIMEOUT_MS = 30_000;
 
 /**
+ * How long after the reset of a flash or reset the board's serial device may be away before the answer's `warning`
+ * says it has not come back (#182), and how often the operation looks. Counted from the end of the reset, and waited
+ * for only after the capture window, so a capture of that length or longer adds no wait. Shorter than the registry's
+ * re-enumeration window (REENUMERATION_GRACE_MS, 10 s), after which a leased board that stays away ends its lease.
+ */
+export const RETURN_WAIT_MS = 5_000;
+export const RETURN_POLL_MS = 100;
+
+/** The `warning` of a flash or reset whose board's serial device `tty` left after the reset and stayed away. */
+export function awayWarning(tty: string, written: boolean): string {
+  return `${written ? "The image is written and verified, but the" : "The"} board's USB device ${tty} left after the reset and has not come back within ${RETURN_WAIT_MS / 1000} s: the board may have been unplugged, its hub reset or its power cut, or its firmware took over the USB port.`;
+}
+
+/**
  * The driver's DTR/RTS sequence that resets a board behind `port`'s interface into `kind`, run on the open port
  * (`LogicalPort.pulse`); null when the driver has none for the interface, which then resets through the driver
  * with the port lent to it. Flash and `POST /leases/:id/reset` choose with it; the tunnel's recognised resets ask
@@ -161,7 +175,7 @@ export class BoardOperations {
           });
         });
       };
-      const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
+      const { away, ...after } = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
       return {
         boardId,
         operationId,
@@ -173,6 +187,7 @@ export class BoardOperations {
         // esptool 5 checks every written region's MD5 and fails the write when one differs (plan KTD24).
         verified: true,
         ...after,
+        warning: away === null ? null : awayWarning(away, true),
       };
     });
   }
@@ -182,8 +197,8 @@ export class BoardOperations {
     const kind: ResetKind = mode === "normal" ? "run" : "bootloader";
     return this.#run(leaseId, boardId, "reset", async ({ port, signal, operationId }) => {
       const reset = (begin: () => void) => this.#reset(leaseId, boardId, port, kind, signal, begin);
-      const after = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
-      return { boardId, mode, operationId, ...after };
+      const { away, ...after } = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
+      return { boardId, mode, operationId, ...after, warning: away === null ? null : awayWarning(away, false) };
     });
   }
 
@@ -241,7 +256,7 @@ export class BoardOperations {
     }
   }
 
-  #run<T>(
+  #run<T extends { warning: string | null }>(
     leaseId: string,
     boardId: string,
     kind: BoardOperationKind,
@@ -251,7 +266,7 @@ export class BoardOperations {
     return this.#track(this.#hardware.reserve(boardId, () => this.#runReserved(leaseId, boardId, kind, work)));
   }
 
-  async #runReserved<T>(
+  async #runReserved<T extends { warning: string | null }>(
     leaseId: string,
     boardId: string,
     kind: BoardOperationKind,
@@ -285,7 +300,12 @@ export class BoardOperations {
         data: { leaseId, operation: { id: operationId, kind, boardId, startedAt: ctx.now.toISOString() } },
       });
     });
-    const finish = (state: "succeeded" | "failed" | "interrupted", error: BoardyardError | null) =>
+    // A success with a warning (the board's device did not come back) is a `warning` event too, with the warning.
+    const finish = (
+      state: "succeeded" | "failed" | "interrupted",
+      error: BoardyardError | null,
+      warning: string | null = null,
+    ) =>
       scheduler.run("finishOperation", (ctx) => {
         ctx.tx
           .update(operation)
@@ -296,7 +316,7 @@ export class BoardOperations {
           type: "lease.operation.finished",
           leaseId,
           boardId,
-          ...(error === null ? {} : { level: "warning" as const }),
+          ...(error === null && warning === null ? {} : { level: "warning" as const }),
           data: {
             leaseId,
             operationId,
@@ -305,12 +325,13 @@ export class BoardOperations {
             ok: error === null,
             error: error?.toBody().error ?? null,
             logCursor: this.#hardware.cursor(leaseId, boardId),
+            ...(warning === null ? {} : { warning }),
           },
         });
       });
     try {
       const result = await work({ port, signal, operationId });
-      finish("succeeded", null);
+      finish("succeeded", null, result.warning);
       return result;
     } catch (error) {
       const failure = this.#failure(leaseId, kind, error);
@@ -413,7 +434,12 @@ export class BoardOperations {
     }
   }
 
-  /** Runs `reset`, inside a capture window when `capture` asks for one, and reads the window from the log. */
+  /**
+   * Runs `reset`, inside a capture window when `capture` asks for one, and reads the window from the log. Then, when
+   * the port has lost its device (it left during the reset or the window: a USB-Serial/JTAG reset counts as done when
+   * the device leaves after its first step, whatever made it leave), waits until RETURN_WAIT_MS after the reset for it
+   * to come back; `away` is the tty of a device that did not, else null.
+   */
   async #resetAndCapture(
     leaseId: string,
     boardId: string,
@@ -421,10 +447,35 @@ export class BoardOperations {
     capture: CaptureSettings | null,
     reset: (begin: () => void) => Promise<LogCursor>,
     signal: AbortSignal,
-  ): Promise<{ logCursor: LogCursor; capture: Capture | null }> {
-    if (capture === null) return { logCursor: await reset(() => {}), capture: null };
-    const from = await recordWindow({ port, clock: this.#engine.scheduler.clock, settings: capture, signal, reset });
+  ): Promise<{ logCursor: LogCursor; capture: Capture | null; away: string | null }> {
+    const clock = this.#engine.scheduler.clock;
+    let resetAt = 0;
+    const timed = async (begin: () => void) => {
+      const at = await reset(begin);
+      resetAt = clock.monotonic();
+      return at;
+    };
+    if (capture === null) {
+      const logCursor = await timed(() => {});
+      return { logCursor, capture: null, away: await this.#away(port, resetAt, signal) };
+    }
+    const from = await recordWindow({ port, clock, settings: capture, signal, reset: timed });
     const log = await this.#hardware.read({ leaseId, boardId, format: capture.format, since: from });
-    return { logCursor: from, capture: { from, log, duration: capture.seconds } };
+    return {
+      logCursor: from,
+      capture: { from, log, duration: capture.seconds },
+      away: await this.#away(port, resetAt, signal),
+    };
+  }
+
+  /** The tty of the port's device when it is away and stays away until RETURN_WAIT_MS after `resetAt`; else null. */
+  async #away(port: LogicalPort, resetAt: number, signal: AbortSignal): Promise<string | null> {
+    const clock = this.#engine.scheduler.clock;
+    while (port.state === "gone") {
+      const left = resetAt + RETURN_WAIT_MS - clock.monotonic();
+      if (left <= 0) return port.device.tty;
+      await sleep(clock, Math.min(RETURN_POLL_MS, left), signal);
+    }
+    return null;
   }
 }

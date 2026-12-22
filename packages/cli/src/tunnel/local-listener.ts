@@ -85,6 +85,8 @@ export type Tunnel = {
   port: number;
   /** Settles with why the tunnel ended on its own (`lease_ended`, or a refusal); never rejects. */
   ended: Promise<BoardyardError>;
+  /** True while a local client is connected and its WebSocket is open, so this tunnel holds the board's one tunnel. */
+  readonly connected: boolean;
   /** Closes the listener, the local connection and the WebSocket. */
   close: () => Promise<void>;
 };
@@ -154,6 +156,9 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
     url: listener.url,
     port: listener.port,
     ended,
+    get connected() {
+      return active?.pipe.state === "open";
+    },
     close: async () => {
       done = true;
       watch.close();

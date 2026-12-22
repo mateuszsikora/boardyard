@@ -5,26 +5,34 @@
 
 import { BoardParamSchema, BoardyardError, LeaseIdSchema } from "@boardyard/shared";
 import { z } from "zod";
-import { leaseBoard } from "../../commands/attach.ts";
+import { heldByAnother, leaseBoard, tunnelInUseWarning } from "../../commands/attach.ts";
 import { openTunnel } from "../../tunnel/local-listener.ts";
 import { CHANGES, defineTool, type Tool } from "./tool.ts";
 
-export const TunnelResultSchema = z.object({
+const TunnelSchema = z.object({
   url: z.string().describe("rfc2217://localhost:<port>: pass it as the serial port to esptool, idf.py or pySerial."),
   port: z.int().positive(),
   leaseId: LeaseIdSchema,
   boardId: z.string(),
 });
 
+export const TunnelResultSchema = TunnelSchema.extend({
+  tunnelInUse: z
+    .boolean()
+    .describe(
+      "True when another client, not a tool on this URL, held the board's tunnel at this call, such as a by monitor: until it disconnects, a tool on the URL gets nothing from the board and fails as if the board were silent.",
+    ),
+});
+
 export const CloseTunnelResultSchema = z.object({
-  closed: z.array(TunnelResultSchema).describe("The tunnels that were closed; empty when none was open."),
+  closed: z.array(TunnelSchema).describe("The tunnels that were closed; empty when none was open."),
 });
 
 export const tunnelTools: Tool[] = [
   defineTool({
     name: "open_tunnel",
     description:
-      "Open a local RFC2217 port for the leased board and return its URL, rfc2217://localhost:<port>, which esptool (--port), idf.py (-p) and pySerial take as a serial port, e.g. `esptool --port rfc2217://localhost:4000 chip-id`. The port listens on 127.0.0.1 only and takes one connection at a time; it stays open until close_tunnel, release, the end of the lease, or the exit of this MCP server. One tunnel per board: calling it again for the same board returns the same URL (an error when it names another `port`). Bytes through a connected tunnel count as activity on the lease; an open tunnel without a connected tool does not.",
+      "Open a local RFC2217 port for the leased board and return its URL, rfc2217://localhost:<port>, which esptool (--port), idf.py (-p) and pySerial take as a serial port, e.g. `esptool --port rfc2217://localhost:4000 chip-id`. The port listens on 127.0.0.1 only and takes one connection at a time; it stays open until close_tunnel, release, the end of the lease, or the exit of this MCP server. One tunnel per board: calling it again for the same board returns the same URL (an error when it names another `port`). Bytes through a connected tunnel count as activity on the lease; an open tunnel without a connected tool does not. When `tunnelInUse` is true, another client, such as a by monitor, holds the board's tunnel, and until it disconnects a tool on the URL fails as if the board were silent: stop that client first.",
     input: z.strictObject({
       leaseId: LeaseIdSchema,
       board: BoardParamSchema,
@@ -32,9 +40,15 @@ export const tunnelTools: Tool[] = [
     }),
     output: TunnelResultSchema,
     annotations: CHANGES,
-    run: async (args, { session }) => {
+    run: async (args, { session, signal }) => {
       const ctx = session.ctx;
-      const { boardId } = await leaseBoard(ctx, args.leaseId, args.board, "board");
+      const target = await leaseBoard(ctx, args.leaseId, args.board, "board", signal);
+      const { boardId } = target;
+      // Before the tunnel is looked up: a close_tunnel during this wait must not leave the answer with a closed port.
+      const own = () => session.tunnel(args.leaseId, boardId)?.tunnel.connected === true;
+      const tunnelInUse = await heldByAnother(ctx, args.leaseId, target, signal, own);
+      // A cancel that arrived with the lease's answer aborted no request; it must not leave a tunnel nobody asked for.
+      signal.throwIfAborted();
       const { open, created } = await session.tunnelFor(args.leaseId, boardId, () =>
         openTunnel({
           client: ctx.client,
@@ -54,7 +68,8 @@ export const tunnelTools: Tool[] = [
           details: { field: "port", url },
         });
       }
-      return { url, port, leaseId: args.leaseId, boardId };
+      if (tunnelInUse) ctx.out.note(tunnelInUseWarning(boardId));
+      return { url, port, leaseId: args.leaseId, boardId, tunnelInUse };
     },
   }),
   defineTool({

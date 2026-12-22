@@ -90,12 +90,14 @@ A typical loop: `flash` with `capture` (seconds; 10 or more for firmware with it
 
 ## Use esptool, idf.py or a serial monitor
 
-`open_tunnel` answers `{"url": "rfc2217://localhost:<port>", "port", "leaseId", "boardId"}`. The port listens on 127.0.0.1 and takes one connection at a time, so pass the URL to one tool:
+`open_tunnel` answers `{"url": "rfc2217://localhost:<port>", "port", "leaseId", "boardId", "tunnelInUse"}`. The port listens on 127.0.0.1 and takes one connection at a time, so pass the URL to one tool:
 
 ```sh
 esptool --port 'rfc2217://localhost:<port>?timeout=30' chip-id
 idf.py -p rfc2217://localhost:<port> monitor
 ```
+
+`tunnelInUse` is true when another client held the board's tunnel at the call, such as a `by monitor` or a tool on a `by attach` of the same lease; a tool on this session's own URL does not count. The port is open all the same, but until that client disconnects a tool on the URL gets nothing from the board, and esptool fails with `No serial data received` although the board is fine. Stop the other client, then run the tool.
 
 Calling `open_tunnel` again for the same board returns the same URL; naming another `port` then fails with `invalid_request` until `close_tunnel`. The port closes with `close_tunnel`, `release`, the end of the lease, or the end of the MCP server. Tunnel drops, reconnects and the end of the lease are noted on the MCP server's stderr; what the tunnel does meanwhile is in [the serial tunnel](tunnel-user.md).
 

@@ -120,6 +120,14 @@ Status: decided (#19)
 
 **Rejected:** one WebSocket for the whole `by attach`, because of the activity rule above. **Rejected:** a new local connection taking over from the connected one, because a monitor left running would lose its connection to whichever tool connects next without being told; the server refuses a second tunnel for the same reason.
 
+## `by attach` warns when another client holds the tunnel
+
+Status: decided (#206)
+
+`by attach` reads the lease before it listens. When the board's item says `tunnelConnected`, it prints a warning on stderr before the URL, sets `tunnelInUse` in its `--json` line, and opens the port all the same; `open_tunnel` of `by mcp` answers the same field, since an agent does not see that server's stderr. Without it, the only sign was a note after a tool had connected, while the tool itself failed with an error that blames the board. The port stays useful because the pipe retries `tunnel_in_use`: the other client may be about to leave, and the server can take a moment to see a closed connection. `open_tunnel` does not count a tool on the session's own tunnel, since asking again for an open tunnel's URL is normal. A tunnel that reads as taken is read again 250 ms later before anything is said, because the server counts a client for some milliseconds after it disconnected, and a warning then would send the agent looking for a client that does not exist.
+
+**Rejected:** exiting with `tunnel_in_use`, because an attach started right after another client closed would fail on a connection that is already going away, and the tunnel can be taken after the check anyway. **Rejected:** answering `open_tunnel` with a warning text, because the text would only repeat what the tool's description says of the field; it is said there because [`tools/list` gives no output schemas](#toolslist-of-by-mcp-gives-no-output-schemas).
+
 ## `by exec` replaces $BY_PORT in its command's arguments
 
 Status: decided (#19)

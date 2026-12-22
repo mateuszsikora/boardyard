@@ -17,7 +17,10 @@ export type Tool = {
   description: string;
   /** An object schema: MCP tool arguments are a JSON object. */
   input: z.ZodObject;
-  /** An object schema: MCP structured content is a JSON object. */
+  /**
+   * What the answer holds, an object since MCP structured content is one. It types `run`, and the test clients check
+   * every answer against it; tools/list leaves it out for its size (docs/decisions/cli.md).
+   */
   output: z.ZodObject;
   annotations: ToolAnnotations;
   /**

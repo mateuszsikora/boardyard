@@ -6,8 +6,9 @@ import { REPO } from "./helpers.ts";
 
 const SUFFIX = ".test.ts";
 
-test("every file of test/e2e runs in exactly one job of ci.yml per chip", () => {
+test("every file of test/e2e runs in exactly one job of ci.yml for each of the four chips", () => {
   const workflow = readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8");
+  assert.match(workflow, /^ {8}chip: \[esp32, esp32s3, esp32c3, esp32c6\]$/m);
   const list = workflow.match(/^ {8}tests:\n((?: {10}- .+\n)+)/m)?.[1];
   assert.ok(list, "ci.yml has no `tests` list in the matrix of sim-e2e");
   const split = list

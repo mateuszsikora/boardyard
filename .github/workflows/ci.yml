@@ -154,7 +154,7 @@ jobs:
     # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
     if: ${{ !cancelled() && needs.firmware.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

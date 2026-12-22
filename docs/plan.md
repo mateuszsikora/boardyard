@@ -912,7 +912,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Edge case: `{chip: "esp32c6"}` never gets a `sim` board, not even when every physical C6 is leased; `{family: "sim", chip: "esp32c6"}` and its `boardId` do.
 - Error path: an agent token cannot define or remove simulated boards.
 
-**Verification:** The sim e2e job passes in CI; from this unit on, U13, U15, U18, and U19 add their scenarios to it. On PRs these scenarios run on esp32s3 only; all four chips run nightly and on `main` (Verification Contract).
+**Verification:** The sim e2e job passes in CI; from this unit on, U13, U15, U18, and U19 add their scenarios to it. On PRs these scenarios run on esp32s3 only; all four chips run nightly and on `main` (Verification Contract). (superseded in part: all four chips run on PRs too; see [the decision](decisions/tooling.md#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip))
 
 ### U13. Flash, capture, reset, and log routes
 
@@ -1135,10 +1135,10 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 
 **Files:**
 - Create: `test/e2e/setup.ts`, `test/e2e/acquire-flash-capture.test.ts`, `test/e2e/tunnel-esptool.test.ts`, `test/e2e/restart.test.ts`, `test/e2e/cleanup.test.ts`, `test/e2e/pyserial-open.test.ts`
-- Modify: `.github/workflows/ci.yml` (PR e2e job), create `.github/workflows/nightly.yml` (full matrix)
+- Modify: `.github/workflows/ci.yml` (PR e2e job), create `.github/workflows/nightly.yml` (full matrix) (superseded in part: `ci.yml` runs the full matrix every time, and there is no `nightly.yml`; see [the decision](decisions/tooling.md#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip))
 
 **Approach:**
-- One simulated board per M1 chip, each with a configured MAC. esp32sim runs in real time and full cleanup takes minutes per board, so PRs run a smoke subset on the most mature chip (esp32s3), while the full four-chip matrix runs nightly and on every push to `main`.
+- One simulated board per M1 chip, each with a configured MAC. esp32sim runs in real time and full cleanup takes minutes per board, so PRs run a smoke subset on the most mature chip (esp32s3), while the full four-chip matrix runs nightly and on every push to `main`. (superseded in part: PRs run all four chips too, each chip split over three jobs; see [the decision](decisions/tooling.md#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip))
 - The suite drives the system only through the `by` CLI and the public API, so it doubles as a contract test of the CLI output.
 - Gaps found in esp32sim are recorded for the user (Q1), not worked around silently and not filed upstream.
 
@@ -1151,7 +1151,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Integration: a board can be leased, released, cleaned, and leased again.
 - Integration: `by run` (server-side flash only) on a simulated board ends with the partial erase, not a full `erase-flash`.
 
-**Verification:** The PR smoke subset passes on every PR, and the nightly four-chip matrix passes on `main`.
+**Verification:** The PR smoke subset passes on every PR, and the nightly four-chip matrix passes on `main`. (superseded in part: the four-chip matrix runs on every PR; see [the decision](decisions/tooling.md#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip))
 
 ### U20. Container image, compose, and release pipeline
 
@@ -1635,7 +1635,7 @@ This unit is kept so the power design stays visible (KTD14); it gets no issue fo
 | Lint and format | `pnpm lint` | every unit |
 | Types | `pnpm typecheck` | every unit |
 | Unit and integration tests | `pnpm test` | every unit with code |
-| End-to-end against esp32sim | `pnpm test:e2e` (needs the esp32sim binary and ROM ELFs; CI downloads one exact release with a checksum). PRs run the esp32s3 smoke subset; nightly and `main` run all four chips | U36 and every later unit touching leases, tunnel, flash, cleanup, or CLI; U12 and U17, which land before U36, are gated by their unit and integration tests |
+| End-to-end against esp32sim | `pnpm test:e2e` (needs the esp32sim binary and ROM ELFs; CI downloads one exact release with a checksum). PRs run the esp32s3 smoke subset; nightly and `main` run all four chips (superseded in part: PRs run all four chips too; see [the decision](decisions/tooling.md#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip)) | U36 and every later unit touching leases, tunnel, flash, cleanup, or CLI; U12 and U17, which land before U36, are gated by their unit and integration tests |
 | Idle firmware builds | firmware job in `ci.yml` (ESP-IDF container, four chips, cached by `firmware/` hash) | U14 and any firmware change |
 | Container smoke test | `pnpm test:smoke` (builds the image and checks `/healthz` and `/api/version`) | U20 and changes to `docker/` |
 | OpenAPI drift | the generated OpenAPI file in the repo must match the server's | U4 onward, any route change |

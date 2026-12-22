@@ -226,6 +226,14 @@ The `bootloader` reset of a USB-Serial/JTAG board stays an esptool run (`--befor
 
 **Rejected:** keeping esptool's reset and reading what the controller kept meanwhile, because it keeps a few lines at most, and the C3 kept none. **Rejected:** only waiting for quiet after the open, because the C3 hands its old lines over at a line change, not at the open; and moving the marker after the sequence's first step, because the C3's ROM printed its first line about 60 ms after that step, so a later marker risks cutting it. **Rejected:** the sequence on the open port for the tunnel's resets of a USB-Serial/JTAG board as well, because of the re-enumeration window above, which a reset on the open port does not wait for.
 
+## A reset on USB-Serial/JTAG waits for a quiet port before its marker
+
+Status: decided (#193)
+
+`LogicalPort.pulse` on USB-Serial/JTAG waits before every `reset` marker until the port has received nothing for 50 ms, at most 500 ms, not only on a port just opened or silent since its open ([the decision above](#a-flash-or-reset-on-usb-serialjtag-resets-the-chip-with-the-lines-on-the-open-port-too)). The chip restarts at the sequence's first step, right after the marker, so a line it sent just before was recorded after the marker: on the farm, 3 of 7 back-to-back emulated power cycles of an ESP32-C3 running the idle firmware started their capture with a heartbeat, about 1 ms after the marker and 2 to 4 ms before the ROM's banner. The 50 ms count from the reset's turn, not from the last byte received, because the port had been quiet for a second when the heartbeat was in transit. On the farm on 2026-12-22, 15 back-to-back `by power LEASE cycle --capture 6s` on that ESP32-C3 started with an old heartbeat 6 times with 0.5.0 and never with the wait; in 11 of those 15 the heartbeat came 50 to 51 ms before the marker, right after the wait began, so it had been in transit. The lines are still released only on a port that can have a backlog in the chip. A reset takes 50 ms longer, and up to 500 ms longer when the firmware prints without a pause; the capture's seconds count from the marker and are not shortened. A line printed between the wait and the first step can still slip through, and so can the output of firmware that never pauses, so `by guide` and the user documents say so.
+
+**Rejected:** only documenting the stray line, because agents compare captures that should start with the ROM's banner. **Rejected:** the same wait on a UART bridge, because no stray line was seen there and the tunnel's recognised resets use the same sequence while esptool waits for the ROM.
+
 ## A flash or reset says when the board's device did not return after the reset
 
 Status: decided (#182)

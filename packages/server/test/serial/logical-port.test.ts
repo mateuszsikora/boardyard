@@ -320,7 +320,7 @@ describe("LogicalPort", () => {
     }
   });
 
-  it("lets the backlog of a USB-Serial/JTAG port just opened through before the reset's marker", async () => {
+  it("lets the old firmware's output through before a USB-Serial/JTAG reset's marker", async () => {
     // The chip keeps what its firmware printed while no host read the port (#167): an ESP32-C6 hands it over just
     // after the open, an ESP32-C3 at the next change of the lines. A reset sent right after the lease's port opened
     // put it in the reset's capture.
@@ -334,8 +334,36 @@ describe("LogicalPort", () => {
       { name: "c3", jtag: true, age: 0, heard: false, on: "release", sends: 1, waits: [50, 200, 200] },
       { name: "none", jtag: true, age: 0, heard: false, on: "wait", sends: 0, waits: [50, 200, 200] },
       { name: "uart", jtag: false, age: 0, heard: false, on: "wait", sends: 1, waits: [200, 200] },
-      // Open long, and the firmware wrote since the open: that write handed the backlog over.
-      { name: "open long", jtag: true, age: BACKLOG_WINDOW_MS, heard: true, on: "wait", sends: 0, waits: [200, 200] },
+      // Open long, and the firmware wrote since the open: that write handed the backlog over, so no release.
+      {
+        name: "open long",
+        jtag: true,
+        age: BACKLOG_WINDOW_MS,
+        heard: true,
+        on: "wait",
+        sends: 0,
+        waits: [50, 200, 200],
+      },
+      // The same, with a line still in transit over USB when the reset is asked for (#193): the port has been quiet
+      // for long, so only a wait counted from the reset, not from the last byte, lets it in before the marker.
+      {
+        name: "open long, in transit",
+        jtag: true,
+        age: BACKLOG_WINDOW_MS,
+        heard: true,
+        on: "wait",
+        sends: 1,
+        waits: [50, 50, 200, 200],
+      },
+      {
+        name: "open long, never quiet",
+        jtag: true,
+        age: BACKLOG_WINDOW_MS,
+        heard: true,
+        on: "wait",
+        sends: 99,
+        waits: [...Array(10).fill(50), 200, 200],
+      },
       // Open long, but silent since the open: an ESP32-C3's backlog is still in the chip.
       {
         name: "silent long",
@@ -383,9 +411,9 @@ describe("LogicalPort", () => {
       // A capture's window begins after the backlog, right before the marker.
       expect({ name: c.name, begun }).toEqual({ name: c.name, begun: c.waits.length - steps.length });
       const expected = (c.heard ? 1 : 0) + (c.jtag ? Math.min(c.sends, 10) : 0);
-      // Released first on a USB-Serial/JTAG port just opened, then the reset's own steps.
+      // Released first on a USB-Serial/JTAG port just opened or silent since, then the reset's own steps.
       const lines = transports.calls.flatMap((call) => (call.op === "lines" ? [call.lines] : []));
-      const release = !c.jtag || c.name === "open long" ? [] : [released];
+      const release = !c.jtag || c.heard ? [] : [released];
       expect({ name: c.name, waits, lines }).toEqual({
         name: c.name,
         waits: c.waits,
@@ -415,7 +443,7 @@ describe("LogicalPort", () => {
       };
       const { port, clock, read } = await setup(JTAG, { open });
       if (refused === "first step") {
-        // Open long enough, and heard since, that the reset has no backlog to let through.
+        // Open long enough, and heard since, that the reset releases nothing before its first step.
         transports.emit(JTAG.tty, "uptime=756\r\n");
         clock.advance(BACKLOG_WINDOW_MS);
       }
@@ -425,6 +453,7 @@ describe("LogicalPort", () => {
         steps,
         async (ms) => {
           waits.push(ms);
+          clock.advance(ms);
         },
         "run",
         () => {
@@ -432,10 +461,34 @@ describe("LogicalPort", () => {
         },
       );
       await expect(pulse).rejects.toThrow("TIOCMSET failed: Input/output error.");
-      expect({ refused, waits, begun }).toEqual({ refused, waits: [], begun: refused === "first step" });
+      // The only wait is the one for quiet before the marker; none follows the refusal.
+      const quiet = refused === "first step" ? [BACKLOG_QUIET_MS] : [];
+      expect({ refused, waits, begun }).toEqual({ refused, waits: quiet, begun: refused === "first step" });
       expect(port.state).toBe("open");
       expect(entries(await read("lines")).includes("[reset run]")).toBe(refused === "first step");
     }
+  });
+
+  it("records no reset when a USB-Serial/JTAG device leaves during the wait before the marker", async () => {
+    const { transports, port, clock, read } = await setup();
+    transports.emit(JTAG.tty, "uptime=756\r\n");
+    clock.advance(BACKLOG_WINDOW_MS);
+    let begun = false;
+    const pulse = port.pulse(
+      [{ dtr: false, rts: true, ms: 200 }],
+      async (ms) => {
+        clock.advance(ms);
+        transports.lose(JTAG.tty);
+      },
+      "run",
+      () => {
+        begun = true;
+      },
+    );
+    await expect(pulse).rejects.toThrow(`the port of ${BOARD} closed during the reset`);
+    expect(begun).toBe(false);
+    expect(transports.calls.some((call) => call.op === "lines")).toBe(false);
+    expect(entries(await read("lines"))).toEqual(["rx:uptime=756", "[interface_changed /dev/ttyACM0 disconnected]"]);
   });
 
   it("fails a reset queued behind another when the device left before its turn", async () => {
@@ -504,23 +557,25 @@ describe("LogicalPort", () => {
         return transport;
       };
       const { port, clock } = await setup(JTAG, { open });
-      // Open long enough, and heard since, that the reset has no backlog to let through.
+      // Open long enough, and heard since, that the reset releases nothing before its first step.
       transports.emit(JTAG.tty, "uptime=756\r\n");
       clock.advance(BACKLOG_WINDOW_MS);
       const waits: number[] = [];
       const wait = async (ms: number) => {
         waits.push(ms);
-        // The first wait is the step's own 200 ms; the loss comes on the third poll after the failure.
-        if (comes && waits.length === 4) transports.lose(JTAG.tty);
+        clock.advance(ms);
+        // First the quiet before the marker and the step's own 200 ms; the loss comes on the third poll after the
+        // failure.
+        if (comes && waits.length === 5) transports.lose(JTAG.tty);
       };
       const pulse = port.pulse(steps, wait, "run");
       if (comes) {
         await pulse;
         expect(port.state).toBe("gone");
-        expect(waits).toEqual([200, LEAVE_POLL_MS, LEAVE_POLL_MS, LEAVE_POLL_MS]);
+        expect(waits).toEqual([BACKLOG_QUIET_MS, 200, LEAVE_POLL_MS, LEAVE_POLL_MS, LEAVE_POLL_MS]);
       } else {
         await expect(pulse).rejects.toThrow("TIOCMSET failed: Input/output error.");
-        expect(waits).toHaveLength(1 + LEAVE_WAIT_MS / LEAVE_POLL_MS);
+        expect(waits).toHaveLength(2 + LEAVE_WAIT_MS / LEAVE_POLL_MS);
         expect(port.state).toBe("open");
       }
     }

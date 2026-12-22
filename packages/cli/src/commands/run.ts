@@ -1,7 +1,7 @@
 // `by run` (plan U17, R23): acquire, flash with a capture, and release in one command, releasing on every way out,
-// Ctrl+C and SIGTERM included. `--repeat N` flashes once and then resets and captures N-1 more times in the same
-// lease, so N runs cost one cleanup; `--cold` erases the data partitions before every round. Documented in
-// docs/features/cli-user.md.
+// Ctrl+C, SIGTERM and a closed stdout included. `--repeat N` flashes once and then resets and captures N-1 more
+// times in the same lease, so N runs cost one cleanup; `--cold` erases the data partitions before every round.
+// Documented in docs/features/cli-user.md.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -30,7 +30,7 @@ import {
   SELECTOR_OPTIONS,
   usage,
 } from "../args.ts";
-import { type Command, type Context, Interrupted } from "../context.ts";
+import { type Command, type Context, INTERRUPTS, Interrupted } from "../context.ts";
 import {
   coldFirstImage,
   coldImage,
@@ -52,8 +52,9 @@ import { resetBoard } from "./reset.ts";
 const HELP = `Usage: by run [selector] [IMAGE] [--part OFFSET=FILE]... [--capture DURATION] [--repeat N [--cold]] [--out DIR] [--json]
 
 Lease a board, flash IMAGE onto it with a capture, print the capture, and release the lease. The lease is
-released however the command ends, also on Ctrl+C and SIGTERM. IMAGE is an ESP-IDF build directory (or its
-flasher_args.json) or a single .bin, as for by flash.
+released however the command ends, also on Ctrl+C, on SIGTERM and when the reader of its output goes away
+(by run … | head). IMAGE is an ESP-IDF build directory (or its flasher_args.json) or a single .bin, as for
+by flash.
 
   --offset OFFSET     Flash offset of a single .bin (see by flash --help).
   --part OFFSET=FILE  Also write the .bin FILE at OFFSET; repeat for each file. With --part alone, IMAGE may be
@@ -102,7 +103,7 @@ export const RunResultSchema = z.object({
       "True when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason.",
     ),
   error: ErrorDetailSchema.nullable().describe("Why the run stopped before its last round."),
-  interrupted: z.enum(["SIGINT", "SIGTERM"]).nullable(),
+  interrupted: z.enum(INTERRUPTS).nullable(),
 });
 export type RunResult = z.infer<typeof RunResultSchema>;
 

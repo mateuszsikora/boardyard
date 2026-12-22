@@ -17,6 +17,8 @@ import {
 export type Io = {
   stdout: (chunk: string | Uint8Array) => void;
   stderr: (text: string) => void;
+  /** Resolves once everything written has left, or failed to, and a failure has aborted the signal; at once unless given. */
+  flushed?: () => Promise<void>;
 };
 
 export class Output {
@@ -64,6 +66,11 @@ export class Output {
     if (text.length === 0) return;
     if (from === "stdout" && !this.json) this.#io.stdout(text);
     else this.#io.stderr(text);
+  }
+
+  /** Waits until what was written has left or failed, so that `Context.signal` says whether its reader went away. */
+  async flushed(): Promise<void> {
+    await this.#io.flushed?.();
   }
 
   /** A line on stderr: progress, queue position, a warning. */

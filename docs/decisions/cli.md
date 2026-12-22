@@ -64,6 +64,14 @@ SIGINT and SIGTERM abort the request in flight; `by run` then releases its lease
 
 **Rejected:** exit 1 after a signal, because an agent could not tell an interruption from a failure.
 
+## A closed stdout or stderr ends a command as a signal does, with 141
+
+Status: decided (#203)
+
+Agents pipe `by` into `head` and `grep -m1`. When the reader goes away, the failed write (`EPIPE`) aborts the command as SIGINT does, so `by run` and `by exec` release their lease and `by acquire` gives up its ticket, or the lease it got when the write of its ID or of a note failed, since the caller may not know the ID; and `by` exits 141, 128 plus the number of SIGPIPE, which a shell reports for most programs in that place. The results of `by run` and `by exec` say `interrupted: "SIGPIPE"`. A command whose work was done when its last write failed exits 141 too, since its output did not arrive, but a failure keeps its own code. `by exec` stops its command with SIGTERM, because Python and Node.js programs ignore SIGPIPE. A first Ctrl+C after the pipe closed does not count as the second signal, so it does not cut the release short. Any other failed write, such as a full disk, gives leases and tickets back in the same way, but is an error of its own (`internal_error`, exit 1), since nothing chose to stop reading.
+
+**Rejected:** exit 0, because under `set -o pipefail` a run stopped halfway would look complete. **Rejected:** finishing the command without its output, because the board would stay leased for rounds nobody reads. **Rejected:** ignoring a closed stderr, because `by run … 2>&1 | head` closes both. **Rejected:** keeping the lease of a `by acquire` whose stderr alone was closed, because it exits 141, and a script that stops on a non-zero exit would never release it.
+
 ## With --json, an error is written to stdout as its error body
 
 Status: decided (#18)
@@ -180,7 +188,7 @@ The API has no route that writes to a board's serial port; the tunnel is the onl
 
 Status: decided (#33)
 
-When `by mcp` ends (stdin closed, SIGINT or SIGTERM), it cancels the tickets still waiting in the queue and closes its local tunnels, and leaves every lease to its `idleTimeout`, as plan KTD19 says, including a lease granted to one of its tickets that no call has claimed yet. The agent knows that ticket's ID, so a `by mcp` started again finds the lease with `wait_ticket` (or `list_my_leases`) within the `idleTimeout`; after it, the server ends the lease on its own. A call still running at the exit is stopped, and an `acquire` that was waiting cancels its ticket and releases a lease granted meanwhile, since the agent never got that answer.
+When `by mcp` ends (stdin closed, SIGINT or SIGTERM, or stdout or stderr closed), it cancels the tickets still waiting in the queue and closes its local tunnels, and leaves every lease to its `idleTimeout`, as plan KTD19 says, including a lease granted to one of its tickets that no call has claimed yet. The agent knows that ticket's ID, so a `by mcp` started again finds the lease with `wait_ticket` (or `list_my_leases`) within the `idleTimeout`; after it, the server ends the lease on its own. A call still running at the exit is stopped, and an `acquire` that was waiting cancels its ticket and releases a lease granted meanwhile, since the agent never got that answer.
 
 **Rejected:** releasing every lease on exit, because an MCP host restarts its servers (an update, a reconnect) and the agent would lose its board in the middle of a task. **Rejected:** releasing a granted, unclaimed lease on exit as `by acquire` does when it gives up, because the agent can still claim it through the ticket.
 

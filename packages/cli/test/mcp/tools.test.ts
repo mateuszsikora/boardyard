@@ -782,6 +782,34 @@ describe("by mcp: review cases", () => {
     await monitored;
   });
 
+  it("opens no tunnel for a call cancelled right after the lease's answer arrived", async () => {
+    const farm = await startFarm();
+    const cancel = new AbortController();
+    let answered = false;
+    let armed = false;
+    const fetchLike: FetchLike = async (url, init) => {
+      const response = await fetch(url, init);
+      if (!armed || init.method !== "GET" || !/^\/api\/v1\/leases\/[^/]+$/.test(url.pathname)) return response;
+      // The whole answer is here before the cancel, so the aborted signal cannot fail the request any more.
+      const { status, headers } = response;
+      const body = await response.text();
+      cancel.abort();
+      await until(() => (init.signal?.aborted ? true : undefined), 2000);
+      answered = true;
+      return new Response(body, { status, headers });
+    };
+    const { call, client, mcp } = await agent(farm, "alice", fetchLike);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    armed = true;
+    const opening = client.callTool({ name: "open_tunnel", arguments: { leaseId } }, { signal: cancel.signal });
+    await expect(opening).rejects.toThrow();
+    await until(() => (answered ? true : undefined), 2000);
+    // Long enough for a listener to open, had the call gone on.
+    await realSleep(200);
+    expect(mcp.session.tunnelsOf(leaseId)).toEqual([]);
+  });
+
   it("gives back the lease a request created when its answer was lost", async () => {
     const farm = await startFarm();
     let lost = 0;

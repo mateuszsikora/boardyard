@@ -47,6 +47,8 @@ export const tunnelTools: Tool[] = [
       // Before the tunnel is looked up: a close_tunnel during this wait must not leave the answer with a closed port.
       const own = () => session.tunnel(args.leaseId, boardId)?.tunnel.connected === true;
       const tunnelInUse = await heldByAnother(ctx, args.leaseId, target, signal, own);
+      // A cancel that arrived with the lease's answer aborted no request; it must not leave a tunnel nobody asked for.
+      signal.throwIfAborted();
       const { open, created } = await session.tunnelFor(args.leaseId, boardId, () =>
         openTunnel({
           client: ctx.client,

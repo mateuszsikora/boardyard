@@ -125,6 +125,7 @@ function escapeCell(text: string): string {
   return unlinkInline(text, {
     code: (raw) => raw.split("|").join("\\|"),
     text: (raw) => raw.replace(/\\.|\\$|[|[\]]/g, (m) => (m.length === 1 ? `\\${m}` : m)),
+    joint: "<!-- -->",
   });
 }
 

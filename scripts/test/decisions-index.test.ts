@@ -94,6 +94,7 @@ describe("buildIndex and checkIndex", () => {
       ["Ticks [``a ] b``](x)", "Ticks ``a ] b``"],
       ["Nested [a [b] c](x)", "Nested a \\[b\\] c"],
       ["Inner [a [b](c) d](e)", "Inner \\[a b d\\](e)"],
+      ["Joint [`a`](x)`b` [*c*](x)*d*", "Joint `a`<!-- -->`b` *c*<!-- -->*d*"],
       ["Call f[T](a, b)", "Call f\\[T\\](a, b)"],
       ["Open [ then [a](b.md)", "Open \\[ then a"],
     ];

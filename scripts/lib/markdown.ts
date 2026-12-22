@@ -149,11 +149,12 @@ function linkTailEnd(text: string, at: number): number | undefined {
 
 /**
  * Replace every inline link and image of one line by its text, and map the code spans and the text between
- * them. As in CommonMark, code binds tighter than brackets and a link holds no other link.
+ * them. As in CommonMark, code binds tighter than brackets and a link holds no other link. `joint` goes
+ * between two equal markers that meet where a link was, so that they do not merge.
  */
 export function unlinkInline(
   line: string,
-  map: { code: (raw: string) => string; text: (raw: string) => string },
+  map: { code: (raw: string) => string; text: (raw: string) => string; joint?: string },
 ): string {
   let spans: { start: number; end: number; output: () => string }[] = [];
   let openers: { start: number; label: number; image: boolean; active: boolean }[] = [];
@@ -181,12 +182,18 @@ export function unlinkInline(
     }
   }
   let output = "";
+  const append = (part: string) => {
+    if (/[`*_]/.test(part.charAt(0)) && output.endsWith(part.charAt(0))) output += map.joint ?? "";
+    output += part;
+  };
   let done = 0;
   for (const span of spans) {
-    output += map.text(line.slice(done, span.start)) + span.output();
+    append(map.text(line.slice(done, span.start)));
+    append(span.output());
     done = span.end;
   }
-  return output + map.text(line.slice(done));
+  append(map.text(line.slice(done)));
+  return output;
 }
 
 /**

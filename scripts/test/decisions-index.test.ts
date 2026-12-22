@@ -88,6 +88,7 @@ describe("buildIndex and checkIndex", () => {
       ["Bracket ] x [ y \\[ z", "Bracket \\] x \\[ y \\[ z"],
       ["Code `a[0]`", "Code `a[0]`"],
       ["Link [a `b]|c`](d(e).md) | x", "Link a `b]\\|c` \\| x"],
+      ["Call f[T](a, b)", "Call f\\[T\\](a, b)"],
       ["Open [ then [a](b.md)", "Open \\[ then a"],
     ];
     const root = fixture({

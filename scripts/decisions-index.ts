@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { headingAnchors, maskCode } from "./lib/markdown.ts";
+import { CODE_SPAN, headingAnchors, INLINE_LINK, maskCode } from "./lib/markdown.ts";
 
 /** File stem → section title in the index, in index order. */
 export const DOMAINS: Record<string, string> = {
@@ -115,8 +115,6 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
   return { content: parts.join("\n"), errors };
 }
 
-const CODE_SPAN = /(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`)/;
-const INLINE_LINK = /!?\[(?<label>(?:`[^`]*`|\\.|[^\\`[\]])*)\]\((?:\\.|\([^()]*\)|[^\\()])*\)/;
 const CELL_TOKEN = new RegExp(`${CODE_SPAN.source}|${INLINE_LINK.source}|${/`+|\\.|\\$|[|[\]]/.source}`, "g");
 
 /**

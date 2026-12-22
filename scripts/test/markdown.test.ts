@@ -10,6 +10,10 @@ describe("slugify", () => {
     assert.equal(slugify("Go to docs/decisions"), "go-to-docsdecisions");
     assert.equal(slugify("U12. RFC2217 tunnel"), "u12-rfc2217-tunnel");
     assert.equal(slugify("A [link](x.md) **bold**"), "a-link-bold");
+    assert.equal(slugify("Code [`a`](b.md) x"), "code-a-x");
+    assert.equal(slugify("Paren [a](d(e).md) x"), "paren-a-x");
+    assert.equal(slugify("Call f[T](a, b)"), "call-fta-b");
+    assert.equal(slugify("Code `[a](b)` x"), "code-ab-x");
     assert.equal(slugify("Two  spaces"), "two--spaces");
     assert.equal(slugify("`Map<string, Lease>` store"), "mapstring-lease-store");
     assert.equal(slugify("`_internal` helpers"), "_internal-helpers");

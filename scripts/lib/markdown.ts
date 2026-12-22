@@ -19,6 +19,16 @@ export interface Link {
   line: number;
 }
 
+/** An inline code span; group `ticks` holds its backticks. */
+export const CODE_SPAN = /(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`)/;
+/**
+ * An inline link or image; group `label` holds its text. The destination has no spaces unless it is in
+ * `<…>`, so `f[T](a, b)` is not a link, as on GitHub.
+ */
+export const INLINE_LINK =
+  /!?\[(?<label>(?:`[^`]*`|\\.|[^\\`[\]])*)\]\(\s*(?:<[^<>]*>|(?!<)(?:\\.|\([^\s()]*\)|[^\s\\()])+)?(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/;
+const LINK_OUTSIDE_CODE = new RegExp(`${CODE_SPAN.source}|${INLINE_LINK.source}|${/`+|\\./.source}`, "g");
+
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /**
@@ -125,7 +135,11 @@ function isHeadingLine(line: string): boolean {
  */
 export function headingPlainText(text: string): string {
   const parts: string[] = [];
-  let rest = text;
+  // Links first: their text may hold code, which would split the link.
+  let rest = text.replace(LINK_OUTSIDE_CODE, (token, ...args) => {
+    const { label } = args.at(-1) as { label?: string };
+    return label ?? token;
+  });
   for (;;) {
     const m = /(`+)([\s\S]*?[^`])\1(?!`)/.exec(rest);
     if (!m) break;
@@ -138,7 +152,6 @@ export function headingPlainText(text: string): string {
 
 function plainOutsideCode(text: string): string {
   return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/!?\[([^\]]*)\]\[[^\]]*\]/g, "$1")
     .replace(/<[^>]+>/g, "")
     .replace(/\*/g, "")

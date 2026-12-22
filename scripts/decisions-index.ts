@@ -115,8 +115,16 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
   return { content: parts.join("\n"), errors };
 }
 
+/**
+ * Escape a heading's Markdown for the link text of a table cell. GitHub drops one backslash before each
+ * pipe of a table, also in code, where a backslash is content: so every pipe in a code span gets one, and
+ * outside code only a pipe that has none. A lone backslash at the end would escape the link's `]`.
+ */
 function escapeCell(text: string): string {
-  return text.replace(/\|/g, "\\|");
+  return text.replace(/(`+)(?!`).*?[^`]\1(?!`)|`+|\\.|\\$|\|/g, (m, ticks?: string) => {
+    if (ticks) return m.replace(/\|/g, "\\|");
+    return m === "|" || m === "\\" ? `\\${m}` : m;
+  });
 }
 
 /** Errors that make --check fail, including a stale index. */

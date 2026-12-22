@@ -41,7 +41,7 @@ Read `docs/decisions/README.md` and the Key Decisions and Key Technical Decision
 | files directly in `packages/server/src/`, `packages/server/src/db/`, `packages/server/drizzle/` | `docs/features/server-technical.md` (and `server-user.md`) | F14 |
 | `packages/server/src/backup/` | `docs/features/backup-user.md` (and `backup-technical.md`) | F15 |
 | anything else under `packages/*/src/` or `firmware/` | new feature documents in `docs/features/`, plus a new rule | F0 |
-| `.github/workflows/`, `.github/dependabot.yml` | `docs/guides/development.md` (CI section) | C1 |
+| `.github/workflows/`, `.github/dependabot.yml`, `.github/release.yml` | `docs/guides/development.md` (CI or Releases section) | C1 |
 | `docker/`, `docker-compose.yml` | `docs/guides/install.md` | C2 |
 | `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json`, `vitest.config.ts`, `.nvmrc`, `.npmrc`, `.editorconfig`, lint and format configuration (`biome.json`, `eslint.config.*`, `.prettierrc*`), `packages/*/package.json`, `packages/*/tsconfig*.json`, `packages/*/vitest.config.ts` | `docs/guides/development.md` | C3 |
 | `scripts/release-version.ts` | `docs/guides/development.md` (releases section) | C4 |

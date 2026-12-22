@@ -1,0 +1,14 @@
+# The sections of GitHub's generated release notes, which release.yml asks for when it creates the draft release:
+# Dependabot's pull requests (label "dependencies") come after the rest (docs/guides/development.md, "The draft and
+# its publication").
+changelog:
+  categories:
+    - title: Changes
+      labels:
+        - "*"
+      exclude:
+        labels:
+          - dependencies
+    - title: Dependencies
+      labels:
+        - dependencies

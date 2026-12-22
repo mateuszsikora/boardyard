@@ -19,6 +19,7 @@ import {
   DEFAULT_READ_BYTES,
   MAX_PATTERN_TIMEOUT,
   MAX_READ_BYTES,
+  maxCharsOf,
   readSerial,
 } from "../../serial-log.ts";
 import { escapeIac } from "../../tunnel/rfc2217.ts";
@@ -66,7 +67,9 @@ export const serialTools: Tool[] = [
         .positive()
         .max(MAX_READ_BYTES)
         .default(DEFAULT_READ_BYTES)
-        .describe(`Most bytes of output to return, 1 to ${MAX_READ_BYTES}; ${DEFAULT_READ_BYTES} by default.`),
+        .describe(
+          `Most bytes of output to return, 1 to ${MAX_READ_BYTES}; ${DEFAULT_READ_BYTES} by default. Less is returned when the lines are very short.`,
+        ),
       untilPattern: z
         .string()
         .min(1)
@@ -107,6 +110,7 @@ export const serialTools: Tool[] = [
           since: args.since,
           format: args.format,
           maxBytes: args.maxBytes,
+          maxChars: maxCharsOf(args.maxBytes),
           pattern,
           timeout: args.timeout ?? DEFAULT_PATTERN_TIMEOUT,
         },

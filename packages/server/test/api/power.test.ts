@@ -359,6 +359,31 @@ it("checks a late CDC return during the capture window at once, and keeps the le
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
 }, 15_000);
 
+it("follows a late CDC return after an emulated cycle reset with the lines, as after a reset", async () => {
+  // The USB-Serial/JTAG device stayed through the reset, so no MAC was read and there is no ROM read for the late
+  // return to be checked against: firmware that takes over the native USB port later is followed in the lease's
+  // window, as after `by reset`.
+  const t = await setup(false, true, false, undefined, true);
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
+  const probes = t.driver.callsOf("probe").length;
+  const answer = t.request({ action: "cycle", capture: 31 });
+  // The reset's line sequence waits on the fake clock.
+  await eventually(() => {
+    t.clock.advance(100);
+    return restored(t) === 1;
+  });
+  expect(t.driver.callsOf("probe")).toHaveLength(probes);
+  t.unplug();
+  t.devices.plug({ usbPath: t.usbPath, vid: "cafe", pid: "4001", ttys: [{ name: "ttyACM1", interfaceNumber: 2 }] });
+  await eventually(() => t.server.recordings.port(t.id, t.board.id)?.device.tty === "/dev/ttyACM1");
+  const response = await drive(t.clock, answer);
+  expect(response.status).toBe(200);
+  expect(PowerResultSchema.parse(await response.json())).toMatchObject({ emulated: true, capture: { duration: 31 } });
+  expect(t.driver.callsOf("probe")).toHaveLength(probes);
+  expect(restored(t)).toBe(1);
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+}, 15_000);
+
 it("answers lease_ended that says the cycle is done when the lease ends during the capture window", async () => {
   const t = await setup();
   const answer = t.request({ action: "cycle", capture: 30 });

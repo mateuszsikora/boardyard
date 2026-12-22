@@ -70,13 +70,18 @@ export type BoardOperationsHardware = {
   cursor(leaseId: string, boardId: string): LogCursor;
   /** The driver of the board; for a simulated board, the esp driver. */
   driver(boardId: string): Driver;
-  /** Runs a driver call on the board's interface with a deadline (a simulated board's is its RFC2217 loopback). */
+  /**
+   * Runs a driver call on the board's interface with a deadline (a simulated board's is its RFC2217 loopback).
+   * `followLeased`, for a call that ends with the chip running its firmware, lets the driver follow a board on native
+   * USB through a re-enumeration (`OperateOptions.followLeased` of the board registry).
+   */
   operate<T>(
     boardId: string,
     operation: string,
     timeoutMs: number,
     run: (driver: Driver, target: DriverTarget, call: DriverCall) => Promise<T>,
     signal: AbortSignal,
+    followLeased: boolean,
   ): Promise<T>;
   /** Reads the lease item's session log. */
   read(options: { leaseId: string; boardId: string; format: LogFormat; since?: string }): Promise<LogRead>;
@@ -125,6 +130,8 @@ export class BoardOperations {
               flashTimeoutMs(bytes),
               (driver, target, call) => driver.flash(target, image, call, { reset: lines === null }),
               signal,
+              // Only a flash the driver resets into the new firmware ends with the chip running it.
+              lines === null,
             ),
           { kind: "reset", detail: lines === null ? "run" : "bootloader" },
         );
@@ -356,7 +363,12 @@ export class BoardOperations {
 
   /**
    * Resets the board: with the driver's line sequence on the open port when it has one for the interface, else
-   * through the driver with the port lent to it. Resolves with the log position at the reset.
+   * through the driver with the port lent to it. Resolves with the log position at the reset. Only a reset into the
+   * firmware lets the driver follow the board (a 1200 baud touch on `usb-cdc`); a reset into the bootloader that the
+   * firmware on `usb-cdc` did not answer (esptool could not connect) fails with a hint that says so. A reset through
+   * the driver never calls `begin`, so a capture's window starts when it resolves, as the port reopens: nothing the
+   * board prints while the driver holds the tty reaches the log, and a reset that follows the board through a 1200
+   * baud touch (about 12 s on the farm) would otherwise use up the window before the port reopens.
    */
   async #reset(
     leaseId: string,
@@ -368,20 +380,37 @@ export class BoardOperations {
   ): Promise<LogCursor> {
     const lines = this.#lines(boardId, port, kind);
     if (lines !== null) return this.#pulse(leaseId, boardId, port, lines, kind, signal, begin);
-    begin?.();
-    const { cursor } = await port.yieldTo(
-      () =>
-        this.#hardware.operate(
-          boardId,
-          kind === "run" ? "reset" : "enterBootloader",
-          RESET_TIMEOUT_MS,
-          (driver, target, call) =>
-            kind === "run" ? driver.reset(target, call) : driver.enterBootloader(target, call),
-          signal,
-        ),
-      { kind: "reset", detail: kind },
-    );
-    return cursor ?? this.#hardware.cursor(leaseId, boardId);
+    const interfaceType = port.device.interfaceType;
+    try {
+      const { cursor } = await port.yieldTo(
+        () =>
+          this.#hardware.operate(
+            boardId,
+            kind === "run" ? "reset" : "enterBootloader",
+            RESET_TIMEOUT_MS,
+            (driver, target, call) =>
+              kind === "run" ? driver.reset(target, call) : driver.enterBootloader(target, call),
+            signal,
+            kind === "run",
+          ),
+        { kind: "reset", detail: kind },
+      );
+      return cursor ?? this.#hardware.cursor(leaseId, boardId);
+    } catch (error) {
+      if (
+        kind === "bootloader" &&
+        interfaceType === "usb-cdc" &&
+        !signal.aborted &&
+        error instanceof DriverError &&
+        error.failure === "connect"
+      ) {
+        throw new BoardyardError("operation_failed", {
+          message: `The reset failed: ${error.message}`,
+          hint: `On usb-cdc the firmware takes the reset into the bootloader, and this firmware did not answer esptool's reset. POST /leases/${leaseId}/reset with mode normal restarts it into its firmware. To reach download mode anyway, restart it there through the firmware (an Arduino sketch does on a 1200 baud touch through the tunnel), run esptool through the tunnel with --before no-reset, and end with --after watchdog-reset, which can report Invalid head of packet although the reset is done: until a watchdog reset, every reset and flash of this lease restarts the chip into download mode again.`,
+        });
+      }
+      throw error;
+    }
   }
 
   /** Runs `reset`, inside a capture window when `capture` asks for one, and reads the window from the log. */

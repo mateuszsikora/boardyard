@@ -100,6 +100,20 @@ export type BoardRegistryOptions = {
   refresh?: () => Promise<boolean>;
 };
 
+/** How `BoardRegistry.operate` picks the board's interface and what it gives the driver. */
+export type OperateOptions = {
+  /** Runs on the board's interface in this slot (a power action's). */
+  slotId?: string;
+  /**
+   * Gives the target `current` on a native interface of a leased board too, which only a call that ends with the
+   * chip running its firmware may ask for (a lease's reset, a flash that resets): the esp driver then follows a
+   * board whose firmware ignores esptool's reset with a 1200 baud touch and ends with a watchdog reset, which clears
+   * the "force download boot" bit that the touch sets. A call that leaves the chip in its bootloader must not: the
+   * bit would stay set, and the lease's later resets with RTS would restart the chip into download mode again.
+   */
+  followLeased?: boolean;
+};
+
 /** A device waiting for its probe, or being probed. */
 type ProbeEntry = {
   /** Its latest appearance: a device that re-enumerates during its probe is the same entry. */
@@ -410,8 +424,9 @@ export class BoardRegistry implements BoardPresence {
     timeoutMs: number,
     run: (driver: Driver, target: DriverTarget, call: DriverCall) => Promise<T>,
     signal?: AbortSignal,
-    slotId?: string,
+    options: OperateOptions = {},
   ): Promise<T> {
+    const { slotId, followLeased = false } = options;
     const row = this.#row(boardId);
     const driver = this.#drivers.byFamily(row.family) ?? this.#drivers.fallback;
     // Counted before the refresh, so a removal it reports opens a window instead of taking the board offline.
@@ -426,8 +441,8 @@ export class BoardRegistry implements BoardPresence {
           const device = await this.#presentInterface(boardId, operation, call.signal, slotId);
           const target: DriverTarget = { port: device.tty, device };
           // A leased board's re-enumerations belong to its lease (power returns, the lease's window), not to the
-          // driver.
-          if (device.interfaceType !== "uart" && activeLeaseOf(this.#repo.db, boardId) === null) {
+          // driver, unless the caller's call ends with the chip in its firmware (`followLeased`).
+          if (device.interfaceType !== "uart" && (followLeased || activeLeaseOf(this.#repo.db, boardId) === null)) {
             target.current = () => this.#nativeInterface(boardId, device.slot) ?? null;
           }
           return run(driver, target, call);

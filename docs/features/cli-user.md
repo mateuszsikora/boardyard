@@ -88,7 +88,7 @@ Every command first asks the server for its version (`GET /api/version`). When t
 | `by monitor LEASE [--baud N]` | Prints the board's serial output until the lease ends or Ctrl+C. | the board's output |
 | `by log LEASE [--since CURSOR] [--until PATTERN] [--timeout DURATION] [--max-bytes N] [--format lines\|raw]` | Prints the lease's session log from a cursor, optionally until the board prints a match of `--until` ([below](#by-log)). | the board's output |
 | `by flash LEASE [IMAGE] [--offset OFFSET] [--part OFFSET=FILE…] [capture]` | Uploads an image; the server flashes it and resets the board. | the capture, if any |
-| `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. | the capture, if any |
+| `by reset LEASE [--bootloader] [capture]` | Resets the board, or with `--bootloader` puts it in download mode. On `usb-cdc`, firmware that ignores esptool's reset is reached with a 1200 baud touch for a reset without `--bootloader`; with `--bootloader` it fails with a hint ([boards](boards-user.md)). | the capture, if any |
 | `by power LEASE off\|on\|cycle [capture]` | Switches the slot's power, or cycles it; with `--capture` (`on` and `cycle`), records the boot after it ([below](#capture-the-boot-after-a-power-cycle)). | the capture, if any |
 | `by release LEASE` | Ends the lease; releasing it again succeeds too. | nothing |
 | `by run [selector] [IMAGE] [--part OFFSET=FILE…] [--capture DURATION] [--repeat N [--cold]] [--out DIR]` | Acquire, flash with a capture, print it, release. | the capture(s), or the `--out` file paths |
@@ -149,7 +149,7 @@ by release "$LEASE"
 
 ### Capture options (`flash`, `reset`, `power`, `run`)
 
-A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too, and on USB-Serial/JTAG for `by flash`, `by run` and `by reset` without `--bootloader`; `by reset --bootloader` there goes through esptool, and on `usb-cdc` and from firmware that takes over the USB bus, so the capture can start later ([session logs](serial-logs-user.md)). To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
+A capture records the board's output from before the reset, so on a UART bridge it holds the ROM bootloader's banner too, and on USB-Serial/JTAG for `by flash`, `by run` and `by reset` without `--bootloader`; `by reset --bootloader` there goes through esptool, and on `usb-cdc` and from firmware that takes over the USB bus, so the capture can start later ([session logs](serial-logs-user.md)). A reset through esptool (`usb-cdc`, and `--bootloader` on USB-Serial/JTAG) counts the capture's duration from when the port reopens after it, since nothing is recorded while esptool holds the port. To see a board boot, capture it with `--capture` on `by flash`, `by reset` or `by power` rather than running `by monitor` in the background around the command: the capture starts before the reset or power action and ends by itself, and a background monitor that outlives its `kill` holds the tunnel, so the next attach or monitor gets `tunnel_in_use`.
 
 | Option | Meaning |
 |---|---|

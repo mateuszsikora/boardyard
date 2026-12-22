@@ -12,6 +12,7 @@ import {
   type DriverCall,
   type DriverCapabilities,
   DriverError,
+  type DriverFailure,
   type DriverTarget,
   type FlashImage,
   type FlashOptions,
@@ -83,7 +84,7 @@ export class FakeDriver implements Driver {
   readonly resetLines?: (type: InterfaceType, kind: ResetKind) => readonly LineStep[] | null;
   readonly openLines?: (type: InterfaceType) => LineState | null;
   /** Calls that fail once, by kind, with their message (see `failNext`). */
-  readonly #failures = new Map<FakeCall["op"], string>();
+  readonly #failures = new Map<FakeCall["op"], { message: string; failure?: DriverFailure }>();
   /** Calls that wait, by kind, until the test resolves them (see `holdNext`). */
   readonly #holds = new Map<FakeCall["op"], Promise<void>>();
   readonly #match: (device: SerialDevice) => boolean;
@@ -154,9 +155,12 @@ export class FakeDriver implements Driver {
     resolve(answer);
   }
 
-  /** The next `reset`, `enterBootloader`, `flash` or `erase` call fails with `message`, as esptool would. */
-  failNext(op: "reset" | "enterBootloader" | "flash" | "erase", message: string): this {
-    this.#failures.set(op, message);
+  /**
+   * The next `reset`, `enterBootloader`, `flash` or `erase` call fails with `message`, as esptool would, and with
+   * `failure` when given (`connect`: the chip did not answer).
+   */
+  failNext(op: "reset" | "enterBootloader" | "flash" | "erase", message: string, failure?: DriverFailure): this {
+    this.#failures.set(op, failure === undefined ? { message } : { message, failure });
     return this;
   }
 
@@ -268,7 +272,12 @@ export class FakeDriver implements Driver {
     const failure = this.#failures.get(op);
     if (failure === undefined) return;
     this.#failures.delete(op);
-    throw new DriverError("failed", op, failure);
+    throw new DriverError(
+      "failed",
+      op,
+      failure.message,
+      failure.failure === undefined ? undefined : { failure: failure.failure },
+    );
   }
 
   async eraseRegion(target: DriverTarget, offset: number, size: number, call: DriverCall): Promise<void> {

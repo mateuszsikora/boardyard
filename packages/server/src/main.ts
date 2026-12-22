@@ -383,7 +383,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
               return kind === "bootloader" ? driver.enterBootloader(target, call) : driver.reset(target, call);
             },
             abort ? AbortSignal.any([abort, leaseSignal]) : leaseSignal,
-            slotId,
+            { slotId },
           ),
         { kind: "reset", detail: kind },
       );
@@ -454,9 +454,9 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       leaseSignal: serial.leaseSignal.bind(serial),
       cursor: serial.cursor.bind(serial),
       driver: driverOf,
-      operate: (boardId, operation, timeoutMs, run, signal) => {
+      operate: (boardId, operation, timeoutMs, run, signal, followLeased) => {
         const sim = simulated.device(boardId);
-        if (sim === undefined) return registry.operate(boardId, operation, timeoutMs, run, signal);
+        if (sim === undefined) return registry.operate(boardId, operation, timeoutMs, run, signal, { followLeased });
         // esptool reaches a simulated board through its RFC2217 loopback (plan KTD16), which is slower per command.
         return withDeadline(
           clock,

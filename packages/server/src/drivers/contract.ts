@@ -22,7 +22,8 @@ export type DriverTarget = {
   /**
    * The board's interface that is now where `device` was: `device` itself, the device that took its place in the
    * same slot after a re-enumeration (a native-USB reset), or null while none is there. The board registry gives it
-   * for the probes and operations of boards without a lease; the esp driver follows a board through the
+   * for the probes and operations of boards without a lease, and for the calls of a leased board that end with the
+   * chip running its firmware (a lease's reset, a flash that resets); the esp driver follows a board through the
    * re-enumeration of its 1200 baud touch with it. Without it, a driver cannot follow a board that re-enumerates.
    */
   current?: () => SerialDevice | null;

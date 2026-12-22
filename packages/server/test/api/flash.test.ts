@@ -34,20 +34,29 @@ const MAC = "7c:df:a1:00:00:01";
 const USB_PATH = "1-2.2";
 /** An ESP32-C3 on its USB-Serial/JTAG, as the device source shows it after a re-enumeration onto `tty`. */
 const jtag = (tty: string) => ({ usbPath: USB_PATH, vid: "303a", pid: "1001", tty, serial: MAC.toUpperCase() });
+/** An Arduino sketch with its own USB stack (TinyUSB) on an ESP32-S3: `usb-cdc` under the USB-Serial/JTAG ID. */
+const sketch = (tty: string) => ({ ...jtag(tty), product: "ESP32S3_DEV", serial: MAC.replaceAll(":", "") });
 
 /**
- * A server with one ESP32 on a CP2102 (or, with `native`, an ESP32-C3 on its USB-Serial/JTAG) and a fake board
+ * A server with one ESP32 on a CP2102 (or, with `native`, an ESP32-C3 on its USB-Serial/JTAG, and with `native`
+ * `"usb-cdc"` an ESP32-S3 running an Arduino sketch on its USB-OTG port) and a fake board
  * behind its tty: a reset with the lines prints the ROM banner and the bootloader at 115200 and then the
  * application at 921600, or waits in download mode; bytes sent at a baud rate the port does not use arrive as
  * garbage, as on a real UART.
  */
-async function setup(driverOptions: FakeDriverOptions = {}, native = false) {
+async function setup(driverOptions: FakeDriverOptions = {}, native: boolean | "usb-cdc" = false) {
   const clock = new FakeClock();
   const devices = FakeDeviceSource.uh720();
   const usbPath = USB_PATH;
   const tty = native ? "/dev/ttyACM0" : TTY;
-  devices.plug(native ? jtag("ttyACM0") : { usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" });
-  const chip = native ? "esp32c3" : "esp32";
+  devices.plug(
+    native === "usb-cdc"
+      ? sketch("ttyACM0")
+      : native
+        ? jtag("ttyACM0")
+        : { usbPath, vid: "10c4", pid: "ea60", tty: "ttyUSB0" },
+  );
+  const chip = native === "usb-cdc" ? "esp32s3" : native ? "esp32c3" : "esp32";
   const driver = new FakeDriver(driverOptions).answer(usbPath, { chip, mac: MAC, flashSize: 4 * 1024 * 1024 });
   const transports = new FakeTransports();
   const detector = new EspResetDetector();
@@ -364,8 +373,9 @@ it("resets a board on USB-Serial/JTAG on the open port, so the capture holds its
   expect(response.status).toBe(200);
   const result = FlashResultSchema.parse(await response.json());
   expect(t.driver.callsOf("flash")[0]?.options).toEqual({ reset: false });
-  // A leased board's driver call gets no `current`, so the esp driver never follows a successor with a 1200 baud
-  // touch here, which would leave the "force download boot" bit that only a watchdog reset clears.
+  // A leased board's flash that leaves the chip in its bootloader gets no `current`, so the esp driver never follows
+  // a successor with a 1200 baud touch here, which would leave the "force download boot" bit that only a watchdog
+  // reset clears.
   expect(flash.mock.calls[0]?.[0].current).toBeUndefined();
   // No line change at the opens (USB-Serial/JTAG gets none); on the port just reopened both lines released, which
   // hands over the chip's backlog before the reset's marker, then esptool's USB hard reset.
@@ -512,6 +522,112 @@ it("resets through the driver when it has no line sequence for the interface", a
   expect(response.status).toBe(200);
   expect(t.driver.callsOf("reset")).toHaveLength(1);
   expect(t.lines()).toEqual([]);
+});
+
+it("lets the driver follow a leased usb-cdc board only through a reset or flash into its firmware (#180)", async () => {
+  // Firmware that ignores esptool's reset is reached with a 1200 baud touch, which only a run that ends with a
+  // watchdog reset may take: it clears the "force download boot" bit that the touch sets.
+  const t = await setup({}, "usb-cdc");
+  const reset = vi.spyOn(t.driver, "reset");
+  const flash = vi.spyOn(t.driver, "flash");
+  const bootloader = vi.spyOn(t.driver, "enterBootloader");
+  expect((await t.drive(t.post("/reset", { mode: "normal" }))).status).toBe(200);
+  expect(reset.mock.calls[0]?.[0].device.interfaceType).toBe("usb-cdc");
+  expect(reset.mock.calls[0]?.[0].current?.()).toMatchObject({ tty: "/dev/ttyACM0" });
+  expect((await t.drive(t.flash(binForm({ offset: "0x10000" })))).status).toBe(200);
+  expect(t.driver.callsOf("flash")[0]?.options).toEqual({ reset: true });
+  expect(flash.mock.calls[0]?.[0].current?.()).toMatchObject({ tty: "/dev/ttyACM0" });
+  expect((await t.drive(t.post("/reset", { mode: "bootloader" }))).status).toBe(200);
+  expect(bootloader.mock.calls[0]?.[0].current).toBeUndefined();
+  expect(t.lines()).toEqual([]);
+});
+
+it("says what to do when the firmware on usb-cdc does not answer the reset into the bootloader (#180)", async () => {
+  const t = await setup({}, "usb-cdc");
+  const message = "esptool chip-id failed: Failed to connect to Espressif device: No serial data received.";
+  t.driver.failNext("enterBootloader", message, "connect");
+  const response = await t.drive(t.post("/reset", { mode: "bootloader" }));
+  expect(response.status).toBe(502);
+  const body = (await response.json()) as { error: { code: string; message: string; hint: string } };
+  expect(body.error).toMatchObject({
+    code: "operation_failed",
+    retryable: true,
+    message: `The reset failed: ${message}`,
+  });
+  expect(body.error.hint).toContain("this firmware did not answer esptool's reset");
+  expect(body.error.hint).toContain(`POST /leases/${t.id}/reset with mode normal restarts it into its firmware`);
+  // The touch through the tunnel sets the bit that only a watchdog reset clears: the hint says how to end.
+  expect(body.error.hint).toContain("end with --after watchdog-reset");
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+  expect(t.server.repo.db.select().from(operation).all()).toMatchObject([
+    { state: "failed", errorCode: "operation_failed" },
+  ]);
+
+  // Any other failure, and the same one on another interface, keeps the plain error.
+  t.driver.failNext("enterBootloader", "esptool chip-id failed: Could not open /dev/ttyACM0.");
+  const other = (await (await t.drive(t.post("/reset", { mode: "bootloader" }))).json()) as {
+    error: { hint: string };
+  };
+  expect(other.error.hint).not.toContain("1200 baud");
+  const onJtag = await setup({ lines: false }, true);
+  onJtag.driver.failNext("enterBootloader", message, "connect");
+  const plain = (await (await onJtag.drive(onJtag.post("/reset", { mode: "bootloader" }))).json()) as {
+    error: { hint: string };
+  };
+  expect(plain.error.hint).not.toContain("1200 baud");
+});
+
+it("follows a leased usb-cdc board through the touch's re-enumerations in a reset into the firmware (#180)", async () => {
+  // The driver's touch takes the sketch off the bus, the ROM's USB-Serial/JTAG comes back, and the watchdog reset
+  // brings the sketch back on another tty, all while the driver holds the port.
+  const t = await setup({}, "usb-cdc");
+  const states: (string | undefined)[] = [];
+  vi.spyOn(t.driver, "reset").mockImplementation(async (target) => {
+    // Longer than the capture: on the farm the touch's path took about 12 s, and the window starts as the port
+    // reopens, not at the call.
+    const called = t.clock.monotonic();
+    await eventually(() => t.clock.monotonic() - called > 6000, 10_000);
+    const away = async () => {
+      t.transports.lose(target.current?.()?.tty ?? "");
+      t.devices.unplug(USB_PATH);
+      await eventually(() => target.current?.() === null);
+      states.push(t.lease()?.state);
+    };
+    await away();
+    t.devices.plug(jtag("ttyACM1"));
+    await eventually(() => target.current?.()?.tty === "/dev/ttyACM1");
+    await away();
+    t.devices.plug(sketch("ttyACM2"));
+    await eventually(() => target.current?.()?.tty === "/dev/ttyACM2");
+  });
+  const stop = t.transports.listen((call) => {
+    // The sketch's first heartbeat came about 0.4 s after the port reopened on the farm.
+    if (call.op === "open" && call.path === "/dev/ttyACM2") {
+      t.clock.setTimeout(() => t.transports.emit("/dev/ttyACM2", "I (300) app: sketch is back\r\n"), 1000);
+    }
+  });
+  const response = await t.drive(t.post("/reset", { mode: "normal", capture: 5 }));
+  stop();
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  // The window adds a `reenumerating` activity; the operation keeps the lease `busy`.
+  expect(states).toEqual(["busy", "busy"]);
+  if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(result.capture.log.entries)).toContain("I (300) app: sketch is back");
+  expect(t.transports.isOpen("/dev/ttyACM2")).toBe(true);
+  const log = LogReadSchema.parse(await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log`)).json());
+  if (log.format !== "lines") throw new Error("expected lines");
+  const all = text(log.entries);
+  const rom = all.indexOf("[interface_changed /dev/ttyACM1 (usb-serial-jtag)]");
+  const back = all.indexOf("[interface_changed /dev/ttyACM2 (usb-cdc)]");
+  const marker = all.indexOf("[reset run]");
+  expect(rom).toBeGreaterThan(-1);
+  expect(back).toBeGreaterThan(rom);
+  expect(marker).toBeGreaterThan(back);
+  expect(all.indexOf("I (300) app: sketch is back")).toBeGreaterThan(marker);
+  expect(t.events.filter((event) => event.type === "board.removed")).toEqual([]);
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+  expect(t.server.repo.db.select().from(operation).all()).toMatchObject([{ kind: "reset", state: "succeeded" }]);
 });
 
 it("reads only the lines after a cursor", async () => {

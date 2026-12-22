@@ -1,5 +1,5 @@
 // The MCP server of `by mcp` (plan U33, R24, KTD19): the tools of mcp/tools/, listed with JSON Schemas generated from
-// their zod schemas and run against the farm with the CLI's client. A tool's arguments are checked here, so a bad
+// their zod input schemas and run against the farm with the CLI's client. A tool's arguments are checked here, so a bad
 // one gets the same `invalid_request` error body as any other failure; every error is a tool result with `isError`
 // and the API's error body (`{"error": {code, message, reason, retryable, hint, details}}`) as its JSON text.
 // Documented in docs/features/mcp-technical.md.
@@ -29,40 +29,9 @@ For hours of work with long pauses, such as a soak test, acquire with until (a t
 Errors are JSON bodies {"error": {code, message, reason, retryable, hint}}: do not retry when retryable is false, e.g. lease_ended with reason revoked_by_user or tainted.
 After a restart, find your leases again with list_my_leases; other agent sessions and subagents may share your token, so use or release only a lease whose ID you kept or whose label you set (thisSession marks the leases of this session).`;
 
-/**
- * The JSON Schema of a tool's input or output, as tools/list gives it. MCP wants an object schema at the root, so a
- * root that zod writes as a `$ref` to its own definition (a schema with a `meta` id, such as LeaseSchema) is inlined.
- */
-export function jsonSchemaOf(schema: z.ZodObject, io: "input" | "output"): { type: "object"; [key: string]: unknown } {
-  const { $ref, $defs, ...json } = z.toJSONSchema(schema, { io, unrepresentable: "any" }) as Record<string, unknown> & {
-    $ref?: string;
-    $defs?: Record<string, unknown>;
-  };
-  const defs = { ...$defs };
-  let root: Record<string, unknown> = json;
-  if ($ref?.startsWith("#/$defs/")) {
-    const name = $ref.slice("#/$defs/".length);
-    root = { ...json, ...(defs[name] as Record<string, unknown>) };
-    // Kept when something else refers to it.
-    if (!JSON.stringify(defs).includes(`"${$ref}"`)) delete defs[name];
-  }
-  return withContentEncoding({ ...root, ...(Object.keys(defs).length === 0 ? {} : { $defs: defs }), type: "object" });
-}
-
-/**
- * Replaces zod's `format: "base64"`, which is no format of JSON Schema and which validators such as Ajv warn about,
- * with the standard `contentEncoding: "base64"`.
- */
-function withContentEncoding<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(withContentEncoding) as T;
-  if (typeof value !== "object" || value === null) return value;
-  const entries = Object.entries(value).map(([key, inner]) => [key, withContentEncoding(inner)] as const);
-  const object = Object.fromEntries(entries) as Record<string, unknown>;
-  if (object.format === "base64") {
-    delete object.format;
-    object.contentEncoding = "base64";
-  }
-  return object as T;
+/** The JSON Schema of a tool's input, as tools/list gives it. */
+export function inputSchemaOf(schema: z.ZodObject): { type: "object"; [key: string]: unknown } {
+  return { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" };
 }
 
 /** The tool result of an error: `isError`, with the error body as JSON text. */
@@ -103,12 +72,13 @@ export function createMcpServer(ctx: Context, options: McpServerOptions): Boardy
   );
   const byName = new Map(TOOLS.map((tool) => [tool.name, tool]));
 
+  // No outputSchema: the 16 of them are 183 KB, seven times the rest of the list, in the context of every agent whose
+  // MCP client hands them to the model (docs/decisions/cli.md).
   server.setRequestHandler("tools/list", () => ({
     tools: TOOLS.map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: jsonSchemaOf(tool.input, "input"),
-      outputSchema: jsonSchemaOf(tool.output, "output"),
+      inputSchema: inputSchemaOf(tool.input),
       annotations: tool.annotations,
     })),
   }));

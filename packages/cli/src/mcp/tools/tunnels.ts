@@ -32,7 +32,7 @@ export const tunnelTools: Tool[] = [
   defineTool({
     name: "open_tunnel",
     description:
-      "Open a local RFC2217 port for the leased board and return its URL, rfc2217://localhost:<port>, which esptool (--port), idf.py (-p) and pySerial take as a serial port, e.g. `esptool --port rfc2217://localhost:4000 chip-id`. The port listens on 127.0.0.1 only and takes one connection at a time; it stays open until close_tunnel, release, the end of the lease, or the exit of this MCP server. One tunnel per board: calling it again for the same board returns the same URL (an error when it names another `port`). Bytes through a connected tunnel count as activity on the lease; an open tunnel without a connected tool does not. When `tunnelInUse` is true, another client holds the board's tunnel: stop it before you run a tool on the URL.",
+      "Open a local RFC2217 port for the leased board and return its URL, rfc2217://localhost:<port>, which esptool (--port), idf.py (-p) and pySerial take as a serial port, e.g. `esptool --port rfc2217://localhost:4000 chip-id`. The port listens on 127.0.0.1 only and takes one connection at a time; it stays open until close_tunnel, release, the end of the lease, or the exit of this MCP server. One tunnel per board: calling it again for the same board returns the same URL (an error when it names another `port`). Bytes through a connected tunnel count as activity on the lease; an open tunnel without a connected tool does not. When `tunnelInUse` is true, another client, such as a by monitor, holds the board's tunnel, and until it disconnects a tool on the URL fails as if the board were silent: stop that client first.",
     input: z.strictObject({
       leaseId: LeaseIdSchema,
       board: BoardParamSchema,

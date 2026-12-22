@@ -3,11 +3,13 @@
 // (connectInProcessAgent). The end-to-end suite (test/e2e/mcp.test.ts, test/e2e/parity.test.ts) uses it; it lives
 // here so that the SDK resolves from packages/cli's dependencies.
 
+import assert from "node:assert/strict";
 import { ErrorDetailSchema } from "@boardyard/shared";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport, type Transport } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { TOOLS } from "../../src/mcp/server.ts";
 
 export type McpAgent = {
   client: Client;
@@ -60,8 +62,6 @@ export async function connectInProcessAgent(connect: (transport: Transport) => P
 }
 
 async function agentOf(client: Client, stderr: () => string): Promise<McpAgent> {
-  // The SDK's client checks structured content against the output schemas it lists.
-  await client.listTools();
   const invoke = (name: string, args: Record<string, unknown>) =>
     client.callTool({ name, arguments: args }, { timeout: CALL_TIMEOUT_MS });
   const textOf = (content: unknown) => (content as { type: string; text: string }[])[0]?.text ?? "";
@@ -71,7 +71,10 @@ async function agentOf(client: Client, stderr: () => string): Promise<McpAgent> 
     call: async (name, args = {}) => {
       const result = await invoke(name, args);
       if (result.isError) throw new Error(`${name} failed: ${textOf(result.content)}\nby mcp stderr:\n${stderr()}`);
-      return result.structuredContent as Record<string, unknown>;
+      const answer = result.structuredContent as Record<string, unknown>;
+      // Parsing drops a field the tool's output schema does not declare, so equality finds one.
+      assert.deepEqual(TOOLS.find((tool) => tool.name === name)?.output.parse(answer), answer);
+      return answer;
     },
     fail: async (name, args = {}) => {
       const result = await invoke(name, args);

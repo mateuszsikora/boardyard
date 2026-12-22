@@ -1,18 +1,21 @@
 // The tools of `by mcp` (plan U33) against the real server with the fake driver: an MCP client of the official SDK
-// talks to createMcpServer() over an in-memory transport, so every answer is also checked against the tool's
-// output schema by the SDK's client. The session measures the agent's activity with the server's fake clock.
+// talks to createMcpServer() over an in-memory transport, and every answer is also checked against the tool's output
+// schema, which tools/list leaves out. The session measures the agent's activity with the server's fake clock.
 
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
+import { EspResetDetector } from "@boardyard/server/src/tunnel/esp-reset-detector.ts";
 import { createToken, firstRun, call as rawCall } from "@boardyard/server/test/auth/helpers.ts";
 import {
+  BoardyardError,
   type ErrorDetail,
   ErrorDetailSchema,
   FlashResultSchema,
   LeaseListSchema,
   LeaseSchema,
+  type LogRead,
   PowerResultSchema,
   ResetResultSchema,
   TicketSchema,
@@ -31,6 +34,7 @@ import { AcquireResultSchema, MyLeasesSchema } from "../../src/mcp/tools/leases.
 import { ReadSerialResultSchema, WriteSerialResultSchema } from "../../src/mcp/tools/serial.ts";
 import { TunnelResultSchema } from "../../src/mcp/tools/tunnels.ts";
 import { Output } from "../../src/output.ts";
+import { limitCapture } from "../../src/serial-log.ts";
 import {
   BANNER,
   by,
@@ -105,9 +109,6 @@ async function agent(
   await mcp.connect(serverSide);
   const client = new McpClient({ name: "test-agent", version: "1.0.0" });
   await client.connect(clientSide);
-  // The SDK's client checks structured content against the output schemas it lists.
-  await client.listTools();
-
   /** Calls a tool that must succeed, and parses its structured content with `schema`. */
   async function call<S extends z.ZodType>(
     name: string,
@@ -118,6 +119,10 @@ async function agent(
     if (result.isError) throw new Error(`${name} failed: ${JSON.stringify(result.content)}`);
     const text = (result.content as { type: string; text: string }[])[0]?.text ?? "";
     expect(JSON.parse(text)).toEqual(result.structuredContent);
+    // Parsing drops a field the tool's output schema does not declare, so equality finds one.
+    expect(TOOLS.find((tool) => tool.name === name)?.output.parse(result.structuredContent)).toEqual(
+      result.structuredContent,
+    );
     return schema.parse(result.structuredContent);
   }
 
@@ -138,7 +143,7 @@ async function ticketOf(farm: Farm, id: string, as = "alice") {
 }
 
 describe("by mcp: the tool list", () => {
-  it("lists the tools of KTD19 with object schemas for input and output", async () => {
+  it("lists the tools of KTD19 with object schemas for their input, and no output schemas", async () => {
     const farm = await startFarm();
     const { client } = await agent(farm);
     const { tools } = await client.listTools();
@@ -162,9 +167,10 @@ describe("by mcp: the tool list", () => {
     ]);
     for (const tool of tools) {
       expect(tool.inputSchema.type).toBe("object");
-      expect(tool.outputSchema?.type).toBe("object");
-      expect(tool.outputSchema?.properties).toBeDefined();
+      expect(tool).not.toHaveProperty("outputSchema");
     }
+    // What an agent's context carries for the whole session; with output schemas it was 208 KB.
+    expect(JSON.stringify(tools).length).toBeLessThan(32_000);
     const acquire = tools.find((tool) => tool.name === "acquire");
     expect(acquire?.description).toContain("Build your firmware BEFORE you acquire");
     expect(acquire?.description).toContain("up to 30 minutes");
@@ -185,6 +191,181 @@ describe("by mcp: the tool list", () => {
     expect(unknown.code).toBe("invalid_request");
     const pattern = await fail("read_serial", { leaseId: "l_1", since: "c_1", untilPattern: "(" });
     expect(pattern.message).toContain("untilPattern is not a regular expression");
+  });
+});
+
+describe("by mcp: the size of a capture", () => {
+  const TTY = "/dev/ttyUSB0";
+  /** 2000 lines of 30 characters and their line endings: 64,000 bytes. */
+  const CHATTER = Array.from({ length: 2000 }, (_, i) => `chatter ${String(i).padStart(22, "0")}`);
+
+  /** A lease of the ESP32, whose firmware prints `text` after its boot log on every reset. */
+  async function chattyLease(
+    farm: Farm,
+    call: Awaited<ReturnType<typeof agent>>["call"],
+    text: string | Uint8Array = `${CHATTER.join("\r\n")}\r\n`,
+  ): Promise<string> {
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const detector = new EspResetDetector();
+    farm.transports.listen((event) => {
+      if (event.path !== TTY || event.op !== "lines" || detector.change(event.lines) !== "run") return;
+      farm.transports.emit(TTY, text);
+    });
+    return LeaseSchema.parse(lease).id;
+  }
+
+  const linesOf = (log: LogRead | undefined) =>
+    log?.format === "lines" ? log.entries.flatMap((entry) => (entry.kind === "line" ? [entry.text] : [])) : [];
+  const bytesOf = (lines: string[]) => lines.reduce((sum, line) => sum + line.length + 1, 0);
+
+  it.each([
+    ["flash", () => ({ image: appFile() }), FlashResultSchema],
+    ["reset", () => ({}), ResetResultSchema],
+    ["power", () => ({ action: "cycle" }), PowerResultSchema],
+  ] as const)("%s returns the first 8192 bytes and the cursor for the rest", async (tool, args, schema) => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const leaseId = await chattyLease(farm, call);
+    const { capture } = await call(tool, { leaseId, ...args(), capture: 2 }, schema);
+    const start = linesOf(capture?.log);
+    expect(capture?.log.truncated).toBe(true);
+    expect(start).toContain(BANNER);
+    expect(start).toContain(CHATTER[0]);
+    expect(bytesOf(start)).toBeLessThanOrEqual(8192);
+    expect(bytesOf(start)).toBeGreaterThan(7500);
+
+    const rest = await call(
+      "read_serial",
+      { leaseId, since: capture?.log.cursor, maxBytes: 1_048_576 },
+      ReadSerialResultSchema,
+    );
+    // Nothing is lost and nothing comes twice where the capture was cut.
+    expect([...start, ...linesOf(rest.log)].filter((line) => line.startsWith("chatter"))).toEqual(CHATTER);
+  });
+
+  it("returns the whole capture with a maxBytes it fits in, and exactly maxBytes of a raw one", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const leaseId = await chattyLease(farm, call);
+    const whole = await call("reset", { leaseId, capture: 2, maxBytes: 100_000 }, ResetResultSchema);
+    expect(whole.capture?.log.truncated).toBe(false);
+    expect(linesOf(whole.capture?.log)).toEqual(expect.arrayContaining([BANNER, ...CHATTER]));
+
+    const raw = await call("reset", { leaseId, capture: 2, format: "raw", maxBytes: 100 }, ResetResultSchema);
+    const log = raw.capture?.log;
+    expect(log?.truncated).toBe(true);
+    const data = Buffer.from(log?.format === "raw" ? log.data : "", "base64");
+    expect(data).toHaveLength(100);
+    expect(data.toString()).toContain(BANNER);
+  });
+
+  it("answers with the start of the capture and its first cursor when the rest cannot be read again", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm, "alice", async (url, init) => {
+      if (url.pathname.endsWith("/log")) {
+        return Response.json(new BoardyardError("lease_ended", { reason: "revoked_by_user" }).toBody(), {
+          status: 410,
+        });
+      }
+      return fetch(url, init);
+    });
+    const leaseId = await chattyLease(farm, call);
+    const lines = await call("reset", { leaseId, capture: 2, maxBytes: 1000 }, ResetResultSchema);
+    const start = linesOf(lines.capture?.log);
+    expect(start).toContain(BANNER);
+    expect(bytesOf(start)).toBeLessThanOrEqual(1000);
+    expect(bytesOf(start)).toBeGreaterThan(900);
+    expect(lines.capture?.log).toMatchObject({ truncated: true, cursor: lines.capture?.from });
+
+    const raw = await call("reset", { leaseId, capture: 2, format: "raw", maxBytes: 100 }, ResetResultSchema);
+    const log = raw.capture?.log;
+    expect(log).toMatchObject({ truncated: true, cursor: raw.capture?.from });
+    expect(Buffer.from(log?.format === "raw" ? log.data : "", "base64")).toHaveLength(100);
+  });
+
+  it.each([
+    ["empty lines", "\n", ""],
+    ["empty lines with CRLF", "\r\n", ""],
+    ["lines of one character", ".\n", "."],
+    ["lines of one byte that is not UTF-8", Buffer.from([0xff, 0x0a]), "\uFFFD"],
+  ])("bounds the whole answer for %s, in a capture and in read_serial", async (_, line, text) => {
+    const count = 3000;
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const chatter = Buffer.concat(Array.from({ length: count }, () => Buffer.from(line)));
+    const leaseId = await chattyLease(farm, call, chatter);
+    const reset = await call("reset", { leaseId, capture: 2 }, ResetResultSchema);
+    // 4 characters of JSON per byte of maxBytes, and the fields around the entries.
+    expect(JSON.stringify(reset).length).toBeLessThan(4 * 8192 + 1000);
+    const start = linesOf(reset.capture?.log);
+    expect(start).toContain(BANNER);
+    expect(start.length).toBeGreaterThan(100);
+    expect(reset.capture?.log.truncated).toBe(true);
+
+    const read = await call("read_serial", { leaseId, since: reset.capture?.log.cursor }, ReadSerialResultSchema);
+    expect(JSON.stringify(read).length).toBeLessThan(4 * 8192 + 1000);
+    expect(read.log.truncated).toBe(true);
+    const rest = await call(
+      "read_serial",
+      { leaseId, since: read.log.cursor, maxBytes: 1_048_576 },
+      ReadSerialResultSchema,
+    );
+    const all = [...start, ...linesOf(read.log), ...linesOf(rest.log)];
+    expect(all.slice(all.indexOf(FIRST_BOOT) + 1)).toEqual(Array.from({ length: count }, () => text));
+  });
+
+  it("keeps a wait for a pattern within the size of the answer", async () => {
+    const farm = await startFarm();
+    const { call } = await agent(farm);
+    const leaseId = await chattyLease(farm, call, `${"\n".repeat(3000)}READY\n`);
+    const { logCursor } = await call("reset", { leaseId, capture: 1 }, ResetResultSchema);
+    const args = { leaseId, since: logCursor, untilPattern: "READY" };
+    const read = await call("read_serial", args, ReadSerialResultSchema);
+    expect(read).toMatchObject({ matched: false, log: { truncated: true } });
+    expect(JSON.stringify(read).length).toBeLessThan(4 * 8192 + 1000);
+    expect((await call("read_serial", { ...args, maxBytes: 100_000 }, ReadSerialResultSchema)).matched).toBe(true);
+  });
+
+  it("answers in time with the start of the capture when the server does not answer the second read", async () => {
+    const farm = await startFarm();
+    let aborted = 0;
+    const { call, ctx } = await agent(farm, "alice", (url, init) => {
+      if (!url.pathname.endsWith("/log")) return fetch(url, init);
+      return new Promise((_, reject) => {
+        init.signal?.addEventListener("abort", () => {
+          aborted++;
+          reject(init.signal?.reason);
+        });
+      });
+    });
+    const leaseId = await chattyLease(farm, call);
+    const { boardId, capture } = await call("reset", { leaseId, capture: 2, maxBytes: 100_000 }, ResetResultSchema);
+    if (capture === null) throw new Error("expected a capture");
+    const options = { leaseId, board: boardId, capture, maxBytes: 1000 };
+    const never = new AbortController().signal;
+    const late = await limitCapture(ctx.client, { ...options, timeoutMs: 50 }, never);
+    expect(late.log).toMatchObject({ truncated: true, cursor: capture.from });
+    expect(linesOf(late.log)).toContain(BANNER);
+    expect(aborted).toBe(1);
+
+    // A call the agent cancels stops the read too, long before its time is up.
+    const cancelled = await limitCapture(ctx.client, options, AbortSignal.timeout(50));
+    expect(cancelled.log).toEqual(late.log);
+    expect(aborted).toBe(2);
+  });
+
+  it("refuses maxBytes without capture", async () => {
+    const farm = await startFarm();
+    const { fail } = await agent(farm);
+    for (const [tool, args] of [
+      ["flash", { image: appFile() }],
+      ["reset", {}],
+      ["power", { action: "cycle" }],
+    ] as const) {
+      const error = await fail(tool, { leaseId: "l_1", ...args, maxBytes: 100 });
+      expect(error.code).toBe("invalid_request");
+      expect(error.message).toContain("maxBytes needs capture: without it nothing is recorded.");
+    }
   });
 });
 

@@ -30,11 +30,11 @@ jobs:
     outputs:
       version-only: ${{ steps.scope.outputs.version-only }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -73,9 +73,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
@@ -122,7 +122,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # build.sh pins the ESP-IDF image, so a new ESP-IDF version changes the hash too.
       - name: Restore images
@@ -159,17 +159,17 @@ jobs:
       matrix:
         chip: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32s3"]' || '["esp32","esp32s3","esp32c3","esp32c6"]') }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: corepack enable && pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: idle-firmware
           path: firmware/idle/dist
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install esp32sim, ROM ELFs and esptool
@@ -208,13 +208,13 @@ jobs:
     env:
       BOARDYARD_IMAGE: boardyard-ci:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: corepack enable && pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: idle-firmware
           path: firmware/idle/dist

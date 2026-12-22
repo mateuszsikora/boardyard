@@ -3,7 +3,8 @@
 # the esptool requirements in docker/ are pins the documentation states, moved by hand.
 #
 # Commit messages must pass scripts/check-commits.ts: a type it knows, no scope (Dependabot's "deps" is not one of
-# ours), at most 72 characters.
+# ours), at most 72 characters. Dependabot's default limit of 5 open version update pull requests per ecosystem
+# holds.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -15,9 +16,10 @@ updates:
       default-days: 7
     commit-message:
       prefix: build
-      prefix-development: build
     groups:
-      npm-minor-and-patch:
+      # Short, because a group with a single update titles it "build: bump <package> from <old> to <new> in the
+      # npm group", which must fit in 72 characters.
+      npm:
         update-types:
           - minor
           - patch

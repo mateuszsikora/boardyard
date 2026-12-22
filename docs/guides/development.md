@@ -157,10 +157,20 @@ The repository ruleset `main` requires `scope`, `checks`, `firmware`, `image`, `
 
 `.github/dependabot.yml` opens version update pull requests every Monday for two ecosystems ([the decision](../decisions/tooling.md#dependabot-updates-the-npm-packages-and-the-github-actions)):
 
-- `npm` (directory `/`, the whole pnpm workspace and `pnpm-lock.yaml`): minor and patch updates together in one pull request of the group `npm-minor-and-patch`, each major update in a pull request of its own. Major updates of `@types/node` are ignored, because the runtime stays Node 24.
+- `npm` (directory `/`, the whole pnpm workspace and `pnpm-lock.yaml`): minor and patch updates together in one pull request of the group `npm`, each major update in a pull request of its own. Major updates of `@types/node` are ignored, because the runtime stays Node 24.
 - `github-actions` (the workflows in `.github/workflows/`): every update in one pull request of the group `actions`.
 
-Both wait 7 days after a version is published before proposing it (`cooldown`). Commit messages have no scope and the prefix `build` for npm or `ci` for Actions, so Dependabot writes `build: bump <package> from <old> to <new>` or `ci: bump the actions group …`, which `conventional-commits` accepts; a subject longer than 72 characters (a long package name) fails it and needs the title shortened by hand. These pull requests change only versions, which the documentation check treats as bumps that need no documentation ([the check](documentation.md#the-check)), and they run the full CI like any other pull request.
+Both wait 7 days after a version is published before proposing it (`cooldown`), and each keeps Dependabot's default of at most 5 open version update pull requests: further updates wait until one of them is closed. Commit messages have no scope and the prefix `build` for npm or `ci` for Actions, which `conventional-commits` accepts. Dependabot words the subject, which is also the pull request title, by what the pull request holds:
+
+| The pull request holds | Subject |
+|---|---|
+| several updates of a group | `build: bump the npm group …`, `ci: bump the actions group …` |
+| one update of a group | `build: bump <package> from <old> to <new> in the npm group` |
+| a major npm update, or a security update | `build: bump <package> from <old> to <new>` |
+
+The group names are short so that these subjects fit in 72 characters; a long package name can still push the second form past it (for example `@modelcontextprotocol/server` or `@serialport/bindings-cpp` with three-part versions), and `conventional-commits` then fails. The check reads every commit, not only the title, so shortening the title is not enough: either reword the commit and the title and force-push the pull request's branch, after which Dependabot no longer rebases or updates that pull request, or close it and make the update in a pull request of your own.
+
+These pull requests change only versions, which the documentation check treats as bumps that need no documentation ([the check](documentation.md#the-check)), and they run the full CI like any other pull request. A Dependabot run that fails before it opens a pull request (an install the updater cannot do, for example) shows no red check anywhere: its log is under Insights, Dependency graph, Dependabot, which also has "Check for updates" to start a run by hand, and in the Actions runs named `Dependabot Updates`.
 
 The Node image of `docker/Dockerfile` (`NODE_IMAGE`), the esptool requirements in `docker/` and the esp32sim release of `sim-e2e` are not updated by Dependabot: the documentation states them, so they move by hand ([esptool in the image](#esptool-in-the-image)).
 
@@ -207,7 +217,7 @@ The job `cli` installs Bun 1.4.5 (the SHA-256-pinned `bun-linux-x64.zip` of its 
 
 ### The draft and its publication
 
-The job `draft` downloads `release-files`, checks its `SHA256SUMS`, and creates the draft GitHub Release `v<version>` with GitHub's generated notes (the pull requests merged since the previous release; the first release lists the whole history), marked as a prerelease when the version is `0.x`. It attaches the seven files: the five binaries, `docker-compose.yml` and `SHA256SUMS`. A draft of the same tag left by an earlier run is reused and its files of the same names are replaced, so a re-run after a partial upload passes; a published release fails the job with `v<version> is already published; it is not changed`.
+The job `draft` downloads `release-files`, checks its `SHA256SUMS`, and creates the draft GitHub Release `v<version>` with GitHub's generated notes (the pull requests merged since the previous release; the first release lists the whole history). `.github/release.yml` sorts them into two sections: `Changes`, every pull request without the label `dependencies`, then `Dependencies`, the ones with it, which Dependabot gives its pull requests ([Dependabot](#dependabot)), marked as a prerelease when the version is `0.x`. It attaches the seven files: the five binaries, `docker-compose.yml` and `SHA256SUMS`. A draft of the same tag left by an earlier run is reused and its files of the same names are replaced, so a re-run after a partial upload passes; a published release fails the job with `v<version> is already published; it is not changed`.
 
 Publishing the draft is the owner's step. `publish-release.yml` then runs on `release: published`: for a version from 1.0.0 on, without a prerelease part, its job `image-tags` adds the tags `<major>.<minor>`, `<major>` and `latest` to the published image with `docker buildx imagetools create`, without a rebuild; a `0.x` version keeps only its exact tag and the job says so.
 

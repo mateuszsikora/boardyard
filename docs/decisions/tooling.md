@@ -64,7 +64,7 @@ Commits written with an AI agent end without a `Co-Authored-By:` trailer naming 
 
 Status: decided
 
-Before finishing a change or pushing it, a contributor or an agent runs only the checks that cover the files the branch changes, as [the development guide](../guides/development.md#checks-before-a-push) maps them: the documentation and commit checks always, Biome on the changed files, and the type check and Vitest projects of the touched packages and of those that import them (the server's type check covers `test/e2e/`, which imports the CLI). A change to the root configuration or to `packages/shared/` still runs `pnpm lint`, `pnpm typecheck` and `pnpm test` in full. CI runs `pnpm lint`, `pnpm typecheck` and `pnpm test` on every pull request and every push to `main`, with the image and the end-to-end suite (esp32s3 on pull requests, all four chips on `main` and nightly), except for a change that only raises the version ([the decision](#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml)), and a pull request whose CI fails goes back to draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
+Before finishing a change or pushing it, a contributor or an agent runs only the checks that cover the files the branch changes, as [the development guide](../guides/development.md#checks-before-a-push) maps them: the documentation and commit checks always, Biome on the changed files, and the type check and Vitest projects of the touched packages and of those that import them (the server's type check covers `test/e2e/`, which imports the CLI). A change to the root configuration or to `packages/shared/` still runs `pnpm lint`, `pnpm typecheck` and `pnpm test` in full. CI runs `pnpm lint`, `pnpm typecheck` and `pnpm test` on every pull request and every push to `main`, with the image and the end-to-end suite on all four chips, except for a change that only raises the version ([the decision](#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml)), and a pull request whose CI fails goes back to draft ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests)).
 
 **Rejected:** the full `pnpm lint`, `pnpm typecheck` and `pnpm test` before every push, because the whole Vitest run takes minutes and repeats what CI runs anyway, while a change can only break the projects that contain or import what it changes. The mapping runs those checks when they need no simulator, Docker or board; CI runs the rest.
 
@@ -92,9 +92,19 @@ Status: decided
 
 **Rejected:** formatting the folder after each generate, because it is a step to forget and the files are never read by hand.
 
+## Every full CI run tests all four chips, in three jobs a chip
+
+Status: decided
+
+The `sim-e2e` job of `ci.yml` runs the end-to-end suite on all four M1 chips on every pull request, every push to `main` and nightly, except for [a version-only change](#a-version-only-change-skips-the-firmware-end-to-end-and-image-jobs-of-ciyml). Pull requests used to run esp32s3 alone, as plan U19 asks, so a failure on another chip showed only after the merge. Each chip's files are split into three groups, each a job on a runner of its own. As one job a chip, the suite decided how long CI took: 5.8 to 8.2 minutes for esp32s3 and 7.8 to 9.2 for esp32c3, the slowest, while every other job ended within about 2.5 minutes. Four files take about 90 % of that time, so the groups are listed by hand to be about equally long, and `scripts/test/ci-e2e.test.ts` fails when a file is in no group or in two. The nightly run stays the `schedule` trigger of `ci.yml`, because the job takes the idle images from the `firmware` job of the same run, as plan U14 asks. The cost is 12 runners a run instead of one on a pull request and four on `main`: standard runners are free for a public repository, but the account's limit on concurrent jobs can make runs wait for each other.
+
+**Rejected:** several files at a time on one runner, because the simulators would compete for its CPU and slow each other down, while another runner costs nothing. **Rejected:** `node --test --test-shard`, because it deals the files out by name and not by length, and puts the two longest in the same one of three shards. **Rejected:** esp32s3 alone on pull requests, because the jobs of the other chips run next to it and lengthen the run only by the difference between the chips. **Rejected:** `.github/workflows/nightly.yml`, because it would duplicate the job and the firmware build, and the two copies would drift.
+
 ## The full end-to-end matrix runs in ci.yml, not in a nightly workflow
 
-Status: decided (#20)
+Status: superseded (#20)
+
+Replaced by [Every full CI run tests all four chips, in three jobs a chip](#every-full-ci-run-tests-all-four-chips-in-three-jobs-a-chip).
 
 Plan U19 runs the end-to-end suite on esp32s3 for every pull request and on all four M1 chips nightly and on every push to `main`, and names a `nightly.yml` for the full matrix. The `sim-e2e` job of `ci.yml` already does both: its matrix is `["esp32s3"]` on a pull request and the four chips otherwise, and `ci.yml` has a nightly `schedule` (02:25 UTC) next to its `pull_request` and `push` triggers. The job takes the idle images from the `firmware` job of the same run, as plan U14 asks (the images are built in the same workflow as the tests, without cross-workflow artifacts). A separate nightly workflow would need the firmware job, the tool installation and the matrix a second time, or an artifact from another workflow.
 

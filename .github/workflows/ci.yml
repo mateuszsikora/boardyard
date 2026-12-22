@@ -106,8 +106,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm test
 
-      # The parity test of the agent surfaces (plan U34) needs no simulator, so it runs here too, not only with the
-      # rest of test/e2e in sim-e2e, which waits for the firmware job.
+      # The parity test of the agent surfaces (plan U34) needs no simulator, so it runs here and not with the rest of
+      # test/e2e in sim-e2e, which waits for the firmware job.
       - name: Parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node --test test/e2e/parity.test.ts
@@ -145,9 +145,10 @@ jobs:
           path: firmware/idle/dist
           if-no-files-found: error
 
-  # The end-to-end suite against esp32sim (plan U19, docs/features/sim-boards-technical.md#end-to-end-test): the smoke
-  # subset, esp32s3 alone, on pull requests; all four M1 chips nightly and on every push to main. The nightly run is
-  # this workflow's schedule, so the images come from the firmware job of the same run (docs/decisions/tooling.md).
+  # The end-to-end suite against esp32sim (plan U19, docs/features/sim-boards-technical.md#end-to-end-test) on all four
+  # M1 chips, each chip's files split over three jobs of about equal length. The jobs have a runner each, so two
+  # simulators still never compete for a CPU (docs/decisions/tooling.md). The nightly run is this workflow's schedule,
+  # so the images come from the firmware job of the same run.
   sim-e2e:
     needs: firmware
     # Explicit: the default success() also looks at scope, so a failed scope would skip this job after firmware ran.
@@ -157,7 +158,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chip: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32s3"]' || '["esp32","esp32s3","esp32c3","esp32c6"]') }}
+        chip: [esp32, esp32s3, esp32c3, esp32c6]
+        # Names of test/e2e/<name>.test.ts. scripts/test/ci-e2e.test.ts fails when a file is in no entry or in two;
+        # parity.test.ts needs no simulator and runs in checks.
+        tests:
+          - acquire-flash-capture tunnel-esptool
+          - sim-esptool pyserial-open restart
+          - cleanup mcp
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -190,9 +197,13 @@ jobs:
           echo "$work/esptool/bin" >> "$GITHUB_PATH"
           echo "ESP32SIM_ROM_DIR=$work/roms" >> "$GITHUB_ENV"
       - name: End-to-end suite
-        run: pnpm test:e2e
+        run: |
+          files=()
+          for name in $TESTS; do files+=("test/e2e/$name.test.ts"); done
+          node --test --test-concurrency=1 "${files[@]}"
         env:
           SIM_CHIP: ${{ matrix.chip }}
+          TESTS: ${{ matrix.tests }}
       - if: always() && env.SIM_TOOLS_DIR != ''
         run: rm -rf -- "$SIM_TOOLS_DIR"
 

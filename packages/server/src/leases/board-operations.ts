@@ -31,7 +31,7 @@ import {
   type ResetKind,
 } from "../drivers/contract.ts";
 import { recordWindow, sleep } from "../serial/capture.ts";
-import type { LogicalPort } from "../serial/logical-port.ts";
+import { type LogicalPort, UsbDeviceReset } from "../serial/logical-port.ts";
 import type { LeaseEngine } from "./engine.ts";
 
 /**
@@ -69,6 +69,11 @@ export function awayWarning(tty: string, written: boolean): string {
  */
 export function resetLinesOf(driver: Driver, port: LogicalPort, kind: ResetKind): readonly LineStep[] | null {
   return driver.resetLines?.(port.device.interfaceType, kind) ?? null;
+}
+
+/** Whether `error` says that the board's USB device had stopped answering and was reset from the host (#194). */
+function wasUsbReset(error: unknown): boolean {
+  return error instanceof UsbDeviceReset || (error instanceof DriverError && error.failure === "usb_reset");
 }
 
 /** The lease operation kinds this module runs. */
@@ -122,7 +127,7 @@ export class BoardOperations {
    */
   flash(leaseId: string, boardId: string, image: FlashImage, capture: CaptureSettings | null): Promise<FlashResult> {
     return this.#run(leaseId, boardId, "flash", async ({ port, signal, operationId }) => {
-      const lines = this.#lines(boardId, port, "run");
+      let lines = this.#lines(boardId, port, "run");
       const bytes = image.parts.reduce((sum, part) => sum + part.data.length, 0);
       // Without a line sequence the driver resets the board itself; the window then starts as the port reopens.
       // With one, esptool leaves the chip in its bootloader, which the marker says; a failed write appends
@@ -136,31 +141,37 @@ export class BoardOperations {
         );
       let flashed: Awaited<ReturnType<LogicalPort["yieldTo"]>>;
       try {
-        flashed = await port.yieldTo(
-          () =>
-            this.#hardware.operate(
-              boardId,
-              "flash",
-              flashTimeoutMs(bytes),
-              (driver, target, call) => driver.flash(target, image, call, { reset: lines === null }),
-              signal,
-              // Only a flash the driver resets into the new firmware ends with the chip running it.
-              lines === null,
-            ),
-          { kind: "reset", detail: lines === null ? "run" : "bootloader" },
-        );
+        flashed = await this.#afterUsbReset(port, signal, () => {
+          // The interface may be another one after a USB reset.
+          lines = this.#lines(boardId, port, "run");
+          const resets = lines === null;
+          return port.yieldTo(
+            () =>
+              this.#hardware.operate(
+                boardId,
+                "flash",
+                flashTimeoutMs(bytes),
+                (driver, target, call) => driver.flash(target, image, call, { reset: resets }),
+                signal,
+                // Only a flash the driver resets into the new firmware ends with the chip running it.
+                resets,
+              ),
+            { kind: "reset", detail: resets ? "run" : "bootloader" },
+          );
+        });
       } catch (error) {
         record(error instanceof DriverError && error.failure === "verify" ? false : null);
         throw error;
       }
       record(true);
-      const reset = (begin: () => void) => {
+      const reset = (begin: () => void, cancel: () => void) => {
         if (lines === null) {
           // The driver reset the board after the write already: the window starts now.
           begin();
           return Promise.resolve(flashed.cursor ?? this.#hardware.cursor(leaseId, boardId));
         }
-        return this.#pulse(leaseId, boardId, port, lines, "run", signal, begin).catch((error: unknown) => {
+        const run = () => this.#reset(leaseId, boardId, port, "run", signal, begin);
+        return this.#afterUsbReset(port, signal, run, cancel).catch((error: unknown) => {
           if (signal.aborted) throw error;
           // The image is written and verified: say so, and mark it not retryable, so neither the agent nor a
           // client that resends retryable errors writes the flash again; a reset is what is missing.
@@ -195,7 +206,8 @@ export class BoardOperations {
   reset(leaseId: string, boardId: string, mode: ResetMode, capture: CaptureSettings | null): Promise<ResetResult> {
     const kind: ResetKind = mode === "normal" ? "run" : "bootloader";
     return this.#run(leaseId, boardId, "reset", async ({ port, signal, operationId }) => {
-      const reset = (begin: () => void) => this.#reset(leaseId, boardId, port, kind, signal, begin);
+      const reset = (begin: () => void, cancel: () => void) =>
+        this.#afterUsbReset(port, signal, () => this.#reset(leaseId, boardId, port, kind, signal, begin), cancel);
       const { away, ...after } = await this.#resetAndCapture(leaseId, boardId, port, capture, reset, signal);
       return { boardId, mode, operationId, ...after, warning: away === null ? null : awayWarning(away, false) };
     });
@@ -366,6 +378,28 @@ export class BoardOperations {
     return resetLinesOf(this.#hardware.driver(boardId), port, kind);
   }
 
+  /**
+   * Runs `run`, and once more when it failed because the board's USB device had stopped answering and was reset from
+   * the host (`wasUsbReset`): once the port has the device that enumerates in its place, which may be another
+   * interface (firmware with its own USB stack, `usb-cdc`). One that does not come within RETURN_WAIT_MS leaves the
+   * first failure. `again`, when given, is called before the second run.
+   */
+  async #afterUsbReset<T>(
+    port: LogicalPort,
+    signal: AbortSignal,
+    run: () => Promise<T>,
+    again?: () => void,
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (!wasUsbReset(error) || signal.aborted) throw error;
+      if ((await this.#away(port, this.#engine.scheduler.clock.monotonic(), signal)) !== null) throw error;
+      again?.();
+      return run();
+    }
+  }
+
   /** Resets with the lines on the open port; resolves with the log position at the reset. */
   async #pulse(
     leaseId: string,
@@ -444,18 +478,21 @@ export class BoardOperations {
     boardId: string,
     port: LogicalPort,
     capture: CaptureSettings | null,
-    reset: (begin: () => void) => Promise<LogCursor>,
+    reset: (begin: () => void, cancel: () => void) => Promise<LogCursor>,
     signal: AbortSignal,
   ): Promise<{ logCursor: LogCursor; capture: Capture | null; away: string | null }> {
     const clock = this.#engine.scheduler.clock;
     let resetAt = 0;
-    const timed = async (begin: () => void) => {
-      const at = await reset(begin);
+    const timed = async (begin: () => void, cancel: () => void) => {
+      const at = await reset(begin, cancel);
       resetAt = clock.monotonic();
       return at;
     };
     if (capture === null) {
-      const logCursor = await timed(() => {});
+      const logCursor = await timed(
+        () => {},
+        () => {},
+      );
       return { logCursor, capture: null, away: await this.#away(port, resetAt, signal) };
     }
     const from = await recordWindow({ port, clock, settings: capture, signal, reset: timed });

@@ -364,3 +364,26 @@ The server was the branch of #180 (uncommitted on `8a4fe0c`, files `src/leases/b
 | The hint's way out: `esptool --before no-reset --after watchdog-reset chip-id` through the tunnel | The chip restarted into the sketch (`interface_changed /dev/ttyACM1 (usb-cdc)`, then `uptime=1 reset=1`), but esptool ended with `Invalid head of packet (0x54): Possible serial noise or corruption.` after `Hard resetting with a watchdog...`: 0x54 is the `T` of the sketch's heartbeat, which the tunnel already carried. The hint says so. |
 | Release and cleanup | `cleanup of s3-777a40 (full): done`, the board `free` with the idle firmware on USB-Serial/JTAG; the owner container then showed it `free`. |
 
+### Check of #194, 2026-12-22
+
+First the farm's own server (the owner container, 0.5.0) on the Raspberry Pi 4 (kernel 6.18.50), with only `src/devices/usb-reset.ts` of the branch of #194 run by hand inside the container (`docker exec`, uid 0, the compose file's cgroup rules, `/dev:/dev:ro`). `s3-777a40` (ESP32-S3 rev 0.2) was on its native USB alone, in slot `1-1.1.1:3`, under a lease of the check.
+
+| Step | Result |
+|---|---|
+| `USBDEVFS_RESET` of the healthy board (idle firmware, USB-Serial/JTAG), four times, with the check left out | Passed, 0.4 s for the one that was timed. The device number stayed 11; the tty became `/dev/ttyACM4` instead of `/dev/ttyACM5` once and kept its name three times. Each time the lease's port lost the tty, a scan fell into the gap, and the port reopened; `by reset --capture` then started with the ROM's banner. |
+| The check alone on the healthy board | Passed: `answers`, 0.2 s, no reset. |
+| `by flash` of the idle firmware, then of an ESP-IDF firmware with its console on USB-OTG (`303a:0009`) | The failure of #194 at the first pair: `reset_failed`, `TIOCMSET failed: Broken pipe.`, with `303a:1001` still on the bus. |
+| `usbReset` on that device | Passed: `left` after 3.3 s, the kernel logged `USB disconnect` and enumerated `303a:0009` 0.2 s later, and the lease's port followed it to `usb-cdc`. |
+| `by reset --capture 2s`, then the release | Passed: the capture held the firmware's `CDC-HB uptime=1`, and the board was `free` with the idle firmware after the lease's cleanup. |
+
+Then the branch's server (uncommitted on `6b43860`) did it by itself, from 13:26 to 13:37 UTC, in a container of the 0.5.0 image with the owner container's rights (its cgroup rules, `/dev` read-only), on port 8099 and a copy of `/data`, while the owner container was stopped. The board and the `303a:0009` firmware were the same. The firmware took the port without a disconnect in 7 of 32 pairs of flashes, and the server logged `stopped answering and was reset from the host: it enumerates again` for each. For the rows with a board that had stopped answering before, the reset script was blocked in the test container during the flashes, which gave the error of #194 (`reset_failed`, `TIOCMSET failed: Broken pipe.`), and let through again before the step.
+
+| Step | Result |
+|---|---|
+| `by flash` whose firmware took the port without a disconnect, three times | Passed: `verified`, no error, and the port came back as `usb-cdc`, 6.4 s after the `reset run` marker (measured twice). A capture of 10 s held the heartbeats `uptime=7` to `uptime=9`; one of 3 s was empty, without a warning. |
+| `by reset --capture 5s` of a board that had stopped answering | Passed, 12 s; the capture held the heartbeats from `uptime=1`. |
+| `by flash --capture 5s` of a board that had stopped answering | Passed, 26 s: the first write ended with `usb_reset`, the second was `verified`. |
+| Release of a board that had stopped answering | Passed: the cleanup reset the USB device, and the board was `free` after 33 s. |
+| Release 2 s after the start of a `by reset` of a board that had stopped answering | Passed: the release answered at once, the reset with `lease_ended`, and the board was `free` after 36 s. Whether the release met the USB reset under way is not known. |
+
+Not seen on hardware: a device that stopped answering and comes back as the same device (`reset`), since the firmware's own device came back every time, and firmware that takes the port without a disconnect only after the reset's line sequence has ended.

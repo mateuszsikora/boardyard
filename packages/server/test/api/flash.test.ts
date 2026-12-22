@@ -15,10 +15,12 @@ import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from "../../src/api/flash.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { boardHealth, leaseItem, operation } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
+import type { UsbReset } from "../../src/devices/usb-reset.ts";
 import { FLASHER_ARGS } from "../../src/drivers/esp/image.ts";
 import { FakeDriver, type FakeDriverOptions } from "../../src/drivers/fake.ts";
 import { flashTimeoutMs, RETURN_WAIT_MS } from "../../src/leases/board-operations.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
+import type { LineState } from "../../src/serial/transport.ts";
 import { EspResetDetector } from "../../src/tunnel/esp-reset-detector.ts";
 import { eventually, startTestServer } from "../helpers.ts";
 
@@ -44,7 +46,11 @@ const sketch = (tty: string) => ({ ...jtag(tty), product: "ESP32S3_DEV", serial:
  * application at 921600, or waits in download mode; bytes sent at a baud rate the port does not use arrive as
  * garbage, as on a real UART.
  */
-async function setup(driverOptions: FakeDriverOptions = {}, native: boolean | "usb-cdc" = false) {
+async function setup(
+  driverOptions: FakeDriverOptions = {},
+  native: boolean | "usb-cdc" = false,
+  usb: { refuseLines?: (lines: LineState) => void; usbReset?: UsbReset } = {},
+) {
   const clock = new FakeClock();
   const devices = FakeDeviceSource.uh720();
   const usbPath = USB_PATH;
@@ -85,7 +91,18 @@ async function setup(driverOptions: FakeDriverOptions = {}, native: boolean | "u
     clock,
     devices,
     drivers: [driver],
-    openTransport: transports.open,
+    openTransport: async (options, handlers) => {
+      const transport = await transports.open(options, handlers);
+      const { refuseLines } = usb;
+      if (refuseLines === undefined || options.path !== tty) return transport;
+      const set = transport.setLines.bind(transport);
+      vi.spyOn(transport, "setLines").mockImplementation(async (lines) => {
+        refuseLines(lines);
+        return set(lines);
+      });
+      return transport;
+    },
+    ...(usb.usbReset && { usbReset: usb.usbReset }),
   });
   await server.boards.settled();
   const grant = LeaseRequestResultSchema.parse(
@@ -535,6 +552,126 @@ it("warns after a reset whose USB-Serial/JTAG device left and stayed away", asyn
   if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
   expect(text(result.capture.log.entries)).toContain(`[interface_changed ${t.tty} disconnected]`);
   expect(t.lease()?.ended).toBeNull();
+});
+
+/**
+ * An ESP32-S3 whose sketch took the USB port without the host seeing a disconnect (#194): from the moment `silent` is
+ * set, the USB-Serial/JTAG tty refuses every line change, and a reset from the host brings up the sketch's device.
+ */
+async function setupSilent() {
+  const state = { silent: false, resets: 0 };
+  const t: Awaited<ReturnType<typeof setup>> = await setup({}, true, {
+    refuseLines: (lines) => {
+      if (state.silent) throw new Error("TIOCMSET failed: Broken pipe.");
+      if (lines.rts) state.silent = true;
+    },
+    usbReset: async () => {
+      if (!state.silent) return "unchanged";
+      state.silent = false;
+      state.resets++;
+      t.transports.lose(t.tty);
+      t.devices.unplug(USB_PATH);
+      t.clock.setTimeout(() => t.devices.plug(sketch("ttyACM1")), 500);
+      return "left";
+    },
+  });
+  return { ...t, state };
+}
+
+it("answers verified when the new firmware took the USB port and the host saw no disconnect (#194)", async () => {
+  const t = await setupSilent();
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000", capture: "3" })));
+  expect(response.status).toBe(200);
+  const result = FlashResultSchema.parse(await response.json());
+  expect(result).toMatchObject({ verified: true, warning: null });
+  expect(t.state.resets).toBe(1);
+  expect(t.driver.callsOf("flash")).toHaveLength(1);
+  if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(result.capture.log.entries)).toContain("[interface_changed /dev/ttyACM1 (usb-cdc)]");
+  expect(t.lease()).toMatchObject({ state: "active", ended: null });
+});
+
+it("resets a board that stopped answering earlier through the interface it comes back with (#194)", async () => {
+  const t = await setupSilent();
+  t.state.silent = true;
+  const reset = vi.spyOn(t.driver, "reset").mockImplementation(async () => {
+    // The capture's window opens after this reset, not at the first try.
+    t.clock.setTimeout(() => t.transports.emit("/dev/ttyACM1", "I (300) app: sketch is back\r\n"), 1_000);
+  });
+  const response = await t.drive(t.post("/reset", { mode: "normal", capture: 2 }));
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  expect(result.warning).toBeNull();
+  expect(t.state.resets).toBe(1);
+  expect(reset.mock.calls.map(([target]) => target.port)).toEqual(["/dev/ttyACM1"]);
+  if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(result.capture.log.entries)).toContain("I (300) app: sketch is back");
+  expect(t.lease()?.ended).toBeNull();
+});
+
+it("writes the image again on the device that comes back after the driver reset the USB device (#194)", async () => {
+  const t = await setupSilent();
+  const message = "esptool write-flash failed: exit code 1";
+  t.driver.failNext("flash", message, "usb_reset");
+  const release = t.driver.holdNext("flash");
+  const flashing = t.flash(binForm({ offset: "0x10000" }));
+  await eventually(() => t.driver.callsOf("flash").length === 1);
+  t.devices.unplug(USB_PATH);
+  t.clock.setTimeout(() => t.devices.plug(sketch("ttyACM1")), 500);
+  release();
+  const response = await t.drive(flashing);
+  expect(response.status).toBe(200);
+  expect(FlashResultSchema.parse(await response.json())).toMatchObject({ verified: true, warning: null });
+  // The sketch's own USB has no line sequence, so the driver resets it into the new firmware.
+  expect(t.driver.callsOf("flash").map(({ port, options }) => ({ port, options }))).toEqual([
+    { port: "/dev/ttyACM0", options: { reset: false } },
+    { port: "/dev/ttyACM1", options: { reset: true } },
+  ]);
+  // The range is on the lease item once.
+  const item = t.server.repo.db.select().from(leaseItem).where(eq(leaseItem.leaseId, t.id)).get();
+  expect(item?.flashRegions).toEqual([{ offset: 0x10000, size: 4096 }]);
+});
+
+it("keeps the first failure when the board does not come back after the USB reset (#194)", async () => {
+  const t = await setup({}, true);
+  t.driver.failNext("flash", "esptool write-flash failed: exit code 1", "usb_reset");
+  const release = t.driver.holdNext("flash");
+  const flashing = t.flash(binForm({ offset: "0x10000" }));
+  await eventually(() => t.driver.callsOf("flash").length === 1);
+  t.transports.lose(t.tty);
+  t.devices.unplug(USB_PATH);
+  release();
+  const response = await t.drive(flashing);
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({ error: { code: "flash_failed" } });
+  expect(t.driver.callsOf("flash")).toHaveLength(1);
+});
+
+it("gives the port its device back when the USB reset leaves the same device (#194)", async () => {
+  // The kernel keeps the device number, and no scan saw the tty go: the device source reports nothing.
+  let resets = 0;
+  const t: Awaited<ReturnType<typeof setup>> = await setup({}, true, {
+    refuseLines: () => {
+      if (resets === 0) throw new Error("TIOCMSET failed: Broken pipe.");
+    },
+    usbReset: async () => {
+      resets++;
+      t.transports.lose(t.tty);
+      t.transports.restore(t.tty);
+      return "reset";
+    },
+  });
+  const response = await t.drive(t.post("/reset", { mode: "normal", capture: 1 }));
+  expect(response.status).toBe(200);
+  const result = ResetResultSchema.parse(await response.json());
+  if (result.capture?.log.format !== "lines") throw new Error("expected a lines capture");
+  expect(text(result.capture.log.entries)).toContain("rst:0x1 (POWERON_RESET)");
+  expect(resets).toBe(1);
+  const log = LogReadSchema.parse(await (await fetch(`${t.server.url}/api/v1/leases/${t.id}/log`)).json());
+  if (log.format !== "lines") throw new Error("expected lines");
+  expect(text(log.entries)).toContain(
+    `[interface_changed ${t.tty} disconnected]\n[interface_changed ${t.tty} (usb-serial-jtag)]`,
+  );
 });
 
 it("refuses flasher_args.json paths outside the build directory before esptool runs", async () => {

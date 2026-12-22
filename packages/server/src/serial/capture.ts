@@ -66,9 +66,10 @@ export type CaptureWindowOptions = {
    * Resets the board and resolves with the log position at the reset, where the window starts. Calls `begin` once,
    * right before the reset itself, after anything it waits for first (a USB-Serial/JTAG reset lets the chip's old
    * output through before its marker): the window's seconds and the switch pattern count from there. A reset that
-   * never calls it starts them when it resolves.
+   * never calls it starts them when it resolves. Calls `cancel` when that reset reached no chip and another one
+   * follows: the window waits for that one's `begin`, or its end.
    */
-  reset(begin: () => void): Promise<LogCursor>;
+  reset(begin: () => void, cancel: () => void): Promise<LogCursor>;
 };
 
 /**
@@ -116,7 +117,9 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
   try {
     let from: LogCursor;
     try {
-      from = await options.reset(begin);
+      from = await options.reset(begin, () => {
+        start = null;
+      });
     } catch (error) {
       port.setBaud(before);
       throw error;

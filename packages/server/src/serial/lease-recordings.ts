@@ -38,6 +38,11 @@ type Options = {
   /** The lines a board's port sets after opening `device` while the lease has set none (the driver's `openLines`). */
   openLines?: (boardId: string, device: PortDevice) => LineState | null;
   /**
+   * Resets a board's USB-Serial/JTAG device from the host when it stopped answering (`LogicalPortOptions.usbReset`).
+   * `signal` aborts when the lease or the server ends, so closing the port does not wait for the reset.
+   */
+  usbReset?: (boardId: string, device: PortDevice, signal: AbortSignal) => Promise<boolean>;
+  /**
    * Resolves once nothing else holds the board's port (the healthcheck's console: a check, identify or the owner's
    * serial preview), so the lease's port never meets a tty that is still locked by its previous user.
    */
@@ -151,7 +156,7 @@ export class LeaseRecordings {
       if (!device) return;
       await this.#options.released?.(boardId);
       if (this.#active.get(boardId) !== session) return;
-      session.port = await this.#openPort(session.writer, device);
+      session.port = await this.#openPort(session.writer, device, session.lifetime.signal);
     } catch (error) {
       if (this.#active.get(boardId) === session) {
         session.retry = clock.setTimeout(() => {
@@ -163,7 +168,7 @@ export class LeaseRecordings {
     }
   }
 
-  #openPort(writer: SessionLogWriter, device: PortDevice) {
+  #openPort(writer: SessionLogWriter, device: PortDevice, lifetime: AbortSignal) {
     const db = this.#options.repo.db;
     const item = and(eq(leaseItem.leaseId, writer.leaseId), eq(leaseItem.boardId, writer.boardId));
     const saved = db
@@ -178,6 +183,7 @@ export class LeaseRecordings {
         ...(saved?.baud != null && { baud: saved.baud }),
         ...(saved?.dtr != null && saved.rts != null && { lines: { dtr: saved.dtr, rts: saved.rts } }),
         openLines: (device) => this.#options.openLines?.(writer.boardId, device) ?? null,
+        usbReset: async (device) => (await this.#options.usbReset?.(writer.boardId, device, lifetime)) ?? false,
         onSettings: (settings) => db.update(leaseItem).set(settings).where(item).run(),
         logger: this.#options.logger,
         recorder: writer,

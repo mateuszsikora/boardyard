@@ -118,6 +118,84 @@ function isHeadingLine(line: string): boolean {
   return /^ {0,3}#{1,6}\s/.test(line);
 }
 
+/** The match of a sticky pattern at one position. */
+function matchAt(pattern: RegExp, text: string, at: number): string | undefined {
+  pattern.lastIndex = at;
+  return pattern.exec(text)?.[0];
+}
+
+/** End of the `(destination "title")` part of an inline link that starts at `at`, or undefined when it is none. */
+function linkTailEnd(text: string, at: number): number | undefined {
+  const open = matchAt(/\(\s*/y, text, at);
+  if (open === undefined) return undefined;
+  let i = at + open.length;
+  if (text[i] === "<") {
+    const angle = matchAt(/<(?:\\.|[^<>\\])*>/y, text, i);
+    if (angle === undefined) return undefined;
+    i += angle.length;
+  } else {
+    // No spaces, and parentheses only in pairs or escaped: `f[T](a, b)` is not a link.
+    let depth = 0;
+    for (; i < text.length && !/\s/.test(text[i]); i++) {
+      if (matchAt(/\\[!-/:-@[-`{-~]/y, text, i)) i++;
+      else if (text[i] === "(") depth++;
+      else if (text[i] === ")" && depth-- === 0) break;
+    }
+    if (depth > 0) return undefined;
+  }
+  const close = matchAt(/(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)/y, text, i);
+  return close === undefined ? undefined : i + close.length;
+}
+
+/**
+ * Replace every inline link and image of one line by its text, and map the code spans and the text between
+ * them. As in CommonMark, code binds tighter than brackets and a link holds no other link. `joint` goes
+ * between two equal markers that meet where a link was, so that they do not merge.
+ */
+export function unlinkInline(
+  line: string,
+  map: { code: (raw: string) => string; text: (raw: string) => string; joint?: string },
+): string {
+  let spans: { start: number; end: number; output: () => string }[] = [];
+  let openers: { start: number; label: number; image: boolean; active: boolean }[] = [];
+  let i = 0;
+  while (i < line.length) {
+    const start = i;
+    const code = matchAt(/(`+)(?!`).*?[^`]\1(?!`)/y, line, i);
+    if (code !== undefined) {
+      i += code.length;
+      spans.push({ start, end: i, output: () => map.code(code) });
+      continue;
+    }
+    i += matchAt(/`+|\\.|!\[/y, line, i)?.length ?? 1;
+    if (line[start] === "[" || line.startsWith("![", start)) {
+      openers.push({ start, label: i, image: line[start] === "!", active: true });
+    } else if (line[start] === "]") {
+      const opener = openers.pop();
+      const end = opener?.active ? linkTailEnd(line, i) : undefined;
+      if (!opener || end === undefined) continue;
+      const label = line.slice(opener.label, start);
+      spans = spans.filter((s) => s.start < opener.start);
+      spans.push({ start: opener.start, end, output: () => unlinkInline(label, map) });
+      if (!opener.image) openers = openers.map((o) => (o.image ? o : { ...o, active: false }));
+      i = end;
+    }
+  }
+  let output = "";
+  const append = (part: string) => {
+    if (/[`*_]/.test(part.charAt(0)) && output.endsWith(part.charAt(0))) output += map.joint ?? "";
+    output += part;
+  };
+  let done = 0;
+  for (const span of spans) {
+    append(map.text(line.slice(done, span.start)));
+    append(span.output());
+    done = span.end;
+  }
+  append(map.text(line.slice(done)));
+  return output;
+}
+
 /**
  * Text of a heading as GitHub renders it: code spans keep their content literally (including
  * `<`, `>` and `_`), while outside code links become their text and HTML tags and emphasis
@@ -125,7 +203,8 @@ function isHeadingLine(line: string): boolean {
  */
 export function headingPlainText(text: string): string {
   const parts: string[] = [];
-  let rest = text;
+  // Links first: their text may hold code, which would split the link.
+  let rest = unlinkInline(text, { code: (raw) => raw, text: (raw) => raw });
   for (;;) {
     const m = /(`+)([\s\S]*?[^`])\1(?!`)/.exec(rest);
     if (!m) break;
@@ -138,7 +217,6 @@ export function headingPlainText(text: string): string {
 
 function plainOutsideCode(text: string): string {
   return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/!?\[([^\]]*)\]\[[^\]]*\]/g, "$1")
     .replace(/<[^>]+>/g, "")
     .replace(/\*/g, "")

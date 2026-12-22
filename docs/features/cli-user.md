@@ -105,13 +105,13 @@ Every command first asks the server for its version (`GET /api/version`). When t
 
 | Option | Meaning |
 |---|---|
-| `--chip CHIP` | e.g. `esp32`, `esp32s3`, `esp32c3`, `esp32c6` |
+| `--chip CHIP` | e.g. `esp32`, `esp32s3`, `esp32c3`, `esp32c6`; the way Espressif writes it, `ESP32-C6`, works too |
 | `--family FAMILY` | e.g. `esp`; `--family sim` for [simulated boards](sim-boards-user.md) |
 | `--tag TAG` | a tag the board must carry; repeat it for several |
 | `--interface TYPE` | `uart`, `usb-serial-jtag` or `usb-cdc` |
 | `--board BOARD_ID` | one board by ID; not with the four options above |
 | `--allow-efuse-writable` | also match boards whose eFuses may be written |
-| `--idle-timeout DURATION` | end the lease after this long without activity, 10 s to 30 min; 5 min by default |
+| `--idle-timeout DURATION` | end the lease after this long without activity, 10 s to 30 min; 5 min by default. Anything else exits 2: `by: --idle-timeout takes 10s to 30m, not 5s.` With `--until` leave it out: a long lease does not end when it is idle |
 | `--label TEXT` | free text to find the lease again |
 | `--wait DURATION` | how long to wait in the queue when every matching board is busy; 10 min by default (also for `--wait` alone), `--wait 0` does not queue |
 
@@ -180,7 +180,7 @@ IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` u
 
 ## Waiting for a board
 
-When every matching board is busy, `by acquire`, `by run` and `by exec` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes its place to stderr whenever it changes, for example `Waiting in the queue: position 2 (ticket t_…).`; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
+When every matching board is busy, `by acquire`, `by run` and `by exec` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes to stderr its place and what the boards it waits for are doing, whenever either changes, for example `Waiting in the queue: position 1 (ticket t_…). c6-a1b2c3 is being cleaned after a lease.` A board being cleaned is free again in seconds; `c6-a1b2c3 is leased.` means that another lease holds it. More than three boards are counted: `4 boards match: 3 leased, 1 being cleaned after a lease.` `c6-a1b2c3 is free.` appears in a request for several boards that waits for the others, and `c6-a1b2c3 is held back by the farm's limit on long leases.` in one with `--until`. When a board the request needs is gone, for example unplugged, the line says `No board is left for chip=esp32s3; the request ends soon unless one comes back.`: after 60 s like that it ends with exit 3. Against an older server the line ends after the ticket; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
 
 A wait ends in one of these ways:
 
@@ -216,7 +216,7 @@ families: esp; tags: none; interfaces: uart, usb-serial-jtag
 hint: details.unavailable names the boards that match but cannot be leased now, and why; a request does not wait for them. Tell the user which board needs the owner (unplugged, in error, tainted …) instead of retrying or changing the selector, unless another board will do.
 ```
 
-With `--chip esp32` and every ESP32 out of the pool, the ESP32 is missing from `chips that can be leased:`, and the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` The same section follows a ticket that ended unsatisfiable while `by` waited.
+With `--chip esp32` and every ESP32 out of the pool, the ESP32 is missing from `chips that can be leased:`, and the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` At most three boards are listed; `and 1 more; by boards lists every board` follows when there are more. The same section follows a ticket that ended unsatisfiable while `by` waited.
 
 ## Your leases and tickets (`by leases`)
 

@@ -10,7 +10,10 @@ it("resets for cycle and refuses off and on without touching the board", async (
   if (!port) throw new Error("missing slot");
   const ctx = { signal: new AbortController().signal, reset: vi.fn(async () => {}), changed: vi.fn(), wait: vi.fn() };
   for (const action of ["off", "on"] as const) {
-    await expect(noPower.apply(action, ctx, port)).rejects.toMatchObject({ code: "capability_missing" });
+    await expect(noPower.apply(action, ctx, port)).rejects.toMatchObject({
+      code: "capability_missing",
+      details: { capability: "power" },
+    });
   }
   await noPower.apply("cycle", ctx, port);
   expect(ctx.reset).toHaveBeenCalledTimes(1);

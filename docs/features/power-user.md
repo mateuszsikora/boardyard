@@ -7,7 +7,7 @@ curl -X POST "$BOARDYARD_URL/api/v1/leases/$LEASE_ID/power" -H "Authorization: B
   -H 'Content-Type: application/json' -d '{"action":"cycle"}'
 ```
 
-Include the board ID in the JSON field `board` for a multi-board lease. The response includes `boardId`, `action`, `operationId`, the session `logCursor` from before the action, and `capture`, null unless you asked for one ([below](#capture-the-boot-after-a-power-cycle)). On the UH720, `emulated: true` means the driver reset the board through its serial interface. The slot reports power state `unknown`. Requests for `off` or `on` return `capability_missing`.
+Include the board ID in the JSON field `board` for a multi-board lease. The response includes `boardId`, `action`, `operationId`, the session `logCursor` from before the action, and `capture`, null unless you asked for one ([below](#capture-the-boot-after-a-power-cycle)). On the UH720, `emulated: true` means the driver reset the board through its serial interface. The slot reports power state `unknown`. Requests for `off` or `on` return `capability_missing` with `details.capability` `power`.
 
 A board with `capabilities.power` supports `off`, `on`, and `cycle`. A cycle cuts power for two seconds. The tunnel stays connected but drops writes during the cycle. When the same board returns, the lease becomes active and emits `lease.power_restored`. A different fingerprint ends the lease with `board_replaced`. A board that fails to return within 30 seconds ends it with `board_error`.
 

@@ -58,7 +58,10 @@ export function registerPowerRoute(app: OpenAPIHono<AppEnv>, services: () => Ser
         (request.action !== "cycle" ||
           capabilitiesOf(family, true, presence?.capabilities(family)).power_cycle !== "emulated"))
     )
-      throw new BoardyardError("capability_missing");
+      // A slot that cannot switch lacks `power`; `power_cycle` is what a board no reset can stand in for lacks.
+      throw new BoardyardError("capability_missing", {
+        details: { capability: capability === "emulated" && request.action === "cycle" ? "power_cycle" : "power" },
+      });
     const capture = captureSettings(request);
     return c.json(await power.apply(leaseId, boardId, port, request.action, { kind, value }, capture), 200);
   });

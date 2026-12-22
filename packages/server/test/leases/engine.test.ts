@@ -75,11 +75,22 @@ describe("requesting a lease", () => {
     const queued = ticketOf(t.engine.requestLease(OTHER, C6));
     expect(TicketSchema.parse(queued)).toEqual(queued);
     expect(queued).toMatchObject({ state: "waiting", position: 1, leaseId: null, ended: null });
+    expect(queued.waitingFor).toEqual([
+      {
+        boardId: "c6-000001",
+        status: "leased",
+        unavailableReason: { code: "leased", message: "The board is leased." },
+      },
+    ]);
     expect(queued.heartbeatExpiresAt).toBe("2026-11-27T10:01:00.000Z");
 
     t.engine.releaseLease(AGENT, first.id);
     expect(t.boardRow("c6-000001")).toMatchObject({ status: "cleaning", needsCleanup: true });
-    expect(t.engine.getTicket(OTHER, queued.id).state).toBe("waiting");
+    expect(t.engine.getTicket(OTHER, queued.id)).toMatchObject({
+      state: "waiting",
+      waitingFor: [{ boardId: "c6-000001", status: "cleaning", unavailableReason: { code: "cleaning" } }],
+    });
+    expect(t.engine.listQueuedTickets(OTHER)).toEqual([t.engine.getTicket(OTHER, queued.id)]);
 
     t.cleanup.finish("c6-000001");
     await t.engine.settled();

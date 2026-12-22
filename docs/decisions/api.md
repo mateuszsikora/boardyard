@@ -38,7 +38,9 @@ Status: decided
 
 `family` and `chip` are lowercase strings, with `FAMILIES` and `ESP_CHIPS` as constants for what v1 supports. A selector for a chip the farm has no board for, such as `{"chip": "esp32h2"}`, must reach the lease engine and fail with `no_matching_board` and the list of chips that exist (plan AE3); an enum would reject it earlier as `invalid_request` with no such list. A string also means that a new driver family or a chip esptool learns to detect is not a schema change for clients.
 
-**Rejected:** enums of the v1 families and the four M1 chips, for the two reasons above.
+Espressif writes the chips `ESP32-C3`, and agents copy that. `by` takes this form in `--chip` and `--item` and sends `esp32c3`; the API refuses it in a selector, with a message that gives the name to use, and `esp32-c3` too, which is a valid string but no chip's name and would otherwise end in `no_matching_board` (#207). Responses and backups still take any such string.
+
+**Rejected:** enums of the v1 families and the four M1 chips, for the two reasons above. **Rejected:** converting the name in the shared schema, because a request would then differ from the selector stored and answered.
 
 ## Selectors match the interfaces a board has, not the ones present now
 

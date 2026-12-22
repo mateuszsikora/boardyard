@@ -114,7 +114,9 @@ async function setup(real = false, native = false, bundle = false, portSwitch?: 
 
 it("emulates a UH720 cycle through the driver and leaves the lease active", async () => {
   const t = await setup();
-  expect(await (await t.power("off")).json()).toMatchObject({ error: { code: "capability_missing" } });
+  expect(await (await t.power("off")).json()).toMatchObject({
+    error: { code: "capability_missing", details: { capability: "power" } },
+  });
   expect(PowerResultSchema.parse(await (await t.power("cycle")).json())).toMatchObject({
     emulated: true,
     state: "unknown",
@@ -981,6 +983,15 @@ it.each(["CDC first", "switch first", "switch before CDC appears"] as const)(
   },
 );
 
+it("names power_cycle as missing for a cycle on a board that no reset can stand in for", async () => {
+  const t = await setup();
+  t.server.repo.db.update(boardTable).set({ family: "generic-serial" }).where(eq(boardTable.id, t.board.id)).run();
+  expect(await (await t.power("cycle")).json()).toMatchObject({
+    error: { code: "capability_missing", details: { capability: "power_cycle" } },
+  });
+  expect(t.driver.callsOf("reset")).toHaveLength(0);
+});
+
 it("gives a board in a uhubctl slot real power only on a server that can switch hub ports", async () => {
   const uhubctl = { powerBackend: "uhubctl" as const, powerVerdict: "per-port" as const };
   const powerOf = async (url: string, id: string) =>
@@ -993,7 +1004,9 @@ it("gives a board in a uhubctl slot real power only on a server that can switch 
   expect(await powerOf(without.server.url, without.board.id)).toBe(false);
   const refused = await without.power("off");
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toMatchObject({ error: { code: "capability_missing" } });
+  expect(await refused.json()).toMatchObject({
+    error: { code: "capability_missing", details: { capability: "power" } },
+  });
   expect(without.server.engine.getLease(without.id)?.ended).toBeFalsy();
 
   const switched: string[] = [];

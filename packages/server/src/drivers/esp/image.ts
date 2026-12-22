@@ -234,9 +234,10 @@ function check(parts: Part[], policy: ImagePolicy, build: { chip: string | null;
     if (part.data.length === 0) throw invalid(`${part.name} is empty.`, { file: part.name });
   }
   if (build.chip !== null && policy.chip != null && build.chip !== policy.chip) {
-    throw invalid(`The build is for ${build.chip}, and the board is an ${policy.chip}.`, {
-      buildChip: build.chip,
-      boardChip: policy.chip,
+    throw new BoardyardError("invalid_request", {
+      message: `The build is for ${build.chip}, and the board is an ${policy.chip}.`,
+      hint: `Build for ${policy.chip} (idf.py set-target ${policy.chip}), or lease an ${build.chip} board for this build.`,
+      details: { buildChip: build.chip, boardChip: policy.chip },
     });
   }
   const limit = policy.maxBytes ?? MAX_IMAGE_BYTES;

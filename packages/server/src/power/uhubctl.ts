@@ -177,7 +177,8 @@ export function uhubctlPower(ports: PortSwitch): SlotBackend {
     try {
       after = await ports.set(address, state, signal);
     } catch (error) {
-      if (error instanceof PortSwitchUnavailable) throw new BoardyardError("capability_missing");
+      if (error instanceof PortSwitchUnavailable)
+        throw new BoardyardError("capability_missing", { details: { capability: "power" } });
       throw error;
     }
     if (after !== state) throw new Error(`port ${address.port} of hub ${address.hubPath} stayed ${after}`);

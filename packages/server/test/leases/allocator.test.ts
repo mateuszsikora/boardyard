@@ -210,6 +210,7 @@ describe("noMatchingBoardError", () => {
         { boardId: "c6-000001", status: "offline", unavailableReason: { code: "offline" } },
         { boardId: "c6-000002", status: "error", unavailableReason: { code: "flash_worn" }, lastSeenAt: null },
       ],
+      unavailableMore: 0,
     });
   });
 
@@ -220,6 +221,7 @@ describe("noMatchingBoardError", () => {
       "No board that can be leased matches item 1 of the request; 4 matching boards are tainted.",
     );
     expect((error.details as { unavailable: unknown[] }).unavailable).toHaveLength(3);
+    expect(error.details).toMatchObject({ unavailableMore: 1 });
   });
 
   it("names the board of a boardId item in a request of several items", () => {

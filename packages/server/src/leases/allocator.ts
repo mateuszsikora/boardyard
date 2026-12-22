@@ -354,7 +354,10 @@ export function isSatisfiable(selectors: readonly Selector[], boards: readonly C
   return hasAssignment(selectors, boards, isMatchable);
 }
 
-/** How many boards `details.unavailable` of a `no_matching_board` error lists, like `nearMisses`. */
+/**
+ * How many boards `details.unavailable` of a `no_matching_board` error lists, like `nearMisses`;
+ * `details.unavailableMore` counts the rest.
+ */
 const UNAVAILABLE_LIMIT = 3;
 
 /** The hint of a `no_matching_board` error whose `details.unavailable` is not empty. */
@@ -364,12 +367,12 @@ export const UNAVAILABLE_HINT =
   "changing the selector, unless another board will do.";
 
 /**
- * The `no_matching_board` error for selectors that are not satisfiable (plan R22, AE3). It describes the first
- * selector that no eligible board matches on its own; when each matches some board but not all at once, the
- * first selector, with a message that says so. `details` is `NoMatchingBoardDetails` built from the boards
- * eligible for that selector, plus `item`, the selector's index in the request, and `unavailable`, the boards that
- * match that selector but are not eligible (plan KTD12). When the selector names such a board by ID, the message
- * names the board and its state; when only such boards match, it counts them by state.
+ * The `no_matching_board` error for selectors that are not satisfiable (plan R22, AE3). It describes the first selector
+ * that no eligible board matches on its own; when each matches some board but not all at once, the first selector, with
+ * a message that says so. `details` is `NoMatchingBoardDetails` built from the boards eligible for that selector, plus
+ * `item`, the selector's index in the request, and `unavailable`, the boards that match that selector but are not
+ * eligible (plan KTD12), with `unavailableMore` for those it leaves out. When the selector names such a board by ID,
+ * the message names the board and its state; when only such boards match, it counts them by state.
  */
 export function noMatchingBoardError(
   selectors: readonly Selector[],
@@ -393,6 +396,7 @@ export function noMatchingBoardError(
     details: {
       ...noMatchingBoardDetails(selector, eligible),
       unavailable: unavailable.slice(0, UNAVAILABLE_LIMIT).map(unavailableBoard),
+      unavailableMore: Math.max(0, unavailable.length - UNAVAILABLE_LIMIT),
       item,
     },
   });
@@ -400,6 +404,20 @@ export function noMatchingBoardError(
 
 /** A board of `details.unavailable`, with the reason `GET /boards` gives it. */
 function unavailableBoard(board: CandidateBoard): UnavailableBoard {
+  return {
+    ...boardState(board),
+    lastSeenAt: board.status === "offline" ? new Date(board.lastSeenAt).toISOString() : null,
+  };
+}
+
+/**
+ * The board's status and why it cannot be granted now, as `GET /boards` gives them; `reserved` replaces whether it is
+ * reserved for any ticket.
+ */
+export function boardState(
+  board: CandidateBoard,
+  reserved = board.reservedFor !== null,
+): Omit<UnavailableBoard, "lastSeenAt"> {
   return {
     boardId: board.id,
     status: board.status,
@@ -410,9 +428,8 @@ function unavailableBoard(board: CandidateBoard): UnavailableBoard {
             detail: board.statusDetail,
             leaseMode: board.lease?.mode ?? null,
             recoverable: board.recoverable,
-            reserved: board.reservedFor !== null,
+            reserved,
           }),
-    lastSeenAt: board.status === "offline" ? new Date(board.lastSeenAt).toISOString() : null,
   };
 }
 

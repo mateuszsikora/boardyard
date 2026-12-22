@@ -309,7 +309,7 @@ The agent sees the board as `rfc2217://localhost:<port>`. Tools that understand 
 - `--capture` starts recording before the reset, so the log contains the ROM bootloader output.
 - Separate baud rates for the bootloader phase and the application, switched after a time or on a pattern in the log; both default to 115200.
 - Native USB (S3, C3, C6): the beginning of the log may be lost during re-enumeration after reset. For comparisons, a UART port is better (e.g. the second socket of a DevKitC); the UI and `/boards` show which interface the board has.
-- `GET /leases/:id/log?format=raw|lines&since=` returns the log from any point in the session.
+- `GET /leases/:id/log?format=raw|lines&since=` returns the log from any point in the session, and `tail=` its last lines.
 
 ### Protection against permanent damage
 
@@ -463,7 +463,7 @@ The `by` CLI is designed for AI agents: `--json` on every command, predictable e
 | `by attach <lease>` | Tunnel; prints `rfc2217://localhost:<port>` and holds the connection |
 | `by flash <lease> <image> [--capture 10s]` | Server-side flash + log |
 | `by monitor <lease>` | Serial on the terminal |
-| `by log <lease> [--since <cursor>] [--until <pattern>]` | The session log from a cursor, optionally until a pattern appears |
+| `by log <lease> [--tail <n> \| --since <cursor> [--until <pattern>]]` | The last lines of the session log, or the log from a cursor, optionally until a pattern appears |
 | `by reset <lease> [--bootloader]` | Reset |
 | `by power <lease> off\|on\|cycle [--capture 15s]` | Power, with the boot captured after on or cycle |
 | `by release <lease>` | Release |

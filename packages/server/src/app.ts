@@ -89,6 +89,7 @@ export type Services = {
     format: LogFormat;
     since?: string;
     limit?: number;
+    tail?: number;
   }) => Promise<LogRead>;
   tunnel?: {
     leaseSignal(id: string, boardId: string): AbortSignal | undefined;

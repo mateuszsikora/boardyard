@@ -5,6 +5,7 @@ import {
   BoardDetailSchema,
   BoardIdSchema,
   BoardListSchema,
+  BoardyardError,
   EventIdSchema,
   EventListSchema,
   parseEventList,
@@ -39,7 +40,7 @@ export const farmTools: Tool[] = [
   defineTool({
     name: "get_events",
     description:
-      "The farm events visible to you after the event ID `since` (from the oldest kept when left out), oldest first: ticket grants, lease ends with their reason, power actions, board changes. Pass the returned `cursor` as `since` next time.",
+      "The farm events visible to you after the event ID `since` (from the oldest kept when left out), or with `newest` the last `limit` of them, oldest first: ticket grants, lease ends with their reason, power actions, board changes. Pass the returned `cursor` as `since` next time; to follow the farm from now on, start with `newest: true, limit: 1`.",
     input: z.strictObject({
       since: EventIdSchema.optional().describe("Return the events after this ID: the cursor of the previous call."),
       limit: z
@@ -48,12 +49,22 @@ export const farmTools: Tool[] = [
         .max(MAX_EVENTS)
         .default(DEFAULT_EVENTS)
         .describe(`Most events to return, 1 to ${MAX_EVENTS}; ${DEFAULT_EVENTS} by default.`),
+      newest: z
+        .boolean()
+        .default(false)
+        .describe("true: return the newest events instead of the oldest kept. Not with since."),
     }),
     output: EventListSchema,
     annotations: READ_ONLY,
     run: async (args, { session }) => {
+      if (args.newest && args.since !== undefined) {
+        throw new BoardyardError("invalid_request", {
+          message: "Give at most one of since and newest: newest reads the end of the events.",
+          details: { field: "newest" },
+        });
+      }
       const raw = await session.ctx.client.call("listEvents", z.unknown(), {
-        query: { since: args.since, limit: String(args.limit) },
+        query: { since: args.since, limit: String(args.limit), newest: args.newest ? "true" : undefined },
       });
       // Events of types this version does not know are left out rather than failing the read.
       const { events, cursor } = parseEventList(raw);

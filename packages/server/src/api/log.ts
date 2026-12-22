@@ -1,7 +1,7 @@
 // `GET /leases/:id/log` (plan U13, R14): a board's session log of the lease, as lines with timestamps or as raw
-// board bytes, from the start, after a cursor, or from a time, read with the session log reader (plan U8). And
-// `GET /leases/:id/session-log`, the same read for the owner (plan U25, R14): any lease, ended ones included, with no
-// ownership check and no activity (plan KTD10). Documented in docs/features/api-technical.md.
+// board bytes, from the start, after a cursor, from a time, or its last lines, read with the session log reader
+// (plan U8). And `GET /leases/:id/session-log`, the same read for the owner (plan U25, R14): any lease, ended ones
+// included, with no ownership check and no activity (plan KTD10). Documented in docs/features/api-technical.md.
 
 import { BoardyardError, LeaseIdSchema, type LogQuery, LogQuerySchema, LogReadSchema } from "@boardyard/shared";
 import type { OpenAPIHono } from "@hono/zod-openapi";
@@ -14,7 +14,7 @@ const route = defineRoute("readLog", {
   responses: {
     200: json(
       LogReadSchema,
-      "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from.",
+      "The log from `since` on, or its last `tail` lines, at most `limit` bytes of data, and the cursor to continue from.",
     ),
   },
 });
@@ -24,7 +24,7 @@ const sessionLog = defineRoute("readSessionLog", {
   responses: {
     200: json(
       LogReadSchema,
-      "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from. Not activity.",
+      "The log from `since` on, or its last `tail` lines, at most `limit` bytes of data, and the cursor to continue from. Not activity.",
     ),
   },
 });
@@ -38,6 +38,7 @@ async function read(services: Services, leaseId: string, boardId: string, query:
     format: query.format,
     ...(query.since === undefined ? {} : { since: query.since }),
     ...(query.limit === undefined ? {} : { limit: query.limit }),
+    ...(query.tail === undefined ? {} : { tail: query.tail }),
   });
 }
 

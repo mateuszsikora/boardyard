@@ -675,6 +675,149 @@ describe("DiskGuard", () => {
   });
 });
 
+describe("the tail of a session log", () => {
+  const count = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `line ${i + from}`);
+
+  it("returns the last lines of the board across segments, and a cursor that continues after them", async () => {
+    const { index, open, read } = setup({ segmentBytes: 100 });
+    const log = await open();
+    for (const line of count(40)) log.write("rx", text(`${line}\r\n`));
+    await log.flush();
+    expect(index.list(LEASE, BOARD).length).toBeGreaterThan(5);
+    for (const tail of [1, 2, 3, 7, 39, 40, 41, 1000]) {
+      const last = await read({ tail });
+      expect(texts(lines(last))).toEqual(
+        count(40)
+          .slice(-tail)
+          .map((line) => `rx:${line}`),
+      );
+      expect(last).toMatchObject({ truncated: false, omitted: false });
+      expect(raw(await read({ tail, format: "raw" }))).toBe(
+        count(40)
+          .slice(-tail)
+          .map((line) => `${line}\r\n`)
+          .join(""),
+      );
+    }
+    const { cursor } = await read({ tail: 3 });
+    log.write("rx", text("after\n"));
+    await log.close();
+    expect(texts(lines(await read({ since: cursor })))).toEqual(["rx:after"]);
+  });
+
+  it("counts only the board's lines, and keeps what was sent and the markers between and after them", async () => {
+    const { open, read } = setup();
+    const log = await open();
+    log.write("rx", text("one\ntwo\n"));
+    log.write("tx", text("help\n"));
+    log.mark("reset");
+    log.write("rx", text("three\n"));
+    log.write("tx", text("bye\n"));
+    await log.close();
+    expect(texts(lines(await read({ tail: 1 })))).toEqual(["rx:three", "tx:bye"]);
+    expect(texts(lines(await read({ tail: 2 })))).toEqual(["rx:two", "tx:help", "[reset]", "rx:three", "tx:bye"]);
+    expect(raw(await read({ tail: 2, format: "raw" }))).toBe("two\nthree\n");
+  });
+
+  it("returns the newest lines that fit in the limit, and says that older ones were left out", async () => {
+    const { open, read } = setup({ segmentBytes: 200 });
+    const log = await open();
+    for (const line of count(30, 10)) log.write("rx", text(`${line}\n`));
+    await log.close();
+    const cut = await read({ tail: 20, limit: 20 });
+    expect(texts(lines(cut))).toEqual(["rx:line 38", "rx:line 39"]);
+    expect(cut).toMatchObject({ truncated: false, omitted: true });
+    const bytes = await read({ tail: 20, limit: 10, format: "raw" });
+    expect(raw(bytes)).toBe("8\nline 39\n");
+    expect(bytes).toMatchObject({ truncated: false, omitted: true });
+    // Everything asked for fits exactly.
+    expect(await read({ tail: 2, limit: 16 })).toMatchObject({ omitted: false });
+  });
+
+  it("holds back a line without its ending in lines, and returns it in raw as the last line", async () => {
+    const { open, read } = setup();
+    const log = await open();
+    log.write("rx", text("one\ntwo\nesp32> "));
+    await log.flush();
+    const held = await read({ tail: 1 });
+    expect(texts(lines(held))).toEqual(["rx:two"]);
+    expect(raw(await read({ tail: 1, format: "raw" }))).toBe("esp32> ");
+    log.write("rx", text("ok\n"));
+    await log.flush();
+    expect(texts(lines(await read({ since: held.cursor })))).toEqual(["rx:esp32> ok"]);
+    await log.close();
+  });
+
+  it("returns the end of output that has no line endings, and nothing of an empty log", async () => {
+    const { open, read } = setup();
+    expect(await read({ tail: 5 })).toMatchObject({ entries: [], truncated: false });
+    const log = await open();
+    expect(lines(await read({ tail: 5 }))).toEqual([]);
+    for (let i = 0; i < 100; i++) log.write("rx", text("0123456789"));
+    await log.close();
+    // One line in pieces of 64 bytes: the rest after the last whole piece is held back until the log has ended.
+    const live = await read({ tail: 1000, limit: 64 });
+    expect(lines(live).map((e) => e.kind === "line" && e.text.length)).toEqual([64]);
+    expect(live).toMatchObject({ omitted: true });
+    const ended = await read({ tail: 1000, limit: 64, ended: true });
+    expect(texts(lines(ended))).toEqual(["rx:6789"]);
+    expect(ended).toMatchObject({ omitted: true });
+    expect(raw(await read({ tail: 1, limit: 12, format: "raw" }))).toBe("890123456789");
+  });
+});
+
+describe("the tail of a session log with cut and open lines", () => {
+  it("counts a line that was cut into pieces once, and says when the limit left out its start", async () => {
+    const { open, read } = setup();
+    const log = await open();
+    log.write("rx", text("before\n"));
+    const long = "0123456789".repeat(15_000);
+    for (let i = 0; i < long.length; i += 1000) log.write("rx", text(long.slice(i, i + 1000)));
+    log.write("rx", text("\nafter\n"));
+    await log.close();
+    const joined = (result: LogRead) =>
+      lines(result)
+        .map((e) => (e.kind === "line" ? e.text : ""))
+        .join("");
+    const whole = await read({ tail: 2 });
+    expect(lines(whole)).toHaveLength(4);
+    expect(joined(whole)).toBe(`${long}after`);
+    expect(whole).toMatchObject({ omitted: false });
+    expect(joined(await read({ tail: 3 }))).toBe(`before${long}after`);
+    const cut = await read({ tail: 2, limit: 8192 });
+    expect(long.endsWith(joined(cut).slice(0, -"after".length))).toBe(true);
+    expect(cut).toMatchObject({ omitted: true });
+  });
+
+  it("does not take the line after one of exactly the piece size for its rest", async () => {
+    const { open, read } = setup();
+    const log = await open();
+    log.write("rx", text("0123456\nabcdefg\nABC\n"));
+    await log.close();
+    expect(texts(lines(await read({ tail: 2, limit: 8 })))).toEqual(["rx:ABC"]);
+    expect(texts(lines(await read({ tail: 1, limit: 8 })))).toEqual(["rx:ABC"]);
+    expect(await read({ tail: 1, limit: 8 })).toMatchObject({ omitted: false });
+  });
+
+  it("keeps a line to the board whole that started before the lines it returns", async () => {
+    const { open, read } = setup();
+    const log = await open();
+    log.write("tx", text("old\nhe"));
+    log.write("rx", text("a\n"));
+    log.write("rx", text("b\n"));
+    await log.flush();
+    const { cursor, ...before } = await read({ tail: 1 });
+    expect(texts(lines({ cursor, ...before } as LogRead))).toEqual(["rx:b"]);
+    log.write("tx", text("lp\n"));
+    log.write("rx", text("c\n"));
+    await log.close();
+    expect(texts(lines(await read({ since: cursor })))).toEqual(["tx:help", "rx:c"]);
+    // In log order the line to the board comes first, before the lines asked for.
+    expect(texts(lines(await read({ tail: 1 })))).toEqual(["rx:c"]);
+    expect(texts(lines(await read({ tail: 3 })))).toEqual(["rx:a", "rx:b", "rx:c"]);
+  });
+});
+
 describe("SqliteSegmentIndex", () => {
   it("keeps the segments of a lease's board in log_segment, by seq", async () => {
     const dataDir = tempDir();

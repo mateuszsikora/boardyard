@@ -1,6 +1,6 @@
 // The serial tools of `by mcp` (plan U33, KTD19): read_serial reads a board's session log from an explicit cursor
-// or time, at most `maxBytes` of it, optionally waiting for a pattern; write_serial sends bytes to the board through
-// one short tunnel connection. Documented in docs/features/mcp-user.md.
+// or time, or its last lines, at most `maxBytes` of it, optionally waiting for a pattern; write_serial sends bytes to
+// the board through one short tunnel connection. Documented in docs/features/mcp-user.md.
 
 import {
   BoardParamSchema,
@@ -36,7 +36,7 @@ export const ReadSerialResultSchema = z.object({
   matched: z
     .boolean()
     .nullable()
-    .describe("Whether untilPattern appeared before the timeout or the byte limit; null without untilPattern."),
+    .describe("Whether untilPattern appeared before the timeout; null without untilPattern."),
 });
 
 export const WriteSerialResultSchema = z.object({
@@ -49,7 +49,7 @@ export const WriteSerialResultSchema = z.object({
 
 const READ_SERIAL = `Read the leased board's serial output from its session log, which the server records the whole time the lease lasts, also while nobody reads.
 
-\`since\` is a cursor (\`logCursor\` from flash, reset, power, get_lease or write_serial, or \`log.cursor\` of the previous read), or a UTC time such as 2026-11-27T10:00:00Z; without it the read starts at the beginning of the log. At most \`maxBytes\` are returned (${DEFAULT_READ_BYTES} by default): \`log.truncated\` true means there is more, so read again from \`log.cursor\`. With \`untilPattern\` (which needs \`since\`, so that output from before it cannot match), the call keeps reading until a line (format lines) or the text (format raw) matches that regular expression, or \`timeout\` seconds pass (${DEFAULT_PATTERN_TIMEOUT} by default), and says so in \`matched\`. Format lines returns a line only once it ends, so wait for a prompt without a line ending, such as \`esp32> \`, with format raw.`;
+\`since\` is a cursor (\`logCursor\` from flash, reset, power, get_lease or write_serial, or \`log.cursor\` of the previous read), or a UTC time such as 2026-11-27T10:00:00Z; without it the read starts at the beginning of the log. To see what the board printed last, pass \`tail\`, a number of lines, instead of \`since\`. At most \`maxBytes\` are returned (${DEFAULT_READ_BYTES} by default): \`log.truncated\` true means there is more, so read again from \`log.cursor\`; \`log.omitted\` true means \`tail\` or \`untilPattern\`, which return the newest \`maxBytes\`, left output out to fit: the oldest, or the rest of a matching line longer than \`maxBytes\`. \`log.cursor\` is past it, so repeat the call with a larger \`maxBytes\` to see it. With \`untilPattern\` (which needs \`since\`, so that output from before it cannot match), the call keeps reading until a line (format lines) or the text (format raw) matches that regular expression, or \`timeout\` seconds pass (${DEFAULT_PATTERN_TIMEOUT} by default), and says so in \`matched\`. Format lines returns a line only once it ends, so wait for a prompt without a line ending, such as \`esp32> \`, with format raw.`;
 
 export const serialTools: Tool[] = [
   defineTool({
@@ -59,6 +59,12 @@ export const serialTools: Tool[] = [
       leaseId: LeaseIdSchema,
       board: BoardParamSchema,
       since: LogQuerySchema.shape.since,
+      tail: z
+        .int()
+        .positive()
+        .max(MAX_READ_BYTES)
+        .optional()
+        .describe("Read the end of the log: the last this many lines the board printed. Not with since."),
       format: LogFormatSchema.default("lines").describe(
         "lines (the default): lines of text with timestamps and markers; raw: the board's bytes, base64.",
       ),
@@ -87,6 +93,12 @@ export const serialTools: Tool[] = [
     output: ReadSerialResultSchema,
     annotations: READ_ONLY,
     run: async (args, { session, signal }) => {
+      if (args.tail !== undefined && args.since !== undefined) {
+        throw new BoardyardError("invalid_request", {
+          message: "Give at most one of since and tail: tail reads the end of the log.",
+          details: { field: "tail" },
+        });
+      }
       if (args.untilPattern !== undefined && args.since === undefined) {
         throw new BoardyardError("invalid_request", {
           message:
@@ -108,6 +120,7 @@ export const serialTools: Tool[] = [
           leaseId: args.leaseId,
           board: args.board,
           since: args.since,
+          tail: args.tail,
           format: args.format,
           maxBytes: args.maxBytes,
           maxChars: maxCharsOf(args.maxBytes),

@@ -73,20 +73,79 @@ describe("by log", () => {
     expect(missing.stderr).toMatch(/by: --until "DONE" did not match within 0\.5s; continue with --since c_/);
   });
 
-  it("exits 1 naming --max-bytes when the byte limit runs out before --until matches", async () => {
+  it("prints the last lines with --tail, and continues from the cursor it printed", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    await emit(farm, lease, Array.from({ length: 50 }, (_, i) => `line ${i}\r\n`).join(""));
+    await eventually(async () => (await by(farm, ["log", lease.id])).stdout.includes("line 49"), 5000);
+
+    const last = await by(farm, ["log", lease.id, "--tail", "2"]);
+    expect(last.code).toBe(0);
+    expect(linesOf(last.stdout)).toEqual(["line 48", "line 49"]);
+    expect(last.stderr).not.toContain("left out");
+    const cursor = /Continue with --since (c_\S+)/.exec(last.stderr)?.[1] ?? "";
+    expect((await by(farm, ["log", lease.id, "--since", cursor])).stdout).toBe("");
+
+    const cut = await by(farm, ["log", lease.id, "--tail", "20", "--max-bytes", "20", "--json"]);
+    expect(cut.code).toBe(0);
+    expect(ReadSerialResultSchema.parse(JSON.parse(cut.stdout)).log).toMatchObject({
+      entries: [{ text: "line 48" }, { text: "line 49" }],
+      truncated: false,
+      omitted: true,
+    });
+    expect(cut.stderr).toContain(
+      "Some output was left out to fit --max-bytes 20; read again with a larger one to see it",
+    );
+  });
+
+  it("searches past --max-bytes for --until, and prints the last bytes up to the match", async () => {
     const farm = await startFarm();
     const lease = await farm.lease("alice", { chip: "esp32" });
     const since = lease.items[0]?.logCursor ?? "";
-    await emit(farm, lease, "0123456789abcdef\r\nREADY\r\n");
-    await eventually(async () => (await by(farm, ["log", lease.id, "--since", since])).stdout.includes("READY"), 5000);
-    const cut = await by(farm, ["log", lease.id, "--since", since, "--until", "READY", "--max-bytes", "8", "--json"]);
-    expect(cut.code).toBe(1);
-    expect(ReadSerialResultSchema.parse(JSON.parse(cut.stdout))).toMatchObject({
-      matched: false,
-      log: { truncated: true },
-    });
-    expect(cut.stderr).toMatch(/by: --until "READY" did not match within --max-bytes 8; continue with --since c_/);
-    expect(cut.stderr).not.toContain("More output follows");
+    await emit(farm, lease, `${"0123456789abcdef\r\n".repeat(50)}READY\r\n`);
+    await eventually(async () => (await by(farm, ["log", lease.id, "--tail", "1"])).stdout.includes("READY"), 5000);
+    for (const format of ["lines", "raw"]) {
+      const flags = ["--since", since, "--until", "READY", "--max-bytes", "40", "--format", format];
+      const found = await by(farm, ["log", lease.id, ...flags]);
+      expect(found.code).toBe(0);
+      expect(found.stdout).toContain("READY");
+      expect(found.stdout.length).toBeLessThanOrEqual(40);
+      expect(found.stderr).toContain(
+        "Some output was left out to fit --max-bytes 40; read again with a larger one to see it",
+      );
+    }
+  });
+
+  it("ends the read right after the match when what follows does not fit in --max-bytes", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    const since = lease.items[0]?.logCursor ?? "";
+    const line = (i: number) => `line ${i} \u00e9\r\n`;
+    const before = Array.from({ length: 100 }, (_, i) => line(i)).join("");
+    const after = Array.from({ length: 100 }, (_, i) => line(i + 100)).join("");
+    const long = `${"x".repeat(60)} DONE`;
+    const last = `last ${"z".repeat(40)}`;
+    await emit(farm, lease, `${before}READY\r\n${after}${long}\r\n${last}\r\n`);
+    await eventually(async () => (await by(farm, ["log", lease.id, "--tail", "1"])).stdout.includes("last"), 5000);
+    for (const format of ["lines", "raw"]) {
+      const until = async (from: string, pattern: string) => {
+        const flags = ["--since", from, "--until", pattern, "--max-bytes", "30", "--format", format];
+        const read = await by(farm, ["log", lease.id, ...flags]);
+        expect(read.code).toBe(0);
+        expect(Buffer.byteLength(read.stdout)).toBeLessThanOrEqual(30);
+        return { text: read.stdout.trimEnd(), cursor: /continue with --since (c_\S+)/i.exec(read.stderr)?.[1] ?? "" };
+      };
+      const ready = await until(since, "READY");
+      expect(ready.text.endsWith("READY")).toBe(true);
+      // Nothing between the match and the cursor is lost.
+      const next = await by(farm, ["log", lease.id, "--since", ready.cursor, "--format", format]);
+      expect(next.stdout.trimStart().startsWith("line 100 ")).toBe(true);
+      // A line longer than --max-bytes is found, and the part with the match is printed.
+      const done = await until(ready.cursor, "DONE");
+      expect(done.text).toMatch(/^x+ DONE$/);
+      const rest = await by(farm, ["log", lease.id, "--since", done.cursor, "--format", format]);
+      expect(rest.stdout.trim()).toBe(last);
+    }
   });
 
   it("exits 130 with nothing on stdout when Ctrl+C stops a wait for --until", async () => {
@@ -185,6 +244,9 @@ describe("by log", () => {
       [["--max-bytes", "0"], "--max-bytes takes 1 to 1048576"],
       [["--since", "c_1", "--until", "x", "--timeout", "301s"], "--timeout takes more than 0s and at most 300s"],
       [["--format", "hex"], "--format takes lines or raw"],
+      [["--tail", "0"], "--tail takes 1 to 1048576 lines"],
+      [["--tail", "5", "--since", "c_1"], "--tail and --since do not go together"],
+      [["--tail", "5", "--until", "x"], "--until needs --since"],
     ];
     for (const [flags, message] of cases) {
       const result = await by(farm, ["log", "l_1", ...flags]);

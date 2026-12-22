@@ -455,6 +455,21 @@ describe("log and flash parameters", () => {
     expect(LogQuerySchema.safeParse({ since: "not a cursor!" }).success).toBe(false);
   });
 
+  it("takes since or tail for a log read, and since or newest for the events, not both", () => {
+    const messages = (result: { error?: { issues: { message: string }[] } | undefined }) =>
+      result.error?.issues.map((issue) => issue.message);
+    expect(LogQuerySchema.parse({ tail: "20" })).toEqual({ format: "lines", tail: 20 });
+    expect(LogQuerySchema.safeParse({ tail: "0" }).success).toBe(false);
+    expect(messages(LogQuerySchema.safeParse({ tail: "20", since: "c_1_32" }))).toEqual([
+      "Give at most one of since and tail: tail reads the end of the log.",
+    ]);
+    expect(EventListQuerySchema.parse({ newest: "true", limit: "5" })).toEqual({ newest: true, limit: 5 });
+    expect(EventListQuerySchema.safeParse({ newest: "false", since: "7" }).success).toBe(true);
+    expect(messages(EventListQuerySchema.safeParse({ newest: "true", since: "7" }))).toEqual([
+      "Give at most one of since and newest: newest reads the end of the events.",
+    ]);
+  });
+
   it("says what a since must be when it is neither", () => {
     expect(LogQuerySchema.safeParse({ since: "2026-11-27" }).error?.issues.map((issue) => issue.message)).toEqual([
       "Not a since: give a log cursor (c_…) or a full UTC timestamp, e.g. 2026-11-27T10:00:00Z.",

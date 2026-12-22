@@ -37,14 +37,18 @@ export const LEAVE_WAIT_MS = 1000;
 export const LEAVE_POLL_MS = 50;
 
 /**
- * How a USB-Serial/JTAG reset on the open port (`pulse`) lets the backlog through first. The chip keeps what its
+ * How a USB-Serial/JTAG reset on the open port (`pulse`) lets the old firmware's output through first. It always waits
+ * until the port has received nothing for BACKLOG_QUIET_MS, counted from the reset's turn at the earliest, at most
+ * BACKLOG_MAX_MS, so a line still in transit over USB lands before the `reset` marker, not in the reset's capture
+ * (#193). What the firmware prints between that wait and the first step, a few milliseconds, can still land after the
+ * marker, and so can the output of firmware that never pauses for BACKLOG_QUIET_MS.
+ *
+ * A port just opened, or silent since its open, can have a backlog in the chip too. The chip keeps what its
  * firmware printed while no host read the port (up to about 1 KB): an ESP32-C6 hands it over a few milliseconds after
  * the open, an ESP32-C3 only at its next write or at the next change of the lines, which the reset's own first step
  * would be. Within BACKLOG_WINDOW_MS of the transport's open, and on a port that has received nothing since its open,
- * the reset first releases both lines, which restarts nothing on USB-Serial/JTAG, then waits until the port has
- * received nothing for BACKLOG_QUIET_MS, at most BACKLOG_MAX_MS, so those bytes land before the `reset` marker, not in
- * the reset's capture. A port open longer that has received bytes since has no backlog left: the firmware's writes
- * since the open handed it over.
+ * the reset therefore releases both lines, which restarts nothing on USB-Serial/JTAG, before that wait. A port open
+ * longer that has received bytes since has no backlog left: the firmware's writes since the open handed it over.
  */
 export const BACKLOG_WINDOW_MS = 2000;
 export const BACKLOG_QUIET_MS = 50;
@@ -392,8 +396,8 @@ export class LogicalPort {
   /**
    * Resets the board with the modem lines while the port stays open and recording (plan U13), so the log holds the
    * board's first bytes after the reset: waits for pending writes, records a `reset` marker with `detail`, then sets
-   * each step's lines on the transport and waits its `ms`. On USB-Serial/JTAG a port opened less than BACKLOG_WINDOW_MS
-   * ago, or silent since its open, first lets the chip's backlog through (see BACKLOG_WINDOW_MS) before the marker.
+   * each step's lines on the transport and waits its `ms`. On USB-Serial/JTAG it first waits for a quiet port, so what
+   * the old firmware printed before the reset lands before the marker (see BACKLOG_WINDOW_MS).
    * Writes and control changes queued after the call wait until the sequence ends, and a purge meanwhile leaves the tty
    * alone (see `purge`). The lines reach the device on every interface type, USB-Serial/JTAG included, because the
    * sequence is the driver's, not an agent's line change; the port keeps the last step's lines, as it would after
@@ -420,7 +424,11 @@ export class LogicalPort {
       try {
         // The device may have gone while earlier work ran: the sequence then has no port to reach.
         if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
-        if (mayLeave) await this.#backlog(transport, wait);
+        if (mayLeave) {
+          await this.#backlog(transport, wait);
+          // Nor may the log show a reset that never began, when the device left during that wait.
+          if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
+        }
         const at = this.cursor();
         begin?.();
         this.#recorder?.mark("reset", detail);
@@ -462,19 +470,22 @@ export class LogicalPort {
   }
 
   /**
-   * Within BACKLOG_WINDOW_MS of the transport's open, or while nothing has come since it, releases both lines and
-   * waits until the port has received nothing for BACKLOG_QUIET_MS, at most BACKLOG_MAX_MS: the backlog of a
-   * USB-Serial/JTAG chip then reaches the log before the reset's marker.
+   * Waits until the port has received nothing for BACKLOG_QUIET_MS from now on, at most BACKLOG_MAX_MS, so that the
+   * output of a USB-Serial/JTAG chip from before the reset reaches the log before the reset's marker. Within
+   * BACKLOG_WINDOW_MS of the transport's open, or while nothing has come since it, releases both lines first, for the
+   * backlog the chip may still hold.
    */
   async #backlog(transport: SerialTransport, wait: (ms: number) => Promise<void>): Promise<void> {
     const heard = this.#receivedAt >= this.#openedAt;
-    if (heard && this.#now() - this.#openedAt >= BACKLOG_WINDOW_MS) return;
-    await transport.setLines({ dtr: false, rts: false });
-    const released = this.#now();
+    if (!heard || this.#now() - this.#openedAt < BACKLOG_WINDOW_MS) {
+      await transport.setLines({ dtr: false, rts: false });
+    }
+    // Quiet counts from here, not from the last byte: a line in transit has not reached the port yet.
+    const from = this.#now();
     // What is left of BACKLOG_MAX_MS shrinks by every wait, so the loop ends even on a clock that stands still.
     let left = BACKLOG_MAX_MS;
     while (left > 0) {
-      const quiet = Math.max(released, this.#receivedAt) + BACKLOG_QUIET_MS - this.#now();
+      const quiet = Math.max(from, this.#receivedAt) + BACKLOG_QUIET_MS - this.#now();
       if (quiet <= 0) return;
       const ms = Math.min(quiet, left);
       await wait(ms);

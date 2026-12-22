@@ -304,6 +304,16 @@ The cost grows with the number of esptool commands, not with the USB deadline, s
 
 **Rejected:** raising `STEP_TIMEOUTS` and `flashTimeoutMs` for every board, because a hung esptool on a USB board would then hold the board four times as long. **Rejected:** reaching the simulator through `socket://` without RFC2217, which has no per-command cost, because esptool then cannot reset the chip with DTR/RTS (plan KTD16). **Rejected:** lowering pyserial's cost from the server, because the 50 ms polls are in the client and the server already answers within milliseconds.
 
+## The simulator's driver port carries output at the UART's baud rate
+
+Status: decided
+
+The RFC2217 loopback through which esptool reaches a simulated board hands the chip's output on no faster than a UART at the port's baud rate would (`UartPacer` in `packages/server/src/devices/sim/uart-pacer.ts`), and a purge of the receive buffer drops what still waits. esp32sim does not time its UART. After a cleanup's erase the ROM of a simulated ESP32-S3 repeats `invalid header: 0xffffffff` at about 700 KB/s, and pySerial, which queues every byte on its own, empties that queue in a loop without a deadline when it opens the port. The `sim-e2e` job for esp32s3 failed at least seven times between 10 and 22 December 2026 with esptool stopped at that point; most of those runs were green after a rerun. With pySerial 3.5 on one CPU in a Linux container, a purge during a flood of 600 to 800 KB/s took seconds or did not finish within the 14 s of the test; with the pacing none took more than 0.06 s.
+
+The agent tunnel is not paced. All those failures were on the driver port. Pacing the tunnel would let an agent's view fall behind the session log and the captures, by up to about 91 s at 115200 baud (`PACER_LIMIT_BYTES`), and would drop output that the log keeps, so it needs its own decision. An agent's esptool on a simulated board with an erased flash runs the same pySerial loop and could meet the same hang on a slow host; that follows from the code and was not reproduced.
+
+**Rejected:** running the job again when it fails, because an owner's simulated board meets the same hang on a slow host and goes to `error`. **Rejected:** leaving the chip in its bootloader after the erase, because an agent's firmware or an erase through the driver port can flood the port as well, and the cleanup would then differ between simulated and real boards. **Rejected:** changing pySerial's loop in the suite's `sitecustomize.py`, because it would hide the hang from the suite and leave it in the server.
+
 ## The server releases DTR and RTS after opening an ESP board's UART
 
 Status: decided (#86)

@@ -4,6 +4,7 @@ import { createServer, type Socket } from "node:net";
 import type { SerialEndpoint } from "../../tunnel/endpoint.ts";
 import { lineControl } from "../../tunnel/esp-reset-detector.ts";
 import { escapeData, Rfc2217 } from "../../tunnel/rfc2217.ts";
+import { UartPacer } from "./uart-pacer.ts";
 
 export async function loopback(endpoint: SerialEndpoint) {
   let active: Socket | undefined;
@@ -14,8 +15,26 @@ export async function loopback(endpoint: SerialEndpoint) {
     }
     active = socket;
     const session = new AbortController();
+    const output = new UartPacer(
+      () => endpoint.baud,
+      (bytes) => {
+        if (socket.writableLength > 1024 * 1024) socket.destroy();
+        else socket.write(escapeData(bytes));
+      },
+    );
     const protocol = new Rfc2217({
-      endpoint,
+      endpoint: {
+        get baud() {
+          return endpoint.baud;
+        },
+        write: (bytes, onDispatch) => endpoint.write(bytes, onDispatch),
+        purge(direction, tty) {
+          // What still waits for the line is the receive buffer of this port.
+          if (direction & 1) output.clear();
+          return endpoint.purge(direction, tty);
+        },
+        setBaud: (rate) => endpoint.setBaud(rate),
+      },
       send: (data) => socket.write(data),
       control: lineControl(
         endpoint,
@@ -29,10 +48,7 @@ export async function loopback(endpoint: SerialEndpoint) {
         },
       ),
     });
-    const unsubscribe = endpoint.subscribe((bytes) => {
-      if (socket.writableLength > 1024 * 1024) socket.destroy();
-      else socket.write(escapeData(bytes));
-    });
+    const unsubscribe = endpoint.subscribe((bytes) => output.push(bytes));
     socket.on("data", (bytes) => {
       try {
         protocol.receive(bytes);
@@ -44,6 +60,7 @@ export async function loopback(endpoint: SerialEndpoint) {
     socket.on("close", () => {
       session.abort();
       unsubscribe();
+      output.clear();
       active = undefined;
     });
   });

@@ -388,8 +388,11 @@ interface DeviceSource {
   start(listener: (event: SourceEvent) => void): Promise<void>;
   stop(): Promise<void>;
   readonly topology: Topology;
-  /** Scans now; the events since the last scan reach the listener before it resolves. */
-  scan?(): Promise<void>;
+  /**
+   * Scans now; the events since the last scan reach the listener before it resolves. Resolves false when it could
+   * not read the devices, so the topology may be stale.
+   */
+  scan?(): Promise<boolean>;
 }
 
 type SourceEvent =

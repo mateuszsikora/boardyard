@@ -27,7 +27,7 @@ export const ERRORS = {
     exit: "usage",
     retryable: false,
     message: "The request is not valid.",
-    hint: "Fix the fields named in details and send the request again.",
+    hint: "Fix what the message names and send the request again.",
   },
   unauthorized: {
     status: 401,
@@ -48,7 +48,7 @@ export const ERRORS = {
     exit: "error",
     retryable: false,
     message: "No such resource.",
-    hint: "Check the ID; 'by boards' lists boards, and GET /api/v1/leases?owner=me lists your leases.",
+    hint: "Check the ID: by leases (the MCP tool list_my_leases) lists your leases, and by boards (list_boards) the boards.",
   },
   lease_not_owned: {
     status: 403,
@@ -146,7 +146,7 @@ export const ERRORS = {
     exit: "board_error",
     retryable: true,
     message: "The board is not in a state that allows this.",
-    hint: "details.status gives the board's status; try again when it changes.",
+    hint: "Try again when the board's status changes; by boards (the MCP tool list_boards) shows it.",
   },
   payload_too_large: {
     status: 413,

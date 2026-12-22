@@ -386,6 +386,27 @@ describe("by exec", () => {
     );
   });
 
+  it("stops the command with SIGTERM when the reader of by's output went away, releases and exits 141", async () => {
+    const farm = await startFarm();
+    const controller = new AbortController();
+    // Ignores SIGPIPE, as Python and Node.js programs do.
+    const script = "process.on('SIGPIPE', () => {}); console.log('ready'); setInterval(() => {}, 1000)";
+    const result = await by(farm, ["exec", "--chip", "esp32c6", "--json", "--", ...node(script)], {
+      signal: controller.signal,
+      onStderr: (text) => {
+        if (text.includes("ready\n")) controller.abort(new Interrupted("SIGPIPE"));
+      },
+    });
+    expect(result.code).toBe(141);
+    expect(ExecResultSchema.parse(JSON.parse(result.stdout))).toMatchObject({
+      exitCode: null,
+      signal: "SIGTERM",
+      released: true,
+      error: null,
+      interrupted: "SIGPIPE",
+    });
+  });
+
   it("does not start the command after a Ctrl+C that came once the lease was granted, and releases", async () => {
     const farm = await startFarm();
     const controller = new AbortController();

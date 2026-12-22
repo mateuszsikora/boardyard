@@ -85,7 +85,7 @@ Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` secon
 
 For work that outlasts that, or the farm's maxDuration (2 hours by default), such as a soak test or hours of debugging with long pauses, pass \`until\` for a long lease: it has no idle end and no maxDuration, and ends at \`until\` whatever its activity, so \`release\` it as soon as you are done. \`until\` may be at most 7 days ahead (the farm's default) and not after your token expires; the farm answers invalid_request otherwise, and long_lease_limit when the owner's cap on long leases of a chip is reached. With \`until\`, idleTimeout only bounds how long a lease granted from the queue may wait to be claimed.
 
-When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists the chips, families, tags and interfaces of the boards that can be leased and the closest boards, and in \`details.unavailable\` the matching boards that cannot be leased now (unplugged, in error, tainted …): no request waits for those, so tell the user instead of retrying.
+When every matching board is busy, the call waits up to \`wait\` seconds, then returns a \`ticket\` instead of a lease: the server keeps your place in the queue while you keep calling tools, and \`wait_ticket\` returns the lease once it is granted. A granted lease you do not claim within idleTimeout is lost. Always \`release\` the lease when you are done. \`no_matching_board\` lists the chips, families, tags and interfaces of the boards that can be leased and the closest boards, and in \`details.unavailable\` the matching boards that cannot be leased now (unplugged, in error, tainted …), at most 3, with \`details.unavailableMore\` counting the rest, which list_boards shows: no request waits for those, so tell the user instead of retrying.
 
 Each item's \`board\` carries \`hardware\` (chip model, package, silicon revision, features, MAC and flash, as the farm's last probe read them): record it with the board ID in your results, so they say which board you tested on.`;
 
@@ -159,7 +159,7 @@ export const leaseTools: Tool[] = [
   defineTool({
     name: "wait_ticket",
     description:
-      "Wait up to `wait` seconds for the lease of a ticket that `acquire` returned. Returns the lease (claimed) once granted, or the ticket with its queue position while it still waits. A ticket that left the queue without a lease returns its error (ticket_expired, ticket_cancelled, no_matching_board).",
+      "Wait up to `wait` seconds for the lease of a ticket that `acquire` returned. Returns the lease (claimed) once granted, or the ticket while it still waits, with its queue position and, in waitingFor, what each board it may get is busy with. A ticket that left the queue without a lease returns its error (ticket_expired, ticket_cancelled, no_matching_board).",
     input: z.strictObject({ ticketId: TicketIdSchema, wait: WaitSchema }),
     output: AcquireResultSchema,
     annotations: CHANGES,

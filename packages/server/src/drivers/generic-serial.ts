@@ -3,12 +3,17 @@
 // from the USB descriptors (descriptorFingerprint), and its boards offer serial access only, as `unidentified`
 // boards that only generic-serial selectors get (plan KTD12). Documented in docs/features/boards-technical.md.
 
-import { BoardyardError } from "@boardyard/shared";
+import { BoardyardError, type CapabilityName } from "@boardyard/shared";
 import { descriptorFingerprint, GENERIC_SERIAL } from "../boards/identity.ts";
 import type { Driver } from "./contract.ts";
 
-const missing = (what: string) =>
-  Promise.reject(new BoardyardError("capability_missing", { message: `A generic-serial board cannot ${what}.` }));
+const missing = (capability: CapabilityName, what: string) =>
+  Promise.reject(
+    new BoardyardError("capability_missing", {
+      message: `A generic-serial board cannot ${what}.`,
+      details: { capability },
+    }),
+  );
 
 export const genericSerialDriver: Driver = {
   family: GENERIC_SERIAL,
@@ -22,7 +27,7 @@ export const genericSerialDriver: Driver = {
     flashSize: null,
     hardware: null,
   }),
-  reset: () => missing("be reset"),
-  enterBootloader: () => missing("enter a bootloader"),
-  flash: () => missing("be flashed"),
+  reset: () => missing("reset", "be reset"),
+  enterBootloader: () => missing("bootloader", "enter a bootloader"),
+  flash: () => missing("flash", "be flashed"),
 };

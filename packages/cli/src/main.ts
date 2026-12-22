@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The `by` command (plan U17, R23): finds the command, parses its arguments, resolves the server and token, checks
 // GET /api/version, runs the command, and turns its outcome into an exit code (EXIT_CODES of @boardyard/shared,
-// 130 and 143 after SIGINT and SIGTERM). `guide` and `skill` need no server and run right after parsing; `login`
-// and `logout` choose the server and token themselves. No prompts, but `by login`'s in a terminal
-// (docs/decisions/cli.md). Documented in docs/features/cli-user.md and docs/features/cli-technical.md.
+// 130 and 143 after SIGINT and SIGTERM, 141 when the reader of stdout or stderr went away). `guide` and `skill` need
+// no server and run right after parsing; `login` and `logout` choose the server and token themselves. No prompts,
+// but `by login`'s in a terminal (docs/decisions/cli.md). Documented in docs/features/cli-user.md and
+// docs/features/cli-technical.md.
 
 import { realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -42,7 +43,7 @@ import {
   type Terminal,
 } from "./context.ts";
 import { downgrades, newChallenge, ownFileToken, provenFarm } from "./farm.ts";
-import { type Io, Output } from "./output.ts";
+import { describeError, type Io, Output } from "./output.ts";
 import { NO_TERMINAL, processTerminal } from "./terminal.ts";
 
 /** This client's version: the `version` of packages/cli/package.json, one version for the repository. */
@@ -76,7 +77,7 @@ export type MainIo = Io & {
   cwd: string;
   home: string;
   platform: NodeJS.Platform;
-  /** Aborted with an Interrupted on SIGINT or SIGTERM. */
+  /** Aborted with an Interrupted on SIGINT, SIGTERM or a closed stdout or stderr, a BoardyardError on another failed write. */
   signal: AbortSignal;
   /** Replaces the transport (`httpFetch` of src/http.ts), for tests. */
   fetch?: FetchLike;
@@ -107,8 +108,8 @@ function topHelp(): string {
 
 Lease ESP boards of a boardyard farm, flash them and read their output. Built for agents: --json on every
 command, no prompts (but by login's in a terminal), and these exit codes: 0 ok, 1 error, 2 usage, 3 no matching board, 4 queue timeout,
-5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM; by exec exits
-with its command's code.
+5 lease ended, 6 board error, 7 client outdated; 130 after Ctrl+C, 143 after SIGTERM, 141 when the
+reader of its output went away; by exec exits with its command's code.
 
 Commands:
 ${lines.join("\n")}
@@ -269,11 +270,41 @@ function isEntryPoint(): boolean {
 if (isEntryPoint()) {
   const controller = new AbortController();
   // The first signal aborts the command, which then releases its lease; a second one exits at once.
+  let signalled = false;
   const onSignal = (signal: "SIGINT" | "SIGTERM") => {
     const interrupted = new Interrupted(signal);
-    if (controller.signal.aborted) process.exit(interrupted.exitCode);
+    if (signalled) process.exit(interrupted.exitCode);
+    signalled = true;
     controller.abort(interrupted);
   };
+  // A reader of stdout or stderr that went away (`by run … | head`) aborts the command like a first signal, so it
+  // releases its lease, and so does any other failed write, such as a full disk; what is written after that may be
+  // lost. `EOF` is what Windows may say instead of `EPIPE`.
+  let outputFailure: Interrupted | BoardyardError | undefined;
+  const onOutputError = (error: NodeJS.ErrnoException) => {
+    if (outputFailure !== undefined) return;
+    outputFailure =
+      error.code === "EPIPE" || error.code === "EOF"
+        ? new Interrupted("SIGPIPE")
+        : new BoardyardError("internal_error", {
+            message: `The output cannot be written: ${error.message}.`,
+            hint: "Check that what stdout and stderr go to is writable and its disk has room.",
+            retryable: false,
+            cause: error,
+          });
+    controller.abort(outputFailure);
+  };
+  process.stdout.on("error", onOutputError);
+  process.stderr.on("error", onOutputError);
+  // The error of a command's last write comes after main() returned 0; a failure keeps its own code.
+  process.on("exit", (code) => {
+    if (outputFailure === undefined || code !== EXIT_CODES.ok) return;
+    if (outputFailure instanceof BoardyardError) process.stderr.write(describeError(outputFailure));
+    process.exitCode = outputFailure.exitCode;
+  });
+  // An empty write's callback runs after those before it; the `error` event of a failed one follows within the tick.
+  const flush = (stream: NodeJS.WriteStream) =>
+    new Promise<void>((resolve) => stream.write("", () => setImmediate(resolve)));
   const onInt = () => onSignal("SIGINT");
   const onTerm = () => onSignal("SIGTERM");
   process.on("SIGINT", onInt);
@@ -281,6 +312,9 @@ if (isEntryPoint()) {
   main(process.argv.slice(2), {
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (text) => process.stderr.write(text),
+    flushed: async () => {
+      await Promise.all([flush(process.stdout), flush(process.stderr)]);
+    },
     env: process.env,
     cwd: process.cwd(),
     home: homedir(),

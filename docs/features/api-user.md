@@ -137,7 +137,7 @@ Every error answer has the same body, with an HTTP status that fits the code:
 `code` says what went wrong, `message` explains it, `retryable` says whether sending the same request again later may help, and `hint` says what to do. Some errors add `reason` (for `lease_ended`, why the lease ended) and `details`. A request that does not match its schema is `invalid_request` (400), with each problem in `details.issues` as `{"path": [...], "message": "..."}`, for example for `PATCH /api/v1/settings` with `{"ticketTtl": 0}`:
 
 ```json
-{"error":{"code":"invalid_request","message":"ticketTtl: Too small: expected number to be >0","retryable":false,"hint":"Fix the fields named in details and send the request again.","details":{"target":"json","issues":[{"path":["ticketTtl"],"message":"Too small: expected number to be >0"}]}}}
+{"error":{"code":"invalid_request","message":"ticketTtl: Too small: expected number to be >0","retryable":false,"hint":"Fix what the message names and send the request again.","details":{"target":"json","issues":[{"path":["ticketTtl"],"message":"Too small: expected number to be >0"}]}}}
 ```
 
 A route that takes a body needs it as JSON with `content-type: application/json`; without the header, or with another type, the answer is `invalid_request` with `The request needs a JSON body, sent with content-type: application/json.` (`curl` needs `-H 'content-type: application/json'` with `-d`).

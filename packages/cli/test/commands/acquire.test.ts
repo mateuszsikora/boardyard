@@ -73,6 +73,48 @@ describe("by acquire", () => {
     expect(result.stderr).not.toContain("relax the selector");
   });
 
+  it("says how many matching boards it leaves out of the list", async () => {
+    const plugs = ["1-2.2", "1-2.3", "1-2.4", "1-2.1.1"].map((usbPath, n) => ({
+      usbPath,
+      tty: `ttyUSB${n}`,
+      chip: "esp32",
+      mac: `7c:df:a1:00:00:0${n}`,
+    }));
+    const farm = await startFarm(plugs);
+    for (const { usbPath } of plugs) farm.devices.unplug(usbPath);
+    await eventually(async () =>
+      BoardListSchema.parse((await farm.api("GET", "/boards", "alice")).body).boards.every(
+        (board) => board.status === "offline",
+      ),
+    );
+    const result = await by(farm, ["acquire", "--chip", "esp32"]);
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain("4 matching boards are offline");
+    expect(result.stderr.match(/The board is unplugged\./g)).toHaveLength(3);
+    expect(result.stderr).toContain("\n  and 1 more; by boards lists every board\n");
+  });
+
+  it("takes a chip the way Espressif writes it, in --chip and --item", async () => {
+    const farm = await startFarm();
+    const flag = await by(farm, ["acquire", "--chip", "ESP32-C6", "--json"]);
+    expect(LeaseSchema.parse(JSON.parse(flag.stdout)).items[0]?.selector).toEqual({ chip: "esp32c6" });
+    const item = await by(farm, ["acquire", "--item", "chip=ESP32", "--json"]);
+    expect(LeaseSchema.parse(JSON.parse(item.stdout)).items[0]?.selector).toEqual({ chip: "esp32" });
+  });
+
+  it("exits 2 for an --idle-timeout out of its bounds, naming the flag and the bounds as durations", async () => {
+    const farm = await startFarm();
+    const long = await by(farm, ["acquire", "--chip", "esp32", "--idle-timeout", "2h"]);
+    expect(long.code).toBe(2);
+    expect(long.stderr).toContain("by: --idle-timeout takes 10s to 30m, not 2h; a lease that may stay idle longer");
+    const short = await by(farm, ["acquire", "--chip", "esp32", "--idle-timeout", "5"]);
+    expect(short.stderr).toContain("by: --idle-timeout takes 10s to 30m, not 5.\n");
+    const until = await by(farm, ["acquire", "--chip", "esp32", "--until", "4h", "--idle-timeout", "2h"]);
+    expect(until.code).toBe(2);
+    expect(until.stderr).toContain("not 2h; leave it out: with --until, the lease does not end when it is idle.\n");
+    expect([...long.requests, ...short.requests, ...until.requests]).toEqual([]);
+  });
+
   it("exits 2 for a malformed selector before sending anything", async () => {
     const farm = await startFarm();
     const result = await by(farm, ["acquire", "--board", "c6-a1b2c3", "--chip", "esp32"]);
@@ -103,7 +145,9 @@ describe("by acquire", () => {
       },
     });
     expect(result.code).toBe(0);
-    expect(result.stderr).toMatch(/Waiting in the queue: position 1 \(ticket [\w-]+\)\./);
+    expect(result.stderr).toMatch(
+      new RegExp(`Waiting in the queue: position 1 \\(ticket [\\w-]+\\)\\. ${held.items[0]?.board.id} is leased\\.\n`),
+    );
     // One JSON object and nothing else.
     const lease = LeaseSchema.parse(JSON.parse(result.stdout));
     expect(lease.items[0]?.board.id).toBe(held.items[0]?.board.id);
@@ -163,6 +207,7 @@ describe("by acquire", () => {
     expect(result.code).toBe(3);
     const body = ErrorBodySchema.parse(JSON.parse(result.stdout));
     expect(body.error.code).toBe("no_matching_board");
+    expect(result.stderr).toContain("No board is left for chip=esp32c6; the request ends soon unless one comes back.");
     // The board that went away is named, so the agent can tell the user it is unplugged.
     expect(NoMatchingBoardDetailsSchema.parse(body.error.details).unavailable).toMatchObject([{ status: "offline" }]);
     expect(result.stderr).toContain("boards that match but cannot be leased now:");

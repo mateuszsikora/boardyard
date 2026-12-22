@@ -1,6 +1,6 @@
 # The `by` CLI
 
-`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing prompts (only `by login` asks, and only in a terminal), and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C included.
+`by` is the command line agents and people use on their own machines to lease the farm's boards, flash them, and read their output. It is built for agents: every command takes `--json`, nothing prompts (only `by login` asks, and only in a terminal), and the exit code says what happened. `by run` leases a board, flashes it, prints the board's output and releases the lease in one command, and `by exec` leases a board, runs your own command against its serial port and releases it; both release the lease however they end, Ctrl+C and a closed pipe (`by run … | head`) included.
 
 The commands are `boards`, `leases`, `acquire`, `attach`, `monitor`, `flash`, `reset`, `power`, `release`, `run`, `exec`, `mcp`, the MCP server for agents ([its user document](mcp-user.md)), `login` and `logout`, which sign this machine in and out ([below](#sign-in-with-by-login)), and `guide` and `skill`, which give a coding agent the instructions for using the farm ([below](#teach-your-agent-to-use-the-farm)). `npm install -g boardyard` installs `by` for Node.js 24 or later (versions from 0.2.0; for an older server take the binary of its release); from the repository it also runs as `node packages/cli/src/main.ts …`. Each GitHub Release also carries standalone binaries that need no Node.js: `by-linux-x64`, `by-linux-arm64`, `by-darwin-x64`, `by-darwin-arm64` and `by-windows-x64.exe`, with their `SHA256SUMS`. Download the one for your machine, check it with `sha256sum -c SHA256SUMS --ignore-missing` (`shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS), rename it to `by` (`by.exe`), make it executable and put it on your `PATH`. The macOS binaries are not notarized, so macOS refuses a downloaded one until you remove the quarantine flag: `xattr -d com.apple.quarantine by`. If macOS still kills it at start (`Killed: 9`, exit 137), give it a new ad hoc signature: `codesign --force -s - by`. Use a `by` from the same release as the server, which refuses clients outside its range (exit 7, see the next section). The same holds for the npm package: install the version of the farm's server, `npm install -g boardyard@<version>`.
 
@@ -105,13 +105,13 @@ Every command first asks the server for its version (`GET /api/version`). When t
 
 | Option | Meaning |
 |---|---|
-| `--chip CHIP` | e.g. `esp32`, `esp32s3`, `esp32c3`, `esp32c6` |
+| `--chip CHIP` | e.g. `esp32`, `esp32s3`, `esp32c3`, `esp32c6`; the way Espressif writes it, `ESP32-C6`, works too |
 | `--family FAMILY` | e.g. `esp`; `--family sim` for [simulated boards](sim-boards-user.md) |
 | `--tag TAG` | a tag the board must carry; repeat it for several |
 | `--interface TYPE` | `uart`, `usb-serial-jtag` or `usb-cdc` |
 | `--board BOARD_ID` | one board by ID; not with the four options above |
 | `--allow-efuse-writable` | also match boards whose eFuses may be written |
-| `--idle-timeout DURATION` | end the lease after this long without activity, 10 s to 30 min; 5 min by default |
+| `--idle-timeout DURATION` | end the lease after this long without activity, 10 s to 30 min; 5 min by default. Anything else exits 2: `by: --idle-timeout takes 10s to 30m, not 5s.` With `--until` leave it out: a long lease does not end when it is idle |
 | `--label TEXT` | free text to find the lease again |
 | `--wait DURATION` | how long to wait in the queue when every matching board is busy; 10 min by default (also for `--wait` alone), `--wait 0` does not queue |
 
@@ -180,7 +180,7 @@ IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` u
 
 ## Waiting for a board
 
-When every matching board is busy, `by acquire`, `by run` and `by exec` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes its place to stderr whenever it changes, for example `Waiting in the queue: position 2 (ticket t_…).`; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
+When every matching board is busy, `by acquire`, `by run` and `by exec` wait in the queue, up to 10 minutes or the `--wait` you give. With `--wait 0` they do not queue: they exit 4 with `by: Every matching board is busy (the request would be number N in the queue).` While waiting, `by` writes to stderr its place and what the boards it waits for are doing, whenever either changes, for example `Waiting in the queue: position 1 (ticket t_…). c6-a1b2c3 is being cleaned after a lease.` A board being cleaned is free again in seconds; `c6-a1b2c3 is leased.` means that another lease holds it. More than three boards are counted: `4 boards match: 3 leased, 1 being cleaned after a lease.` `c6-a1b2c3 is free.` appears in a request for several boards that waits for the others, and `c6-a1b2c3 is held back by the farm's limit on long leases.` in one with `--until`. When a board the request needs is gone, for example unplugged, the line says `No board is left for chip=esp32s3; the request ends soon unless one comes back.`: after 60 s like that it ends with exit 3. Against an older server the line ends after the ticket; stdout gets only the result, so `acquire --json` prints exactly one JSON object. If the event stream drops, `by` says `Event stream closed (…); reconnecting, and heartbeats keep the ticket meanwhile.` and keeps waiting.
 
 A wait ends in one of these ways:
 
@@ -191,8 +191,9 @@ A wait ends in one of these ways:
 | No board that can be leased can serve the selector any more (for example the only matching board was unplugged for 60 s) | 3 | the `no_matching_board` error |
 | The ticket expired or was removed | 4 | the `ticket_expired` or `ticket_cancelled` error |
 | Ctrl+C or SIGTERM | 130 or 143 | `by: interrupted by SIGINT` |
+| The reader of stderr went away ([below](#a-reader-that-goes-away)) | 141 | none, stderr is closed |
 
-Whenever `by` gives up, it cancels its ticket, and if a board was granted while it was cancelling, it releases that lease too and says `Released lease <lease>, granted while the ticket was being cancelled.`, so nothing is left behind. Ctrl+C that arrives before the server's answer to the lease request is covered too: `by` sends the request again with the same idempotency key, gets the lease or ticket the first one created, and gives it back (`Released lease <lease>, granted to the interrupted request.`).
+Whenever `by` gives up, it cancels its ticket, and if a board was granted while it was cancelling, it releases that lease too and says `Released lease <lease>, granted while the ticket was being cancelled.`, so nothing is left behind. Ctrl+C that arrives before the server's answer to the lease request is covered too: `by` sends the request again with the same idempotency key, gets the lease or ticket the first one created, and gives it back (`Released lease <lease>, granted to the interrupted request.`). `by acquire` releases its lease with the same note when it is interrupted, or cannot write to stdout or stderr, before it has printed the lease ID.
 
 When nothing in the farm could ever match, `by` exits 3 at once and shows the chips, families, tags and interfaces of the boards that can be leased (a board that is unplugged or out of the pool is not among them, and neither is an `efuse_writable` board unless the request allows one) and the boards that came closest, for example:
 
@@ -216,7 +217,7 @@ families: esp; tags: none; interfaces: uart, usb-serial-jtag
 hint: details.unavailable names the boards that match but cannot be leased now, and why; a request does not wait for them. Tell the user which board needs the owner (unplugged, in error, tainted …) instead of retrying or changing the selector, unless another board will do.
 ```
 
-With `--chip esp32` and every ESP32 out of the pool, the ESP32 is missing from `chips that can be leased:`, and the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` The same section follows a ticket that ended unsatisfiable while `by` waited.
+With `--chip esp32` and every ESP32 out of the pool, the ESP32 is missing from `chips that can be leased:`, and the first line is `by: No board that can be leased matches the selector; 2 matching boards are offline.` At most three boards are listed; `and 1 more; by boards lists every board` follows when there are more. The same section follows a ticket that ended unsatisfiable while `by` waited.
 
 ## Your leases and tickets (`by leases`)
 
@@ -237,7 +238,7 @@ When you hold nothing, stdout stays empty and stderr says `You hold no leases an
 
 ## `by run`
 
-`by run --chip esp32 build/ --capture 10s` leases an ESP32, flashes the build, prints the 10 s capture that starts before the reset after flashing, and releases the lease. The lease is released on every way out: success, a failed flash or reset, Ctrl+C (exit 130) and SIGTERM (exit 143). A second Ctrl+C exits at once, without waiting for the release.
+`by run --chip esp32 build/ --capture 10s` leases an ESP32, flashes the build, prints the 10 s capture that starts before the reset after flashing, and releases the lease. The lease is released on every way out: success, a failed flash or reset, Ctrl+C (exit 130), SIGTERM (exit 143) and a reader of its output that went away, as in `by run … | head` ([exit 141](#a-reader-that-goes-away)). A second Ctrl+C exits at once, without waiting for the release.
 
 ### Several boots in one lease (`--repeat`)
 
@@ -255,7 +256,7 @@ On stderr, once the run has ended and the lease is released, `by run`'s last not
 |---|---|
 | completed | `Released lease <lease> (<board>) after 41s; the run completed.`, with `--repeat 3`: `…; 3 of 3 rounds completed.` |
 | failed (the flash, a reset, a capture, writing a capture to `--out`, or a check before the first flash) | `…; the run failed: <error code>.`, with `--repeat 3`: `…; round 2/3 failed: <error code>.` (rounds before it completed) |
-| was interrupted | `…; interrupted by SIGINT.`, with `--repeat 3`: `…; interrupted by SIGINT in round 1/3.` |
+| was interrupted | `…; interrupted by SIGINT.`, with `--repeat 3`: `…; interrupted by SIGINT in round 1/3.` (`SIGPIPE` when the reader of its output went away) |
 
 The time held is counted on your machine, from the grant to the release's answer (`14s`, `1m2s`, `1h2m14s`). A release that fails is noted instead as `Could not release lease <lease>: …`, except when the lease had already ended for another reason (exit 5), which the error says itself. `--json` says the same in `rounds`, `error` and `interrupted`.
 
@@ -328,6 +329,7 @@ The lease is released on every way out:
 |---|---|---|
 | The command ends | releases the lease | the command's code |
 | Ctrl+C or SIGTERM | passes the signal on to the command, releases the lease at once, waits up to 10 s for the command and then kills it; before the command has started, it is not started at all | 130 or 143 |
+| The reader of `by`'s own stdout or stderr went away, noticed when `by` next writes to it | sends the command SIGTERM, then as after Ctrl+C | 141 |
 | The lease ends under it (released elsewhere, revoked, its board removed) | says `Lease <lease> has ended. (<reason>) Stopping <command>.` and sends the command SIGTERM, then SIGKILL after 10 s | 5 |
 
 Ctrl+C in a terminal reaches the command anyway, so it gets SIGINT twice; a `kill` of `by` alone reaches only the command `by` started, not the processes that command started in turn.
@@ -344,7 +346,7 @@ Ctrl+C in a terminal reaches the command anyway, so it gets SIGINT twice; a `kil
 | `signal` | the signal that ended the command, e.g. `SIGTERM`, or null |
 | `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |
 | `error` | why `by` stopped the command or could not run it, or null |
-| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped `by`, else null |
+| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped `by`, `SIGPIPE` when the reader of its output went away, else null |
 
 ## Sign in with `by login`
 
@@ -431,12 +433,12 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | `rounds` | the rounds that completed: `round` (from 1), `operation` (`flash` or `reset`), `operationId`, `logCursor`, `capture`, `warning` (the flash's or reset's, below) |
 | `released` | true when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason |
 | `error` | why the run stopped early, or null |
-| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped it, else null |
+| `interrupted` | `SIGINT` or `SIGTERM` when a signal stopped it, `SIGPIPE` when the reader of its output went away, else null |
 
 | Exit | Meaning |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | any other failure: `--until` of `by log` did not match in time, the server cannot be reached or does not answer in time, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
+| 1 | any other failure: `--until` of `by log` did not match in time, the server cannot be reached or does not answer in time, the config file is refused, the file's token withheld from another farm, another token's lease, a server error, output that cannot be written, a sign-in the owner denied or that expired or failed, a `by logout` refused for the token's leases |
 | 2 | the command line or the request is malformed (an unknown flag, a bad selector, a missing `--offset`, a malformed `--part` or two files that share a flash erase sector, an image the server refuses, a `--port` in use, a command `by exec` cannot start, a skill `by skill install` would replace without `--force`, a symbolic link it would write through, a skill it cannot write, `by login --token`, or `by logout` with the file's token and another server) |
 | 3 | no board can ever satisfy the selector |
 | 4 | waiting ended without a lease, or every board is busy and `--wait 0` was given |
@@ -444,8 +446,15 @@ stdout carries only the result; progress, queue positions, reconnect notices, wa
 | 6 | the board, or an operation on it, failed or cannot be done |
 | 7 | this `by` is outside the range of clients the server supports |
 | 130, 143 | interrupted by SIGINT (Ctrl+C) or SIGTERM |
+| 141 | the reader of stdout or stderr went away before `by` had written everything |
 
 The error codes behind these exits are listed in [the API technical document](api-technical.md#failure-modes).
+
+### A reader that goes away
+
+In `by run … | head -2` or `by monitor LEASE | grep -m1 ready`, the reader ends before `by` does. The next write to the closed stdout then stops `by` as Ctrl+C would: it aborts what it is doing, `by run` and `by exec` release their lease, `by acquire` gives up its ticket or the lease it just got, whose ID you may not have read, and `by` says `by: interrupted by SIGPIPE` on stderr and exits 141, the code a shell reports for a program that SIGPIPE ended. A closed stderr does the same. When only the end of the output was lost, because the command had already done its work (`by flash … --capture 2s | head -3`), `by` exits 141 without a message; a command that failed keeps its own code. A shell shows the reader's exit code for the pipeline unless `set -o pipefail` is on. `by` notices only when it writes, so `by attach LEASE | head -1` keeps its port open.
+
+Output that cannot be written for another reason, such as a full disk under `by run … > boot.log`, stops the command in the same way, with exit 1 and `by: The output cannot be written: <cause>.`
 
 ## See also
 

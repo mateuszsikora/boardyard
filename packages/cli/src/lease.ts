@@ -21,7 +21,7 @@ import {
 } from "@boardyard/shared";
 import { type LeaseWish, untilTime } from "./args.ts";
 import type { Context } from "./context.ts";
-import { chipOf } from "./output.ts";
+import { chipOf, describeWaiting } from "./output.ts";
 
 /** The shortest pause between two ticket heartbeats. */
 const MIN_HEARTBEAT_MS = 1000;
@@ -146,11 +146,19 @@ export async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, 
     return;
   }
   if (answer.kind === "ticket") return giveUp(ctx, answer.ticket.id);
+  await releaseInterrupted(ctx, answer.lease.id);
+}
+
+/**
+ * Releases a lease whose request was interrupted before the caller got its ID. Never throws; what went wrong is
+ * noted on stderr.
+ */
+export async function releaseInterrupted(ctx: Context, leaseId: string): Promise<void> {
   try {
-    await releaseLease(ctx, answer.lease.id);
-    ctx.out.note(`Released lease ${answer.lease.id}, granted to the interrupted request.`);
+    await releaseLease(ctx, leaseId);
+    ctx.out.note(`Released lease ${leaseId}, granted to the interrupted request.`);
   } catch (error) {
-    ctx.out.note(`Could not release lease ${answer.lease.id}: ${(error as Error).message}`);
+    ctx.out.note(`Could not release lease ${leaseId}: ${(error as Error).message}`);
   }
 }
 
@@ -182,12 +190,12 @@ const TICKET_GONE = new Set(["ticket_expired", "ticket_cancelled", "not_found"])
 const EVENTS_READY_MS = 2000;
 
 /**
- * Requests a lease for `wish`: returns it when a board is free; otherwise waits in the queue up to
- * `wish.waitSeconds` (not at all when 0), heartbeating the ticket and noting its position on stderr, and returns
- * the granted lease once claimed. On a timeout it gives up and throws `queue_timeout` (exit 4); when the ticket ends
- * without a lease it throws the error it ended with (`no_matching_board`, exit 3, for an unsatisfiable one); on
- * Ctrl+C it gives up and throws the signal's reason. With `wish.until` it requests a long lease, a duration counted
- * from `ctx.now` (Date.now by default).
+ * Requests a lease for `wish`: returns it when a board is free; otherwise waits in the queue up to `wish.waitSeconds`
+ * (not at all when 0), heartbeating the ticket and noting on stderr its position and what the boards it waits for are
+ * doing, whenever either changes, and returns the granted lease once claimed. On a timeout it gives up and throws
+ * `queue_timeout` (exit 4); when the ticket ends without a lease it throws the error it ended with
+ * (`no_matching_board`, exit 3, for an unsatisfiable one); on Ctrl+C it gives up and throws the signal's reason. With
+ * `wish.until` it requests a long lease, a duration counted from `ctx.now` (Date.now by default).
  */
 export async function acquire(ctx: Context, wish: LeaseWish): Promise<Lease> {
   const [only] = wish.items;
@@ -238,7 +246,7 @@ async function waitForGrant(ctx: Context, first: Ticket, waitSeconds: number): P
       wake();
     },
   });
-  let position: number | null = null;
+  let noted = "";
   let ticket = first;
   /** False once the server says the ticket left the queue, when there is nothing to cancel. */
   let queued = true;
@@ -260,10 +268,10 @@ async function waitForGrant(ctx: Context, first: Ticket, waitSeconds: number): P
         queued = false;
         endedTicket(ticket);
       }
-      if (ticket.position !== position) {
-        position = ticket.position;
-        ctx.out.note(`Waiting in the queue: position ${position ?? "?"} (ticket ${ticket.id}).`);
-      }
+      const waiting = describeWaiting(ticket);
+      const note = `Waiting in the queue: position ${ticket.position ?? "?"} (ticket ${ticket.id}).${waiting && ` ${waiting}`}`;
+      if (note !== noted) ctx.out.note(note);
+      noted = note;
       const now = Date.now();
       if (now >= deadline) {
         throw new BoardyardError("queue_timeout", {

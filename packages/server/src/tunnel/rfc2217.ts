@@ -22,7 +22,7 @@ export function escapeData(bytes: Uint8Array): Uint8Array {
 }
 
 type Options = {
-  endpoint: SerialEndpoint;
+  endpoint: Pick<SerialEndpoint, "baud" | "write" | "purge" | "setBaud">;
   send(bytes: Uint8Array): void;
   control(value: number): number;
   onData?(bytes: Uint8Array): void;

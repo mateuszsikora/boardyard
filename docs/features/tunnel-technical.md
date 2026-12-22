@@ -24,4 +24,4 @@ A recognised sequence becomes `tunnel.reset(id, boardId, kind)` (`packages/serve
 
 ## Simulated boards
 
-For a simulated UART, the tunnel passes DTR and RTS to the transport. Its DevKit detector translates each reset pulse into strap and reset messages on the recording connection. See [simulated boards](sim-boards-technical.md).
+For a simulated UART, the tunnel passes DTR and RTS to the transport. Its DevKit detector translates each reset pulse into strap and reset messages on the recording connection. The tunnel forwards a simulated board's output as fast as the simulator prints it; only the server's own esptool runs get it at the UART's baud rate, from a wrapper around the four `SerialEndpoint` members that `Rfc2217` uses (`baud`, `write`, `purge`, `setBaud`) ([the decision](../decisions/boards.md#the-simulators-driver-port-carries-output-at-the-uarts-baud-rate)). See [simulated boards](sim-boards-technical.md).

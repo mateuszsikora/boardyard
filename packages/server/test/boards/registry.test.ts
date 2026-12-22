@@ -819,7 +819,7 @@ describe("boards that re-enumerate under the driver (1200 baud touch)", () => {
     expect(f.registry.interfaceOf(id, "usb-cdc")?.tty).toBe("/dev/ttyACM2");
   });
 
-  it("gives no way to follow a board's UART, nor a leased board's native interface", async () => {
+  it("gives no way to follow a board's UART, nor a leased board's native interface unless the call asks", async () => {
     const f = await farm();
     f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
     await f.plug(cp2102());
@@ -831,10 +831,72 @@ describe("boards that re-enumerate under the driver (1200 baud touch)", () => {
     await f.plug(sketchS3());
     const native = f.boards().find((row) => row.id !== uart)?.id ?? "";
     f.lease(native);
-    await f.registry.operate(native, "reset", 1000, async (_driver, target) => {
+    f.lease(uart);
+    await f.registry.operate(native, "enterBootloader", 1000, async (_driver, target) => {
       expect(target.device.interfaceType).toBe("usb-cdc");
       expect(target.current).toBeUndefined();
     });
+    await f.registry.operate(
+      native,
+      "reset",
+      1000,
+      async (_driver, target) => {
+        expect(target.current?.()).toBe(target.device);
+      },
+      undefined,
+      { followLeased: true },
+    );
+    await f.registry.operate(
+      uart,
+      "reset",
+      1000,
+      async (_driver, target) => {
+        expect(target.current).toBeUndefined();
+      },
+      undefined,
+      { followLeased: true },
+    );
+  });
+
+  it("follows a leased board through the ROM's interface and back when the call asks, and the lease goes on", async () => {
+    const f = await farm();
+    f.fake.answer("1-2.2", { chip: "esp32s3", mac: S3_MAC });
+    await f.plug(sketchS3());
+    const id = f.only().id;
+    const leaseId = f.lease(id);
+    let seen: DriverTarget | undefined;
+    let finish: () => void = () => {};
+    const operation = f.registry.operate(
+      id,
+      "reset",
+      60_000,
+      (_driver, target) => {
+        seen = target;
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+      undefined,
+      { followLeased: true },
+    );
+    await eventually(() => seen !== undefined);
+    expect(seen?.current?.()).toBe(seen?.device);
+
+    // The touch restarts the sketch into the ROM's download mode, the watchdog reset into the sketch again.
+    await f.unplug("1-2.2");
+    expect(f.engine.getLease(leaseId)?.state).toBe("reenumerating");
+    expect(seen?.current?.()).toBeNull();
+    await f.plug(romS3());
+    expect(seen?.current?.()).toMatchObject({ interfaceType: "usb-serial-jtag", tty: "/dev/ttyACM1" });
+    await f.unplug("1-2.2");
+    await f.plug(sketchS3({ tty: "ttyACM2" }));
+    expect(seen?.current?.()).toMatchObject({ interfaceType: "usb-cdc", tty: "/dev/ttyACM2" });
+    finish();
+    await operation;
+    expect(f.ofType("board.removed")).toEqual([]);
+    expect(f.engine.getLease(leaseId)).toMatchObject({ state: "active", ended: null });
+    expect(f.only()).toMatchObject({ id, status: "leased" });
+    expect(f.registry.interfaceOf(id, "usb-cdc")?.tty).toBe("/dev/ttyACM2");
   });
 });
 

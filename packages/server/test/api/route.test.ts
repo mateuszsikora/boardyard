@@ -98,7 +98,7 @@ describe("errorHandler", () => {
       code: "invalid_request",
       message: "Bad query",
       retryable: false,
-      hint: "Fix the fields named in details and send the request again.",
+      hint: "Fix what the message names and send the request again.",
     });
   });
 });

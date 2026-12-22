@@ -153,7 +153,11 @@ describe("SelectorSchema", () => {
     expect(issues({ boardId: "c6-a1b2c3", tags: ["a"], allowEfuseWriteable: true })).toEqual([
       ["", "boardId cannot be combined with family, chip, tags or interface; also unknown: allowEfuseWriteable."],
     ]);
-    expect(issues({ chip: "ESP32" })).toEqual([
+    expect(issues({ chip: "ESP32-C3" })).toEqual([["chip", "Not a chip: write ESP32-C3 as esp32c3."]]);
+    // Lowercase with the dash is a chip's name by its characters, but no board has it.
+    expect(issues({ chip: "esp32-c3" })).toEqual([["chip", "Not a chip: write esp32-c3 as esp32c3."]]);
+    expect(SelectorInResponseSchema.safeParse({ chip: "esp32-c3" }).success).toBe(true);
+    expect(issues({ chip: "ESP32-C3-MINI-1" })).toEqual([
       ["chip", "Not a chip: lowercase letters, digits and dashes, e.g. esp32c6."],
     ]);
     expect(issues({ tags: ["PSRAM"] })).toEqual([

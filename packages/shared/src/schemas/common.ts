@@ -62,10 +62,26 @@ export const FamilySchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, "Not a family: lowercase letters, digits and dashes, e.g. esp.")
   .describe("Driver family, e.g. esp or generic-serial.");
 
+/**
+ * An ESP chip as esptool names it (`esp32c3`), from that name or the way Espressif writes it (`ESP32-C3`); null for
+ * anything else, such as a module (`ESP32-C3-MINI-1`).
+ */
+export function espChipName(text: string): string | null {
+  const name = text.toLowerCase().replace("-", "");
+  return /^esp\d+([a-z]\d+)?$/.test(name) ? name : null;
+}
+
 /** Chip as esptool names it, e.g. `esp32c6`. A string, so selectors may name chips the farm does not have. */
 export const ChipSchema = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, "Not a chip: lowercase letters, digits and dashes, e.g. esp32c6.")
+  .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
+    error: (issue) => {
+      const name = espChipName(String(issue.input));
+      return name === null
+        ? "Not a chip: lowercase letters, digits and dashes, e.g. esp32c6."
+        : `Not a chip: write ${String(issue.input)} as ${name}.`;
+    },
+  })
   .describe("Chip, e.g. esp32, esp32s3, esp32c3, esp32c6.");
 
 /** Families with a driver in v1 (plan R4). */

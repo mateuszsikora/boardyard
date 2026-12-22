@@ -2523,6 +2523,21 @@
             "exclusiveMinimum": 0,
             "description": "1 is next in line; null once the ticket left the queue."
           },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WaitingFor"
+            },
+            "description": "The boards that can serve an item of the ticket, by ID, with what each is busy with; empty once the ticket left the queue. An older server leaves it out."
+          },
+          "unservedItems": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Indexes in `items` that no board is left for, e.g. because it was unplugged; the ticket ends with no_matching_board when that lasts 60 s. Empty otherwise. An older server leaves it out."
+          },
           "heartbeatExpiresAt": {
             "type": [
               "string",
@@ -2650,6 +2665,73 @@
           "heartbeatExpiresAt",
           "leaseId",
           "ended"
+        ]
+      },
+      "WaitingFor": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+-[0-9a-f]{6}$",
+            "description": "Board ID: <short chip>-<6 hex of the fingerprint hash>, e.g. c6-a1b2c3."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "free",
+              "leased",
+              "power_cycling",
+              "cleaning",
+              "probing",
+              "unidentified",
+              "error",
+              "disabled",
+              "powered_off",
+              "tainted",
+              "unreachable",
+              "offline"
+            ]
+          },
+          "unavailableReason": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "leased",
+                  "held",
+                  "reserved",
+                  "cleaning",
+                  "probing",
+                  "power_cycling",
+                  "disabled",
+                  "error",
+                  "flash_worn",
+                  "tainted",
+                  "unreachable",
+                  "offline",
+                  "long_lease_limit"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "For people, e.g. `The board is being cleaned after a lease.`"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "description": "Why this ticket cannot get the board now: the reason `GET /boards` gives, or `long_lease_limit` when the farm's limit on long leases holds a free board back. Null for a board the ticket can have, also one reserved for it, while it waits for its other boards."
+          }
+        },
+        "required": [
+          "boardId",
+          "status",
+          "unavailableReason"
         ]
       },
       "LeaseRequest": {

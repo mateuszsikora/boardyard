@@ -11,7 +11,10 @@ import {
   type NoMatchingBoardDetails,
   NoMatchingBoardDetailsSchema,
   type SelectorMismatch,
+  type Ticket,
+  type WaitingReason,
 } from "@boardyard/shared";
+import { itemText } from "./args.ts";
 
 /** The streams and environment of one `by` run; tests pass their own. */
 export type Io = {
@@ -91,13 +94,19 @@ export class Output {
   }
 }
 
-/** The stderr text of an error. */
+/**
+ * The stderr text of an error: its message, what `no_matching_board` says about the boards (or, as JSON, the
+ * `details` of another error whose hint names them), and its hint.
+ */
 export function describeError(error: BoardyardError): string {
   const reason = error.reason === undefined ? "" : ` (${error.reason})`;
   const lines = [`by: ${error.message}${reason}`];
-  if (error.code === "no_matching_board") {
-    const details = NoMatchingBoardDetailsSchema.safeParse(error.details);
-    if (details.success) lines.push(...describeNoMatch(details.data));
+  const noMatch =
+    error.code === "no_matching_board" ? NoMatchingBoardDetailsSchema.safeParse(error.details) : undefined;
+  if (noMatch?.success) lines.push(...describeNoMatch(noMatch.data));
+  // A hint that points at `details` is of no use without them.
+  else if (error.details !== undefined && /\bdetails\b/.test(error.hint)) {
+    lines.push(`details: ${JSON.stringify(error.details)}`);
   }
   if (error.hint !== "") lines.push(`hint: ${error.hint}`);
   return `${lines.join("\n")}\n`;
@@ -110,7 +119,7 @@ export function describeError(error: BoardyardError): string {
  */
 export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
   const list = (values: readonly string[]) => (values.length === 0 ? "none" : values.join(", "));
-  const { available, nearMisses, unavailable = [] } = details;
+  const { available, nearMisses, unavailable = [], unavailableMore = 0 } = details;
   const lines: string[] = [];
   if (unavailable.length > 0) {
     lines.push("boards that match but cannot be leased now:");
@@ -119,6 +128,7 @@ export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
       const reason = board.unavailableReason === null ? "" : `: ${board.unavailableReason.message}`;
       lines.push(`  ${board.boardId} (${board.status}${seen})${reason}`);
     }
+    if (unavailableMore > 0) lines.push(`  and ${unavailableMore} more; by boards lists every board`);
   }
   lines.push(
     `chips that can be leased: ${list(available.chips)}`,
@@ -129,6 +139,49 @@ export function describeNoMatch(details: NoMatchingBoardDetails): string[] {
     for (const miss of nearMisses) lines.push(`  ${miss.boardId}: ${miss.mismatches.map(describeMismatch).join("; ")}`);
   }
   return lines;
+}
+
+/** What a board that a ticket waits for is doing, by the code of its `unavailableReason`, in the order counts give. */
+const BUSY: Partial<Record<WaitingReason["code"], string>> = {
+  leased: "leased",
+  held: "held by the owner",
+  reserved: "reserved for a request of several boards",
+  cleaning: "being cleaned after a lease",
+  probing: "being checked by the farm",
+  power_cycling: "being power cycled under a lease",
+  long_lease_limit: "held back by the farm's limit on long leases",
+};
+
+/** The most boards describeWaiting names one by one. */
+const WAITING_NAMED = 3;
+
+/**
+ * What a waiting ticket waits for: the boards that can serve it, each by name up to WAITING_NAMED, else how many are in
+ * each state, and the items no board is left for; "" when the server does not say (an older one).
+ */
+export function describeWaiting(ticket: Pick<Ticket, "items" | "waitingFor" | "unservedItems">): string {
+  const { items, waitingFor = [], unservedItems = [] } = ticket;
+  const states = waitingFor.map(({ boardId, status, unavailableReason }) => ({
+    boardId,
+    state: unavailableReason === null ? "free" : (BUSY[unavailableReason.code] ?? status),
+  }));
+  const parts: string[] = [];
+  if (states.length > WAITING_NAMED) {
+    // In a fixed order, so the same counts read the same whichever board is in which state.
+    const known = [...new Set([...Object.values(BUSY), "free", ...states.map((each) => each.state)])];
+    const counts = known.flatMap((state) => {
+      const count = states.filter((each) => each.state === state).length;
+      return count === 0 ? [] : [`${count} ${state}`];
+    });
+    parts.push(`${states.length} boards match: ${counts.join(", ")}.`);
+  } else if (states.length > 0) {
+    parts.push(`${states.map((each) => `${each.boardId} is ${each.state}`).join("; ")}.`);
+  }
+  if (unservedItems.length > 0) {
+    const missing = unservedItems.map((item) => itemText(items[item] ?? {})).join("; ");
+    parts.push(`No board is left for ${missing}; the request ends soon unless one comes back.`);
+  }
+  return parts.join(" ");
 }
 
 function describeMismatch(mismatch: SelectorMismatch): string {

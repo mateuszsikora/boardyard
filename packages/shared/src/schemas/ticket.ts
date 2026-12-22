@@ -2,7 +2,9 @@
 
 import { z } from "zod";
 import { ErrorDetailSchema } from "../errors.ts";
+import { BoardStatusSchema, UnavailableReasonCodeSchema } from "./board.ts";
 import {
+  BoardIdSchema,
   LeaseIdSchema,
   LeaseModeSchema,
   OwnerSchema,
@@ -23,6 +25,30 @@ export const TicketStateSchema = z.enum([
 ]);
 export type TicketState = z.infer<typeof TicketStateSchema>;
 
+/**
+ * What keeps a board from a waiting ticket: a board's own `unavailableReason`, or `long_lease_limit`, which holds the
+ * board back from this ticket only.
+ */
+export const WaitingReasonSchema = z
+  .object({
+    code: z.enum([...UnavailableReasonCodeSchema.options, "long_lease_limit"]),
+    message: z.string().describe("For people, e.g. `The board is being cleaned after a lease.`"),
+  })
+  .meta({ id: "WaitingReason" });
+export type WaitingReason = z.infer<typeof WaitingReasonSchema>;
+
+/** A board a waiting ticket may get, and what keeps it from being granted now. */
+export const WaitingForSchema = z
+  .object({
+    boardId: BoardIdSchema,
+    status: BoardStatusSchema,
+    unavailableReason: WaitingReasonSchema.nullable().describe(
+      "Why this ticket cannot get the board now: the reason `GET /boards` gives, or `long_lease_limit` when the farm's limit on long leases holds a free board back. Null for a board the ticket can have, also one reserved for it, while it waits for its other boards.",
+    ),
+  })
+  .meta({ id: "WaitingFor" });
+export type WaitingFor = z.infer<typeof WaitingForSchema>;
+
 export const TicketSchema = z
   .object({
     id: TicketIdSchema,
@@ -35,6 +61,18 @@ export const TicketSchema = z
     label: z.string().nullable(),
     createdAt: TimestampSchema,
     position: z.int().positive().nullable().describe("1 is next in line; null once the ticket left the queue."),
+    waitingFor: z
+      .array(WaitingForSchema)
+      .optional()
+      .describe(
+        "The boards that can serve an item of the ticket, by ID, with what each is busy with; empty once the ticket left the queue. An older server leaves it out.",
+      ),
+    unservedItems: z
+      .array(z.int().nonnegative())
+      .optional()
+      .describe(
+        "Indexes in `items` that no board is left for, e.g. because it was unplugged; the ticket ends with no_matching_board when that lasts 60 s. Empty otherwise. An older server leaves it out.",
+      ),
     heartbeatExpiresAt: TimestampSchema.nullable().describe(
       "The ticket expires without a heartbeat by then; null for owner tickets and tickets that left the queue.",
     ),

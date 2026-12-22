@@ -46,7 +46,7 @@ A rule fails when a changed path matches its source regex and no changed path ma
 | F14 | `^packages\/server\/(src\/[^/]+$\|src\/db\/\|drizzle\/)` | `^docs\/features\/server-(user\|technical)\.md$` | Server runtime, configuration or database schema changed: update docs/features/server-technical.md (and server-user.md for configuration users set) |
 | F15 | `^packages\/server\/src\/backup\/` | `^docs\/features\/backup-(user\|technical)\.md$` | Backup export or import changed: update docs/features/backup-user.md (and backup-technical.md) |
 | F0 | `^(packages\/[^/]+\/src\/\|firmware\/)` | `^docs\/features\/[^/]+\.md$` | Code that no rule owns changed: add new feature documents under docs/features/ and add the path to the ownership map (RULES in scripts/check-docs.ts and docs/features/README.md) |
-| C1 | `^\.github\/(workflows\/\|dependabot\.ya?ml$)` | `^docs\/guides\/development\.md$` | CI workflow or Dependabot configuration changed: update the CI section of docs/guides/development.md |
+| C1 | `^\.github\/(workflows\/\|(dependabot\|release)\.ya?ml$)` | `^docs\/guides\/development\.md$` | CI workflow, Dependabot or release notes configuration changed: update the CI or Releases section of docs/guides/development.md |
 | C2 | `^(docker\/\|docker-compose\.yml$)` | `^docs\/guides\/install\.md$` | Container image or compose file changed: update docs/guides/install.md |
 | C3 | `^(package\.json\|pnpm-workspace\.yaml\|tsconfig[^/]*\.json\|vitest\.config\.ts\|\.nvmrc\|\.npmrc\|\.editorconfig\|biome\.jsonc?\|eslint\.config\.[cm]?[jt]s\|\.prettierrc[^/]*\|packages\/[^/]+\/(package\.json\|tsconfig[^/]*\.json\|vitest\.config\.ts))$` | `^docs\/guides\/development\.md$` | Workspace manifest, toolchain or lint and format configuration changed: update docs/guides/development.md |
 | C4 | `^scripts\/release-version\.ts$` | `^docs\/guides\/development\.md$` | Release configuration changed: update the releases section of docs/guides/development.md |
@@ -59,7 +59,7 @@ These paths need no documentation, because they describe behaviour instead of ch
 
 - test files: any path with a `test/`, `tests/` or `__tests__/` directory, and `*.test.*` or `*.spec.*` files;
 - lock files (`pnpm-lock.yaml`), test data, `LICENSE`, `.gitignore`;
-- `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and the repository's own rules under `.github/` other than workflows and Dependabot: `pull_request_template.md`, `CODEOWNERS`, `ISSUE_TEMPLATE/`;
+- `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and the repository's own rules under `.github/` other than workflows, Dependabot and the release notes configuration: `pull_request_template.md`, `CODEOWNERS`, `ISSUE_TEMPLATE/`;
 - agent tooling: `.agents/`, `.claude/`, `skills/`. The skill `.agents/skills/create-pr/SKILL.md` repeats `CONTRIBUTING.md`, and `GUIDE` in `packages/cli/src/guide.ts` repeats the instructions of `docs/guides/agent-instructions.md`, which `test/e2e/parity.test.ts` keeps word for word, as it keeps `skills/boardyard/SKILL.md` equal to the skill `by skill install` writes; nothing checks that the first pair agrees;
 - files in the repository root that rules C3 and C4 do not name;
 - files under `scripts/` other than the ones rules C5 and C6 name. `scripts/` has several owners, so its rules list files by name: a new script matches no rule until someone adds one.

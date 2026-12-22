@@ -243,6 +243,13 @@ describe("carve-outs and the catch-all rule", () => {
     assertFails(r.check(), "F1");
   });
 
+  test("the release notes configuration belongs to the CI rule", () => {
+    const r = repo();
+    r.write(".github/release.yml", "changelog: {}\n");
+    r.commit("release notes");
+    assertFails(r.check(), "C1");
+  });
+
   test("cli/src/mcp belongs to the MCP server, not to the by CLI", () => {
     const r = repo();
     r.write("packages/cli/src/mcp/server.ts", "x\n");

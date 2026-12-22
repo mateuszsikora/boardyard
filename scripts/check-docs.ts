@@ -151,9 +151,10 @@ export const RULES: Rule[] = [
   },
   {
     id: "C1",
-    src: /^\.github\/(workflows\/|dependabot\.ya?ml$)/,
+    src: /^\.github\/(workflows\/|(dependabot|release)\.ya?ml$)/,
     doc: /^docs\/guides\/development\.md$/,
-    message: "CI workflow or Dependabot configuration changed: update the CI section of docs/guides/development.md",
+    message:
+      "CI workflow, Dependabot or release notes configuration changed: update the CI or Releases section of docs/guides/development.md",
   },
   {
     id: "C2",

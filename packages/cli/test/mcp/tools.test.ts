@@ -732,6 +732,56 @@ describe("by mcp: review cases", () => {
     expect(notes.filter((note) => note.includes(warning))).toHaveLength(1);
   });
 
+  it("answers an open port when close_tunnel runs during the check, and stops the check when cancelled", async () => {
+    const farm = await startFarm();
+    let reads = 0;
+    let onSecond = async (_signal: AbortSignal | null | undefined) => {};
+    const fetchLike: FetchLike = async (url, init) => {
+      if (init.method === "GET" && /^\/api\/v1\/leases\/[^/]+$/.test(url.pathname) && ++reads === 2) {
+        await onSecond(init.signal);
+      }
+      return fetch(url, init);
+    };
+    const { call, client, mcp } = await agent(farm, "alice", fetchLike);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const { id: leaseId, items } = LeaseSchema.parse(lease);
+    const boardId = items[0]?.board.id as string;
+    await call("open_tunnel", { leaseId }, TunnelResultSchema);
+    const monitor = new AbortController();
+    const monitored = by(farm, ["monitor", leaseId], { signal: monitor.signal });
+    await until(() => (farm.server.engine.activity.isConnected(leaseId, boardId) ? true : undefined), 5000);
+
+    const Closed = z.object({ closed: z.array(z.unknown()) });
+    onSecond = async () => {
+      expect((await call("close_tunnel", { leaseId }, Closed)).closed).toHaveLength(1);
+    };
+    reads = 0;
+    const tunnel = await call("open_tunnel", { leaseId }, TunnelResultSchema);
+    expect(tunnel.tunnelInUse).toBe(true);
+    const local = connect(tunnel.port, "127.0.0.1");
+    await new Promise((resolve, reject) => local.once("connect", resolve).once("error", reject));
+    local.destroy();
+
+    // The server is slow to answer the second read, and the agent cancels the call: the request is aborted.
+    await call("close_tunnel", { leaseId }, Closed);
+    const cancel = new AbortController();
+    let aborted = false;
+    onSecond = async (signal) => {
+      signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      cancel.abort();
+      await until(() => (aborted ? true : undefined), 2000).catch(() => {});
+    };
+    reads = 0;
+    const opening = client.callTool({ name: "open_tunnel", arguments: { leaseId } }, { signal: cancel.signal });
+    await expect(opening).rejects.toThrow();
+    await until(() => (aborted ? true : undefined), 2000);
+    expect(mcp.session.tunnelsOf(leaseId)).toEqual([]);
+    monitor.abort(new Interrupted("SIGINT"));
+    await monitored;
+  });
+
   it("gives back the lease a request created when its answer was lost", async () => {
     const farm = await startFarm();
     let lost = 0;

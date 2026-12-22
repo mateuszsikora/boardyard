@@ -42,8 +42,11 @@ export const tunnelTools: Tool[] = [
     annotations: CHANGES,
     run: async (args, { session, signal }) => {
       const ctx = session.ctx;
-      const target = await leaseBoard(ctx, args.leaseId, args.board, "board");
+      const target = await leaseBoard(ctx, args.leaseId, args.board, "board", signal);
       const { boardId } = target;
+      // Before the tunnel is looked up: a close_tunnel during this wait must not leave the answer with a closed port.
+      const own = () => session.tunnel(args.leaseId, boardId)?.tunnel.connected === true;
+      const tunnelInUse = await heldByAnother(ctx, args.leaseId, target, signal, own);
       const { open, created } = await session.tunnelFor(args.leaseId, boardId, () =>
         openTunnel({
           client: ctx.client,
@@ -63,7 +66,6 @@ export const tunnelTools: Tool[] = [
           details: { field: "port", url },
         });
       }
-      const tunnelInUse = await heldByAnother(ctx, args.leaseId, target, signal, () => open.tunnel.connected);
       if (tunnelInUse) ctx.out.note(tunnelInUseWarning(boardId));
       return { url, port, leaseId: args.leaseId, boardId, tunnelInUse };
     },

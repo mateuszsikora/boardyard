@@ -50,8 +50,10 @@ export async function leaseBoard(
   board: string | undefined,
   /** How the caller's user names the board option in the message: `--board`, or `board` for an MCP tool. */
   option = "--board",
+  /** Aborts the request instead of the context's signal, e.g. when an MCP client cancels its call. */
+  signal: AbortSignal = ctx.signal,
 ): Promise<{ lease: Lease; boardId: string; tunnelConnected: boolean }> {
-  const lease = await ctx.client.call("getLease", LeaseSchema, { params: { id: leaseId } });
+  const lease = await ctx.client.call("getLease", LeaseSchema, { params: { id: leaseId }, signal });
   if (lease.ended !== null) throw leaseEnded(leaseId, lease.ended);
   const boards = lease.items.map((item) => item.board.id);
   const found = (boardId: string) => ({
@@ -99,7 +101,7 @@ export async function heldByAnother(
   await sleep(TUNNEL_RECHECK_MS, signal);
   let stillConnected = true;
   try {
-    stillConnected = (await leaseBoard(ctx, leaseId, read.boardId)).tunnelConnected;
+    stillConnected = (await leaseBoard(ctx, leaseId, read.boardId, undefined, signal)).tunnelConnected;
   } catch (error) {
     if (signal.aborted || (error instanceof BoardyardError && error.code === "lease_ended")) throw error;
   }

@@ -92,11 +92,10 @@ const target = (interfaceType: InterfaceType): DriverTarget => {
 };
 
 /**
- * How long a hanging stand-in runs before the driver stops it, in the tests of that stop. Their deadlines are on a
- * FakeClock that stands still, so each run gets the whole window from its own start, long enough for a node process
- * to start and print on a loaded machine.
+ * How long a hanging stand-in runs before the driver stops it, in the tests of that stop, on a FakeClock that the
+ * test moves once the stand-in has printed everything and hangs.
  */
-const RUN_WINDOW_MS = 1000;
+const RUN_WINDOW_MS = 500;
 
 /** A call whose deadline is far away on the real monotonic clock, the esp driver's default. */
 const call = (signal = new AbortController().signal) => ({ deadline: performance.now() + 60_000, signal });
@@ -677,15 +676,17 @@ describe("EspDriver", () => {
   it("stops an esptool that hangs before the call's deadline and quotes its last lines", async () => {
     const lines = ["Connecting...", "Chip is ESP32-S3", "Writing at 0x00010000...", "", "Writing at 0x00014000..."];
     const tool = fakeTool({ hang: true, stderr: `${lines.join("\r\n")}\r\n` });
-    // The tool is stopped KILL_GRACE_MS (100 ms here) + TOOL_DEADLINE_MARGIN_MS before the call's deadline. On a fake
-    // clock that stands still withDeadline never fires, so only the driver can end the run, RUN_WINDOW_MS after its
-    // start, however long the version run before it took.
+    // The tool is stopped KILL_GRACE_MS (100 ms here) + TOOL_DEADLINE_MARGIN_MS before the call's deadline, so the
+    // driver's error, with the output, comes before withDeadline's own: the clock moves only to the stop.
     const clock = new FakeClock();
     const driver = new EspDriver({ esptool: tool.command, killGraceMs: 100, clock });
     const image = { parts: [{ offset: 0, data: new Uint8Array(16) }] };
     const timeoutMs = 100 + TOOL_DEADLINE_MARGIN_MS + RUN_WINDOW_MS;
     const flash = withDeadline(clock, "idleFlash", timeoutMs, (c) => driver.flash(target("uart"), image, c));
-    const error = await flash.catch((caught: unknown) => caught);
+    const outcome = flash.catch((caught: unknown) => caught);
+    await until(() => tool.pid() !== undefined);
+    clock.advance(RUN_WINDOW_MS);
+    const error = await outcome;
     expect(error).toBeInstanceOf(DriverError);
     expect(error).toMatchObject({
       kind: "timeout",
@@ -710,7 +711,10 @@ describe("EspDriver", () => {
       deadline: clock.monotonic() + 100 + TOOL_DEADLINE_MARGIN_MS + RUN_WINDOW_MS,
       signal: new AbortController().signal,
     });
-    await expect(run).rejects.toMatchObject({
+    const outcome = run.catch((error: unknown) => error);
+    await until(() => tool.pid() !== undefined);
+    clock.advance(RUN_WINDOW_MS);
+    expect(await outcome).toMatchObject({
       kind: "timeout",
       message:
         "esptool chip-id did not finish before the deadline of reset and was stopped; its last output: " +
@@ -742,7 +746,10 @@ describe("EspDriver", () => {
       deadline: clock.monotonic() + 100 + TOOL_DEADLINE_MARGIN_MS + RUN_WINDOW_MS,
       signal,
     });
-    await expect(run).rejects.toMatchObject({
+    const outcome = run.catch((error: unknown) => error);
+    await until(() => tool.pid() !== undefined);
+    clock.advance(RUN_WINDOW_MS);
+    expect(await outcome).toMatchObject({
       kind: "timeout",
       message: "esptool chip-id did not finish before the deadline of reset and was stopped; it printed nothing",
     });

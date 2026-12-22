@@ -54,6 +54,22 @@ export const BACKLOG_WINDOW_MS = 2000;
 export const BACKLOG_QUIET_MS = 50;
 export const BACKLOG_MAX_MS = 500;
 
+/**
+ * A USB-Serial/JTAG reset on the open port (`pulse`) that did not restart the chip: its USB device had stopped
+ * answering and was reset from the host (`LogicalPortOptions.usbReset`). The port loses the device and takes the one
+ * that enumerates in its place, and the reset can run again then.
+ */
+export class UsbDeviceReset extends Error {
+  override readonly name = "UsbDeviceReset";
+
+  constructor(cause: unknown) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    super(`${why.replace(/\.$/, "")}; the board's USB device had stopped answering and was reset from the host`, {
+      cause,
+    });
+  }
+}
+
 /** The interface a logical port follows; a `SerialDevice` of the device source is one. */
 export type PortDevice = { tty: string; usbPath: string; interfaceNumber: number; interfaceType: InterfaceType };
 
@@ -83,6 +99,13 @@ export type LogicalPortOptions = {
    */
   openLines?: (device: PortDevice) => LineState | null;
   onSettings?: (change: { baud: number } | LineState) => void;
+  /**
+   * Resets the port's USB-Serial/JTAG device from the host when it stopped answering (#194), and resolves whether it
+   * did: its tty then goes away, and the device that enumerates is handed to `deviceAdded`, also when it is the same
+   * one. Without it, a device that does not answer stays as it is. `close` waits for it, so whoever closes the port
+   * cancels it first (`LeaseRecordings` with the lease's lifetime).
+   */
+  usbReset?: (device: PortDevice) => Promise<boolean>;
   logger?: Logger;
   /** Waits between reopen attempts after a driver operation: on the server's clock; a real timer by default. */
   wait?: (ms: number) => Promise<void>;
@@ -103,6 +126,7 @@ export class LogicalPort {
   readonly #logger: Logger | undefined;
   readonly #onSettings: LogicalPortOptions["onSettings"];
   readonly #openLines: LogicalPortOptions["openLines"];
+  readonly #usbReset: LogicalPortOptions["usbReset"];
   readonly #wait: (ms: number) => Promise<void>;
   readonly #now: () => number;
   #device: PortDevice;
@@ -110,6 +134,8 @@ export class LogicalPort {
   #transport: SerialTransport | null = null;
   /** When the current transport opened, and when the port last received bytes, on `#now`. */
   #openedAt = Number.NEGATIVE_INFINITY;
+  /** A failed open reset the USB device since the last open that worked: the next failed one does not. */
+  #resetToOpen = false;
   #receivedAt = Number.NEGATIVE_INFINITY;
   /** The transport being closed on purpose; its `closed` callback is not a loss. */
   #closing: SerialTransport | null = null;
@@ -157,6 +183,7 @@ export class LogicalPort {
     this.#device = device;
     this.#onSettings = options.onSettings;
     this.#openLines = options.openLines;
+    this.#usbReset = options.usbReset;
     this.#wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#now = options.now ?? (() => performance.now());
     this.#lines = options.lines ?? null;
@@ -406,9 +433,12 @@ export class LogicalPort {
    * transport fails or goes away during the sequence, except on USB-Serial/JTAG once the first step is set: that step
    * restarts the chip, and firmware with its own USB stack can take the USB device off the bus before the sequence
    * ends, so the reset is done and the port follows the device that takes its place. A later step that fails there
-   * waits up to LEAVE_WAIT_MS for the transport to report the device gone before it counts as a failure. Calls `begin`,
-   * when given, right before the marker. Resolves with the log position at the `reset` marker, null while nothing
-   * records.
+   * waits up to LEAVE_WAIT_MS for the transport to report the device gone before it counts as a failure. A device still
+   * there then, whose firmware took the USB port without the host seeing a disconnect, is reset from the host
+   * (`usbReset`), which makes it leave: the reset is done too. When the device refuses the lines before the chip
+   * restarted (the backlog's release, the first step) and is reset, the call rejects with UsbDeviceReset. Calls
+   * `begin`, when given, right before the marker. Resolves with the log position at the `reset` marker, null while
+   * nothing records.
    */
   async pulse(
     steps: readonly (LineState & { ms: number })[],
@@ -418,14 +448,32 @@ export class LogicalPort {
   ): Promise<LogCursor | null> {
     const transport = this.#transport;
     if (transport === null || this.#yielded || this.#closed) throw new Error(`the port of ${this.boardId} is not open`);
-    const mayLeave = this.#device.interfaceType === "usb-serial-jtag";
+    const device = this.#device;
+    const mayLeave = device.interfaceType === "usb-serial-jtag";
+    /** Whether the port loses the transport within LEAVE_WAIT_MS. */
+    const leaves = async () => {
+      for (let waited = 0; transport === this.#transport && waited < LEAVE_WAIT_MS; waited += LEAVE_POLL_MS) {
+        await wait(LEAVE_POLL_MS);
+      }
+      return transport !== this.#transport;
+    };
+    /** Whether the device under the transport had stopped answering, was reset from the host and left. */
+    const resetUsb = async () =>
+      mayLeave && transport === this.#transport && (await this.#usbReset?.(device)) === true && (await leaves());
     this.#pulses++;
     const run = this.settled().then(async () => {
       try {
         // The device may have gone while earlier work ran: the sequence then has no port to reach.
         if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
         if (mayLeave) {
-          await this.#backlog(transport, wait);
+          if (this.#mayHoldBacklog()) {
+            try {
+              await transport.setLines({ dtr: false, rts: false });
+            } catch (error) {
+              throw (await resetUsb()) ? new UsbDeviceReset(error) : error;
+            }
+          }
+          await this.#quiet(wait);
           // Nor may the log show a reset that never began, when the device left during that wait.
           if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
         }
@@ -442,12 +490,8 @@ export class LogicalPort {
           try {
             await transport.setLines({ dtr: step.dtr, rts: step.rts });
           } catch (error) {
-            if (mayLeave && set > 0) {
-              for (let waited = 0; !left() && waited < LEAVE_WAIT_MS; waited += LEAVE_POLL_MS) {
-                await wait(LEAVE_POLL_MS);
-              }
-            }
-            if (left()) return at;
+            if (set === 0) throw (await resetUsb()) ? new UsbDeviceReset(error) : error;
+            if (mayLeave && ((await leaves()) || (await resetUsb()) || left())) return at;
             throw error;
           }
           set++;
@@ -469,17 +513,16 @@ export class LogicalPort {
     return run;
   }
 
+  /** Whether a USB-Serial/JTAG chip may still hold old output: see BACKLOG_WINDOW_MS. */
+  #mayHoldBacklog(): boolean {
+    return this.#receivedAt < this.#openedAt || this.#now() - this.#openedAt < BACKLOG_WINDOW_MS;
+  }
+
   /**
    * Waits until the port has received nothing for BACKLOG_QUIET_MS from now on, at most BACKLOG_MAX_MS, so that the
-   * output of a USB-Serial/JTAG chip from before the reset reaches the log before the reset's marker. Within
-   * BACKLOG_WINDOW_MS of the transport's open, or while nothing has come since it, releases both lines first, for the
-   * backlog the chip may still hold.
+   * output of a USB-Serial/JTAG chip from before the reset reaches the log before the reset's marker.
    */
-  async #backlog(transport: SerialTransport, wait: (ms: number) => Promise<void>): Promise<void> {
-    const heard = this.#receivedAt >= this.#openedAt;
-    if (!heard || this.#now() - this.#openedAt < BACKLOG_WINDOW_MS) {
-      await transport.setLines({ dtr: false, rts: false });
-    }
+  async #quiet(wait: (ms: number) => Promise<void>): Promise<void> {
     // Quiet counts from here, not from the last byte: a line in transit has not reached the port yet.
     const from = this.#now();
     // What is left of BACKLOG_MAX_MS shrinks by every wait, so the loop ends even on a clock that stands still.
@@ -561,7 +604,8 @@ export class LogicalPort {
 
   /**
    * Opens the transport of the current device; true when the port has one afterwards. A failure is logged, marked
-   * and makes the port `gone` when `final`; otherwise it only returns false, for `#reopen` to try again.
+   * and makes the port `gone` when `final`; otherwise it only returns false, for `#reopen` to try again. A final
+   * failure with an I/O error on USB-Serial/JTAG has the device reset from the host, once until an open works.
    */
   async #openTransport(final = true): Promise<boolean> {
     if (this.#transport !== null) return true;
@@ -580,14 +624,15 @@ export class LogicalPort {
       );
     } catch (error) {
       if (!final) return false;
-      this.#logger?.warn(
-        `serial ${this.boardId}: cannot open ${device.tty}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      this.#recorder?.mark(
-        "interface_changed",
-        `${device.tty} cannot be opened: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const why = error instanceof Error ? error.message : String(error);
+      this.#logger?.warn(`serial ${this.boardId}: cannot open ${device.tty}: ${why}`);
+      this.#recorder?.mark("interface_changed", `${device.tty} cannot be opened: ${why}`);
       this.#present = false;
+      // cdc_acm answers EIO when the device does not take the lines the open sets.
+      if (device.interfaceType === "usb-serial-jtag" && !this.#resetToOpen && /Input\/output error/.test(why)) {
+        this.#resetToOpen = true;
+        await this.#usbReset?.(device);
+      }
       return false;
     }
     if (this.#closed || this.#yielded || device !== this.#device || !this.#present) {
@@ -598,6 +643,7 @@ export class LogicalPort {
     }
     this.#transport = transport;
     this.#openedAt = this.#now();
+    this.#resetToOpen = false;
     // Opened at `#baud`, so the tty runs at it now.
     this.#baudFailed = false;
     if (this.#lowLatency > 0) transport.setReadCoalescing?.(false);

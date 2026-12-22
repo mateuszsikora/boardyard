@@ -35,7 +35,8 @@ services:
       - "c 188:* rmw"
       # USB CDC ACM, including Espressif's USB-Serial/JTAG: /dev/ttyACM*.
       - "c 166:* rmw"
-      # USB devices under /dev/bus/usb: uhubctl switches hub ports through them (power verification, plan U29).
+      # USB devices under /dev/bus/usb: uhubctl switches hub ports through them (power verification, plan U29),
+      # and the server resets a board's USB device that stopped answering.
       - "c 189:* rmw"
     healthcheck:
       test:

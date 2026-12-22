@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { boardIdFor } from "../../../src/boards/identity.ts";
 import { FakeClock } from "../../../src/clock.ts";
 import type { SerialDevice } from "../../../src/devices/topology.ts";
+import type { UsbResetOutcome } from "../../../src/devices/usb-reset.ts";
 import { DriverError, type DriverTarget, withDeadline } from "../../../src/drivers/contract.ts";
 import { EspDriver } from "../../../src/drivers/esp/driver.ts";
 import {
@@ -1077,6 +1078,117 @@ describe("the 1200 baud touch on usb-cdc", () => {
       message: "esptool flash-id failed: The 'flash-id' command is not available in Secure Download Mode.",
     });
     expect(touched).toEqual([]);
+  });
+});
+
+describe("a USB-Serial/JTAG device that stopped answering (#194)", () => {
+  const timings = { pollMs: 5, goneMs: 30, leaveMs: 300, returnMs: 2000, minMs: 1000 };
+  const silent = device("usb-serial-jtag", { key: "silent", product: "USB JTAG/serial debug unit" });
+  const cdc = device("usb-cdc", { key: "cdc", tty: "/dev/ttyACM1", pid: "0009" });
+  /** esptool fails on `--before usb-reset` and works on the firmware's own USB (`default-reset`). */
+  const tool = () => fakeTool({ print: "connect-failed.txt", exit: 2, before: { "default-reset": {} } });
+  const setup = (outcome: UsbResetOutcome, followed: boolean) => {
+    const esptool = tool();
+    const resets: string[] = [];
+    let now = silent;
+    const driver = new EspDriver({
+      esptool: esptool.command,
+      touchTimings: timings,
+      usbReset: async ({ tty }) => {
+        resets.push(tty);
+        if (outcome === "left") now = cdc;
+        return outcome;
+      },
+    });
+    const target: DriverTarget = {
+      port: silent.tty,
+      device: silent,
+      ...(followed && { current: () => now }),
+    };
+    return { driver, target, resets, ports: () => esptool.runs().map((run) => run.args?.[1]) };
+  };
+
+  it("resets it from the host and runs again on the device that takes its place", async () => {
+    const t = setup("left", true);
+    await t.driver.eraseRegion(t.target, 0x9000, 0x1000, call());
+    expect(t.resets).toEqual(["/dev/ttyACM0"]);
+    expect(t.ports().slice(1)).toEqual(["/dev/ttyACM0", "/dev/ttyACM1"]);
+  });
+
+  it("fails with usb_reset when the call cannot follow the board, so the caller runs it again", async () => {
+    const t = setup("left", false);
+    await expect(t.driver.reset(t.target, call())).rejects.toMatchObject({
+      kind: "failed",
+      failure: "usb_reset",
+      message: expect.stringMatching(/; its USB device had stopped answering and was reset from the host$/),
+    });
+    expect(t.ports().slice(1)).toEqual(["/dev/ttyACM0"]);
+  });
+
+  it("runs once more on the same device when the reset brought it back, and only once", async () => {
+    for (const followed of [true, false]) {
+      const t = setup("reset", followed);
+      await expect(t.driver.reset(t.target, call())).rejects.toMatchObject({ failure: "connect" });
+      expect(t.resets).toEqual(["/dev/ttyACM0"]);
+      expect(t.ports().slice(1)).toEqual(["/dev/ttyACM0", "/dev/ttyACM0"]);
+    }
+  });
+
+  it("runs again on the tty the same device has after the reset, also when the registry hears of it later", async () => {
+    // cdc_acm took another minor: the same device number under another name, after a scan without the tty.
+    const renamed = device("usb-serial-jtag", { key: "renamed", tty: "/dev/ttyACM4", product: silent.product });
+    const esptool = tool();
+    let now: SerialDevice | null = silent;
+    const driver = new EspDriver({
+      esptool: esptool.command,
+      touchTimings: timings,
+      usbReset: async () => {
+        setTimeout(() => (now = null), 5);
+        setTimeout(() => (now = renamed), 20);
+        return "reset";
+      },
+    });
+    const target: DriverTarget = { port: silent.tty, device: silent, current: () => now };
+    await expect(driver.reset(target, call())).rejects.toMatchObject({ failure: "connect" });
+    expect(
+      esptool
+        .runs()
+        .map((run) => run.args?.[1])
+        .slice(1),
+    ).toEqual(["/dev/ttyACM0", "/dev/ttyACM4"]);
+  });
+
+  it("follows a device that left while it was checked, though this check reset nothing", async () => {
+    // The end of a lease cancels its port's reset, which the kernel still finishes under the cleanup's first step.
+    const esptool = tool();
+    let now = silent;
+    const driver = new EspDriver({
+      esptool: esptool.command,
+      touchTimings: timings,
+      usbReset: async () => {
+        now = cdc;
+        return "unchanged";
+      },
+    });
+    const target: DriverTarget = { port: silent.tty, device: silent, current: () => now };
+    await driver.eraseRegion(target, 0x9000, 0x1000, call());
+    expect(
+      esptool
+        .runs()
+        .map((run) => run.args?.[1])
+        .slice(1),
+    ).toEqual(["/dev/ttyACM0", "/dev/ttyACM1"]);
+  });
+
+  it("keeps esptool's error when the device answers", async () => {
+    for (const followed of [true, false]) {
+      const t = setup("unchanged", followed);
+      await expect(t.driver.reset(t.target, call())).rejects.toMatchObject({
+        failure: "connect",
+        message: expect.not.stringContaining("reset from the host"),
+      });
+      expect(t.ports().slice(1)).toEqual(["/dev/ttyACM0"]);
+    }
   });
 });
 

@@ -44,6 +44,7 @@ import { LinuxDeviceSource } from "./devices/linux-source.ts";
 import { LeasedSimBoards, simDeadlineMs } from "./devices/sim/leased-boards.ts";
 import { type DeviceSource, describeEvent } from "./devices/source.ts";
 import type { SerialDevice } from "./devices/topology.ts";
+import { type UsbReset, usbReset } from "./devices/usb-reset.ts";
 import { type Driver, DriverError, withDeadline } from "./drivers/contract.ts";
 import { ESP_FAMILY, EspDriver } from "./drivers/esp/driver.ts";
 import type { ResetKind } from "./drivers/esp/reset.ts";
@@ -115,6 +116,11 @@ export type StartOptions = {
    * and no port is ever switched, so no test can switch a real hub's port.
    */
   portSwitch?: PortSwitch;
+  /**
+   * Resets from the host a USB device that stopped answering (#194), for the ports of leases; `boardyard serve` passes
+   * `usbReset` here and to the esp driver. Without one, no device is ever reset, so no test can reset a real one.
+   */
+  usbReset?: UsbReset;
 };
 
 export type RunningServer = {
@@ -340,6 +346,20 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       // A simulated board's port is not a tty: opening it asserts no line.
       openLines: (boardId, device) =>
         device.tty.startsWith("sim:") ? null : (driverOf(boardId).openLines?.(device.interfaceType) ?? null),
+      usbReset: async (boardId, { tty, usbPath }, signal) => {
+        const device = registry.interfaceOf(boardId, "usb-serial-jtag");
+        if (device === undefined || device.tty !== tty || device.usbPath !== usbPath) return false;
+        const outcome = (await options.usbReset?.(device, signal)) ?? "unchanged";
+        if (outcome === "unchanged") return false;
+        if (outcome === "reset") {
+          // The same device number, and often the same tty: unless a scan fell into the 0.3 s without the tty, the
+          // device source reports nothing, so the port is told here. One that has its device already ignores it.
+          await registry.rescan("a USB reset");
+          const back = registry.interfaceOf(boardId, "usb-serial-jtag");
+          if (back !== undefined) recordings?.interfaceChanged(boardId, back, true);
+        }
+        return true;
+      },
       // A grant aborts the healthcheck's console (a check, identify, the owner's serial preview), but closing it takes
       // a moment: the lease's port opens once it is closed, not into the tty's lock.
       released: async (boardId) => {
@@ -888,8 +908,10 @@ export async function main(args: readonly string[]): Promise<number> {
     if (linux && portSwitch === undefined) {
       consoleLogger.warn("uhubctl is not installed: the power of the slots is not verified, and no port is switched");
     }
+    const resetUsb = linux ? usbReset({ logger: consoleLogger }) : undefined;
     server = await startServer(config, {
-      drivers: [new EspDriver()],
+      drivers: [new EspDriver(resetUsb === undefined ? {} : { usbReset: resetUsb })],
+      ...(resetUsb === undefined ? {} : { usbReset: resetUsb }),
       ...(linux ? { devices: new LinuxDeviceSource({ logger: consoleLogger }) } : {}),
       ...(portSwitch === undefined ? {} : { portSwitch }),
     });

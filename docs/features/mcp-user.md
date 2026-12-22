@@ -76,7 +76,7 @@ The server records the board's output for the whole lease, also while nobody rea
 
 `flash`, `reset` and `power` answer once their capture ends, so the MCP server waits for their answer 5 minutes plus the capture's duration, and for `flash` also the time to write the image at 460800 baud (about 6 minutes for 16 MiB). Without an answer by then the call fails with `server_timeout`: the server may still have flashed, reset or power-cycled the board, so read the log with `read_serial` before calling again.
 
-A typical loop: `flash` with `capture` (seconds), then `read_serial` from the flash's `logCursor` with `untilPattern` set to what the firmware prints when it is ready, then `write_serial` a command and `read_serial` from the `logCursor` it returns.
+A typical loop: `flash` with `capture` (seconds; 10 or more for firmware with its own USB stack on a board without a UART bridge, [the API](api-user.md#flash-reset-and-the-serial-log)), then `read_serial` from the flash's `logCursor` with `untilPattern` set to what the firmware prints when it is ready, then `write_serial` a command and `read_serial` from the `logCursor` it returns.
 
 `write_serial` opens the board's tunnel for a moment, sends the bytes (text in UTF-8 unless `encoding` is `base64`, at most 65536 bytes; add the line ending the firmware expects, such as `\r\n`), and closes it; it changes neither the baud rate nor the DTR and RTS lines. While a tool is connected to the board's local tunnel, it fails with `tunnel_in_use`. While a `flash`, `reset` or `power` of the lease is still running, the server drops what is written although `write_serial` answers with the byte count, so write after that call has answered.
 

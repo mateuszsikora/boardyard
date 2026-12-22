@@ -10,6 +10,7 @@ import type { Fingerprint, InterfaceType } from "@boardyard/shared";
 import { normalizeMac, REENUMERATION_GRACE_MS } from "../../boards/identity.ts";
 import { type Clock, systemClock } from "../../clock.ts";
 import type { SerialDevice } from "../../devices/topology.ts";
+import type { UsbReset } from "../../devices/usb-reset.ts";
 import type { LineState } from "../../serial/transport.ts";
 import {
   type Driver,
@@ -113,6 +114,11 @@ export type EspDriverOptions = EsptoolOptions & {
   flashBaud?: number;
   /** The 1200 baud touch; default `touch1200`, on the serial port library. */
   touch?: Touch;
+  /**
+   * Resets from the host a USB-Serial/JTAG device that stopped answering (#194); `boardyard serve` passes `usbReset`.
+   * Without it, a call on such a device fails.
+   */
+  usbReset?: UsbReset;
   /** Default TOUCH_TIMINGS. */
   touchTimings?: Partial<TouchTimings>;
   /** The clock of the waits around a touch; `DriverCall.deadline` must be on its monotonic clock. Default systemClock. */
@@ -125,11 +131,11 @@ export type EspDriverOptions = EsptoolOptions & {
  */
 type Attempt<T> = (port: string, before: BeforeReset, after: AfterReset, type: InterfaceType) => Promise<T>;
 
-/** `error` with `; <why>` after its message (without its final full stop), keeping its `failure`. */
-function failWith(error: DriverError, why: string): DriverError {
+/** `error` with `; <why>` after its message (without its final full stop), keeping its `failure` unless one is given. */
+function failWith(error: DriverError, why: string, failure = error.failure): DriverError {
   return new DriverError("failed", error.operation, `${error.message.replace(/\.$/, "")}; ${why}`, {
     cause: error,
-    ...(error.failure === null ? {} : { failure: error.failure }),
+    ...(failure === null ? {} : { failure }),
   });
 }
 
@@ -139,6 +145,7 @@ export class EspDriver implements Driver {
   readonly #esptool: Esptool;
   readonly #flashBaud: number;
   readonly #touch: Touch;
+  readonly #usbReset: UsbReset | undefined;
   readonly #timings: TouchTimings;
   readonly #clock: Clock;
 
@@ -146,6 +153,7 @@ export class EspDriver implements Driver {
     this.#esptool = new Esptool(options);
     this.#flashBaud = options.flashBaud ?? FLASH_BAUD;
     this.#touch = options.touch ?? touch1200;
+    this.#usbReset = options.usbReset;
     this.#timings = { ...TOUCH_TIMINGS, ...options.touchTimings };
     this.#clock = options.clock ?? systemClock;
   }
@@ -294,10 +302,10 @@ export class EspDriver implements Driver {
 
   /**
    * Runs `attempt` on the target with its interface's reset into the bootloader. On USB-Serial/JTAG, when the target
-   * can be followed and the device was replaced while the run failed, the call starts over once on its successor. On
-   * `usb-cdc`, when the target can
-   * be followed (`current`) and the run failed because the chip did not answer in download mode, or because the
-   * device went away under it (the registry hears of that within `goneMs`): a device still there gets a 1200 baud
+   * can be followed and the device was replaced while the run failed, the call starts over once on its successor; a
+   * device still there that stopped answering is reset from the host first (`#afterJtagFailure`). On `usb-cdc`, when
+   * the target can be followed (`current`) and the run failed because the chip did not answer in download mode, or
+   * because the device went away under it (the registry hears of that within `goneMs`): a device still there gets a 1200 baud
    * touch while enough time is left, the device that takes its place in the slot is waited for, and `attempt` runs
    * again on it with `--before no-reset --after no-reset`. When the call resets the chip into its firmware
    * (`resets`), a `--no-stub chip-id` run then restarts it with a watchdog reset, and the driver waits for a firmware
@@ -316,26 +324,16 @@ export class EspDriver implements Driver {
     try {
       return await attempt(target.port, strategy.before, strategy.hardReset, type);
     } catch (error) {
-      const current = target.current;
-      if (
-        type === "uart" ||
-        current === undefined ||
-        call.signal.aborted ||
-        !(error instanceof DriverError) ||
-        error.kind !== "failed"
-      ) {
+      if (type === "uart" || call.signal.aborted || !(error instanceof DriverError) || error.kind !== "failed") {
         throw error;
       }
-      const stillThere = () => current()?.key === target.device.key;
       if (type === "usb-serial-jtag") {
-        // The run met a device on its way out: the reset that ended the previous call started firmware with its own
-        // USB stack, which took the bus (and often the same tty name) only once that call had returned. The call
-        // starts over once on the device that took its place, with that device's own reset.
-        if (retried || !(await this.#until(() => !stillThere(), this.#timings.goneMs, call.signal))) throw error;
-        const successor = await this.#successor(target.device, current, call.signal, call.deadline);
-        if (successor === null) throw failWith(error, "the board did not come back on the bus");
-        return this.#connect({ port: successor.tty, device: successor, current }, call, resets, attempt, true);
+        if (retried) throw error;
+        return this.#connect(await this.#afterJtagFailure(target, call, error), call, resets, attempt, true);
       }
+      const current = target.current;
+      if (current === undefined) throw error;
+      const stillThere = () => current()?.key === target.device.key;
       const fail = (why: string) => failWith(error, why);
       let why = "the board did not come back on the bus";
       if (error.failure !== "connect") {
@@ -365,6 +363,43 @@ export class EspDriver implements Driver {
       }
       return result;
     }
+  }
+
+  /**
+   * The target on which a call that failed on USB-Serial/JTAG with `error` starts over once, with that target's own
+   * reset; rejects when there is none:
+   * - the device that took its place, when the run met a device on its way out: the reset that ended the previous call
+   *   started firmware with its own USB stack, which took the bus (and often the same tty name) only once that call
+   *   had returned;
+   * - when the device is still there but stopped answering, because such firmware took the port and the host saw no
+   *   disconnect (#194), the device that enumerates after a reset from the host, or the same one when the reset
+   *   brought it back, on the tty it has now when the target can be followed. A target that cannot be followed fails
+   *   with `usb_reset` in the first of these two cases.
+   */
+  async #afterJtagFailure(target: DriverTarget, call: DriverCall, error: DriverError): Promise<DriverTarget> {
+    const { device, current } = target;
+    const left = () => current !== undefined && current()?.key !== device.key;
+    if (current === undefined || !(await this.#until(left, this.#timings.goneMs, call.signal))) {
+      // A write that read back differently went through a device that answers.
+      const outcome = error.failure === "verify" ? undefined : await this.#usbReset?.(device, call.signal);
+      call.signal.throwIfAborted();
+      if (outcome === "reset") {
+        if (current === undefined) return target;
+        // The tty was away, and its name can be another one now: the registry hears of either within `goneMs`.
+        await this.#until(left, this.#timings.goneMs, call.signal);
+        await this.#until(() => current() !== null, this.#timings.goneMs, call.signal);
+        const back = current();
+        return back === null ? target : { port: back.tty, device: back, current };
+      }
+      // It may have left during the check: by itself, or by a reset that a lease's port began and did not wait for.
+      if (outcome !== "left" && !left()) throw error;
+      if (current === undefined) {
+        throw failWith(error, "its USB device had stopped answering and was reset from the host", "usb_reset");
+      }
+    }
+    const successor = await this.#successor(device, current, call.signal, call.deadline);
+    if (successor === null) throw failWith(error, "the board did not come back on the bus");
+    return { port: successor.tty, device: successor, current };
   }
 
   /**

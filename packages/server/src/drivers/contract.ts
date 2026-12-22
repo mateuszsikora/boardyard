@@ -115,9 +115,12 @@ export type DriverErrorKind = "timeout" | "aborted" | "failed";
 
 /**
  * What a `failed` call found, when the driver can tell: `verify`, written flash read back differently (esptool's MD5
- * check, plan KTD24); `connect`, the chip did not answer in download mode (plan U15 reports the board `unreachable`).
+ * check, plan KTD24); `connect`, the chip did not answer in download mode (plan U15 reports the board `unreachable`);
+ * `usb_reset`, the board's USB device had stopped answering and the driver reset it from the host, so the board comes
+ * back on the bus, maybe as another interface, and the call can run again then (#194). Only a call that cannot follow
+ * the board (`DriverTarget.current`) fails with it.
  */
-export type DriverFailure = "verify" | "connect";
+export type DriverFailure = "verify" | "connect" | "usb_reset";
 
 export class DriverError extends Error {
   override readonly name = "DriverError";

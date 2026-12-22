@@ -18,6 +18,7 @@ import {
   MAX_PENDING_WRITE_BYTES,
   type PortDevice,
   SerialQueueFull,
+  UsbDeviceReset,
 } from "../../src/serial/logical-port.ts";
 import { MemorySegmentIndex } from "../../src/serial/segment-index.ts";
 import type { LineState, TransportOpener } from "../../src/serial/transport.ts";
@@ -35,7 +36,15 @@ const JTAG: PortDevice = {
 
 async function setup(
   device: PortDevice = JTAG,
-  { open, ...logOptions }: { open?: TransportOpener; segmentBytes?: number } = {},
+  {
+    open,
+    usbReset,
+    ...logOptions
+  }: {
+    open?: TransportOpener;
+    usbReset?: (device: PortDevice, transports: FakeTransports) => Promise<boolean>;
+    segmentBytes?: number;
+  } = {},
 ) {
   const transports = new FakeTransports();
   const logger = new MemoryLogger();
@@ -55,7 +64,13 @@ async function setup(
   });
   cleanup.push(() => log.close());
   const port = await LogicalPort.open(
-    { boardId: BOARD, open: open ?? transports.open, logger, now: () => clock.monotonic() },
+    {
+      boardId: BOARD,
+      open: open ?? transports.open,
+      logger,
+      now: () => clock.monotonic(),
+      ...(usbReset && { usbReset: (device) => usbReset(device, transports) }),
+    },
     device,
   );
   cleanup.push(() => port.close());
@@ -578,6 +593,110 @@ describe("LogicalPort", () => {
         expect(waits).toHaveLength(2 + LEAVE_WAIT_MS / LEAVE_POLL_MS);
         expect(port.state).toBe("open");
       }
+    }
+  });
+
+  it("resets a USB-Serial/JTAG device that refuses the lines and stays on the bus from the host (#194)", async () => {
+    // Firmware took the USB port without the host seeing a disconnect: every line change fails, and the tty stays.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    const cdc: PortDevice = { ...JTAG, tty: "/dev/ttyACM1", interfaceType: "usb-cdc" };
+    for (const refused of ["release", "first step", "second step"] as const) {
+      const transports = new FakeTransports();
+      const resets: PortDevice[] = [];
+      const open: TransportOpener = async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        const set = transport.setLines.bind(transport);
+        vi.spyOn(transport, "setLines").mockImplementation(async (lines) => {
+          if (refused !== "second step" || !lines.rts) throw new Error("TIOCMSET failed: Broken pipe.");
+          return set(lines);
+        });
+        return transport;
+      };
+      const { port, clock, read } = await setup(JTAG, {
+        open,
+        usbReset: async (device) => {
+          resets.push(device);
+          transports.lose(device.tty);
+          return true;
+        },
+      });
+      if (refused !== "release") {
+        transports.emit(JTAG.tty, "uptime=756\r\n");
+        clock.advance(BACKLOG_WINDOW_MS);
+      }
+      const pulse = port.pulse(steps, async () => undefined, "run");
+      if (refused === "second step") {
+        // The chip restarted at the first step: the reset is done, as when the device leaves by itself.
+        await expect(pulse).resolves.not.toBeNull();
+      } else {
+        await expect(pulse).rejects.toThrow(UsbDeviceReset);
+        await expect(pulse).rejects.toThrow(
+          "TIOCMSET failed: Broken pipe; the board's USB device had stopped answering and was reset from the host",
+        );
+      }
+      expect({ refused, resets, state: port.state }).toEqual({ refused, resets: [JTAG], state: "gone" });
+      await port.deviceAdded(cdc, JTAG);
+      expect(port.state).toBe("open");
+      expect(entries(await read("lines")).slice(-2)).toEqual([
+        "[interface_changed /dev/ttyACM0 disconnected]",
+        "[interface_changed /dev/ttyACM1 (usb-cdc)]",
+      ]);
+    }
+  });
+
+  it("keeps the line error when the device was not reset from the host, and resets none on a UART bridge", async () => {
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    for (const interfaceType of ["usb-serial-jtag", "uart"] as const) {
+      const transports = new FakeTransports();
+      const usbReset = vi.fn(async () => false);
+      const open: TransportOpener = async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        vi.spyOn(transport, "setLines").mockRejectedValue(new Error("TIOCMSET failed: Broken pipe."));
+        return transport;
+      };
+      const { port } = await setup({ ...JTAG, interfaceType }, { open, usbReset });
+      await expect(port.pulse(steps, async () => undefined, "run")).rejects.toThrow(/^TIOCMSET failed: Broken pipe\.$/);
+      expect(usbReset).toHaveBeenCalledTimes(interfaceType === "uart" ? 0 : 1);
+      expect(port.state).toBe("open");
+    }
+  });
+
+  it("resets a USB-Serial/JTAG device from the host once when its tty cannot be opened (#194)", async () => {
+    const transports = new FakeTransports();
+    let error: string | null = "Error: Input/output error, cannot open /dev/ttyACM0";
+    const usbReset = vi.fn(async () => true);
+    const open: TransportOpener = async (options, handlers) => {
+      if (error !== null) throw new Error(error);
+      return transports.open(options, handlers);
+    };
+    const { port } = await setup(JTAG, { open, usbReset });
+    expect(port.state).toBe("gone");
+    expect(usbReset).toHaveBeenCalledTimes(1);
+    // The same device comes back and still fails: it is not reset over and over.
+    await port.deviceAdded(JTAG);
+    expect(usbReset).toHaveBeenCalledTimes(1);
+    error = null;
+    await port.deviceAdded(JTAG);
+    expect(port.state).toBe("open");
+    // An open that worked allows the next one; another error does not mean the device stopped answering.
+    for (const [next, times] of [
+      ["Error: Resource temporarily unavailable, cannot open /dev/ttyACM0", 1],
+      ["Error: Input/output error, cannot open /dev/ttyACM0", 2],
+    ] as const) {
+      transports.lose(JTAG.tty);
+      transports.restore(JTAG.tty);
+      error = next;
+      await port.deviceAdded(JTAG);
+      expect(usbReset).toHaveBeenCalledTimes(times);
+      error = null;
+      await port.deviceAdded(JTAG);
+      expect(port.state).toBe("open");
     }
   });
 

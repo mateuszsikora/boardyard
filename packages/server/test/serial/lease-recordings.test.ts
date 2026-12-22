@@ -2,6 +2,7 @@ import { LeaseRequestResultSchema, LeaseSchema } from "@boardyard/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { FakeClock } from "../../src/clock.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
+import type { UsbReset } from "../../src/devices/usb-reset.ts";
 import { FakeDriver } from "../../src/drivers/fake.ts";
 import { FakeTransports } from "../../src/serial/fake-transport.ts";
 import { logCapOf } from "../../src/serial/lease-recordings.ts";
@@ -11,7 +12,10 @@ import { eventually, startTestServer, TEST_PRINCIPAL } from "../helpers.ts";
 
 const tty = "/dev/ttyACM0";
 
-async function start(transports: FakeTransports, options: { dataDir?: string; clock?: FakeClock } = {}) {
+async function start(
+  transports: Pick<FakeTransports, "open">,
+  options: { dataDir?: string; clock?: FakeClock; usbReset?: UsbReset } = {},
+) {
   const devices = FakeDeviceSource.uh720();
   const usbPath = "1-2.2";
   const mac = "7c:df:a1:00:00:01";
@@ -65,6 +69,26 @@ it("cancels the pending recording retry when the HTTP lease ends", async () => {
   await read();
   expect(add).toHaveBeenCalledTimes(1);
   expect(transports.calls).toEqual([]);
+});
+
+it.each(["the lease", "the server"] as const)("cancels a USB reset under way when %s ends (#194)", async (ends) => {
+  let signal: AbortSignal | undefined;
+  const usbReset: UsbReset = (_device, given) => {
+    signal = given;
+    // As the real one: it ends early only when it is cancelled.
+    return new Promise((resolve) => given?.addEventListener("abort", () => resolve("unchanged"), { once: true }));
+  };
+  const open = () => Promise.reject(new Error(`Input/output error, cannot open ${tty}`));
+  const { server } = await start({ open }, { usbReset });
+  const { leaseId, boardId } = await grantLease(server.url);
+  await eventually(() => signal !== undefined);
+  expect(signal?.aborted).toBe(false);
+  if (ends === "the server") await server.close();
+  else {
+    expect((await fetch(`${server.url}/api/v1/leases/${leaseId}`, { method: "DELETE" })).ok).toBe(true);
+    await server.recordings.released(boardId);
+  }
+  expect(signal?.aborted).toBe(true);
 });
 
 it.each(["timer", "device arrival"] as const)(

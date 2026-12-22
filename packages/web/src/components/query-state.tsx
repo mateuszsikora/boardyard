@@ -1,6 +1,6 @@
 // The one pattern every view uses for a query's states (plan U24; docs/features/web-ui-technical.md): a skeleton
 // while it loads, a message when it holds nothing, the error inline with a Retry button, and the data otherwise.
-// Mutation errors are not shown here: they are toasts (main.tsx).
+// Mutation errors are not shown here: they are toasts (app.ts).
 
 import { BoardyardError } from "@boardyard/shared";
 import type { UseQueryResult } from "@tanstack/react-query";

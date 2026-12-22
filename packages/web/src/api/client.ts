@@ -91,8 +91,9 @@ function unexpected(status: number | null, text: string): BoardyardError {
       hint: "Check that the server is running and this computer can reach it, then try again.",
     });
   }
+  const shown = text.slice(0, 200).trimEnd().replace(/\.$/, "");
   return new BoardyardError("internal_error", {
-    message: `The server answered ${status} without an error description${text === "" ? "" : `: ${text.slice(0, 200)}`}.`,
+    message: `The server answered ${status} without an error description${shown === "" ? "" : `: ${shown}`}.`,
     status,
   });
 }
@@ -137,8 +138,9 @@ export async function request<T>(
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
+    const issue = (parsed.error.issues[0]?.message ?? "invalid").replace(/\.$/, "");
     throw new BoardyardError("internal_error", {
-      message: `The answer to ${method} ${path} does not have the expected form: ${parsed.error.issues[0]?.message ?? "invalid"}.`,
+      message: `The answer to ${method} ${path} does not have the expected form: ${issue}.`,
       hint: "The web UI and the server may be of different versions; reload the page.",
       status: response.status,
     });

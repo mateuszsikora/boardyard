@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CODE_SPAN, headingAnchors, INLINE_LINK, maskCode } from "./lib/markdown.ts";
+import { headingAnchors, maskCode, unlinkInline } from "./lib/markdown.ts";
 
 /** File stem → section title in the index, in index order. */
 export const DOMAINS: Record<string, string> = {
@@ -115,8 +115,6 @@ export function buildIndex(root: string, domains: Record<string, string> = DOMAI
   return { content: parts.join("\n"), errors };
 }
 
-const CELL_TOKEN = new RegExp(`${CODE_SPAN.source}|${INLINE_LINK.source}|${/`+|\\.|\\$|[|[\]]/.source}`, "g");
-
 /**
  * Escape a heading's Markdown for the link text of a table cell. GitHub drops one backslash before each
  * pipe of a table, also in code, where a backslash is content: so every pipe in a code span gets one, and
@@ -124,11 +122,9 @@ const CELL_TOKEN = new RegExp(`${CODE_SPAN.source}|${INLINE_LINK.source}|${/`+|\
  * text; other square brackets, and a lone backslash at the end, would break the link and are escaped.
  */
 function escapeCell(text: string): string {
-  return text.replace(CELL_TOKEN, (token, ...args) => {
-    const { ticks, label } = args.at(-1) as { ticks?: string; label?: string };
-    if (ticks !== undefined) return token.split("|").join("\\|");
-    if (label !== undefined) return escapeCell(label);
-    return ["|", "[", "]", "\\"].includes(token) ? `\\${token}` : token;
+  return unlinkInline(text, {
+    code: (raw) => raw.split("|").join("\\|"),
+    text: (raw) => raw.replace(/\\.|\\$|[|[\]]/g, (m) => (m.length === 1 ? `\\${m}` : m)),
   });
 }
 

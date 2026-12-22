@@ -88,6 +88,12 @@ describe("buildIndex and checkIndex", () => {
       ["Bracket ] x [ y \\[ z", "Bracket \\] x \\[ y \\[ z"],
       ["Code `a[0]`", "Code `a[0]`"],
       ["Link [a `b]|c`](d(e).md) | x", "Link a `b]\\|c` \\| x"],
+      ["Space [a](x\\ y)", "Space \\[a\\](x\\ y)"],
+      ['Title [a](x "a\\"b")', "Title a"],
+      ["Angle [a](<b\\>c>)", "Angle a"],
+      ["Ticks [``a ] b``](x)", "Ticks ``a ] b``"],
+      ["Nested [a [b] c](x)", "Nested a \\[b\\] c"],
+      ["Inner [a [b](c) d](e)", "Inner \\[a b d\\](e)"],
       ["Call f[T](a, b)", "Call f\\[T\\](a, b)"],
       ["Open [ then [a](b.md)", "Open \\[ then a"],
     ];

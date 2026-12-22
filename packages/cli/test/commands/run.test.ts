@@ -52,6 +52,7 @@ describe("by run", () => {
       [2, "reset"],
       [3, "reset"],
     ]);
+    expect(run.rounds.map((round) => round.warning)).toEqual([null, null, null]);
     for (const round of run.rounds) {
       expect(captureLines(round)[0]).toMatchObject({ kind: "marker", marker: "reset" });
     }

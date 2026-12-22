@@ -46,7 +46,7 @@ import {
 } from "../image.ts";
 import { acquire, describeLease, releasedNote, releaseLease } from "../lease.ts";
 import { logText } from "../output.ts";
-import { describeFlash, flashImage } from "./flash.ts";
+import { describeFlash, flashImage, noteWarning } from "./flash.ts";
 import { resetBoard } from "./reset.ts";
 
 const HELP = `Usage: by run [selector] [IMAGE] [--part OFFSET=FILE]... [--capture DURATION] [--repeat N [--cold]] [--out DIR] [--json]
@@ -78,6 +78,10 @@ const RoundSchema = z.object({
   operationId: OperationIdSchema,
   logCursor: LogCursorSchema,
   capture: CaptureSchema.nullable(),
+  warning: z
+    .string()
+    .nullable()
+    .describe("The flash's or reset's warning: e.g. the board's USB device did not come back after the reset."),
 });
 export type Round = z.infer<typeof RoundSchema>;
 
@@ -226,6 +230,7 @@ async function runRounds(
   ctx.out.note(`Round 1/${plan.repeat}: flashing ${describeImage(images.image)}…`);
   const flashed = await flashImage(ctx, lease.id, images.first, plan.capture);
   ctx.out.note(describeFlash(flashed));
+  noteWarning(ctx, flashed);
   result.flash = { written: flashed.written, verified: flashed.verified };
   const firstRound: Round = {
     round: 1,
@@ -233,6 +238,7 @@ async function runRounds(
     operationId: flashed.operationId,
     logCursor: flashed.logCursor,
     capture: flashed.capture,
+    warning: flashed.warning,
   };
   result.rounds.push(firstRound);
   await emitRound(ctx, plan, firstRound);
@@ -248,6 +254,7 @@ async function runRounds(
         operationId: done.operationId,
         logCursor: done.logCursor,
         capture: done.capture,
+        warning: done.warning,
       };
     } else {
       ctx.out.note(`Round ${n}/${plan.repeat}: resetting…`);
@@ -258,8 +265,10 @@ async function runRounds(
         operationId: done.operationId,
         logCursor: done.logCursor,
         capture: done.capture,
+        warning: done.warning,
       };
     }
+    noteWarning(ctx, round);
     result.rounds.push(round);
     await emitRound(ctx, plan, round);
     progress.completed = n;

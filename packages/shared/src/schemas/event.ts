@@ -88,6 +88,12 @@ export const EventSchema = z
         ok: z.boolean(),
         error: ErrorDetailSchema.nullable(),
         logCursor: LogCursorSchema.describe("Log position at the end of the operation."),
+        warning: z
+          .string()
+          .optional()
+          .describe(
+            "The answer's warning, on a flash or reset that succeeded with one (the event's level is then warning); absent otherwise.",
+          ),
       }),
     ),
     event("board.added", z.object({ board: BoardSchema })),

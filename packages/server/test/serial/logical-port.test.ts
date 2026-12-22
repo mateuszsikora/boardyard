@@ -400,6 +400,64 @@ describe("LogicalPort", () => {
     }
   });
 
+  it("fails a USB-Serial/JTAG reset at once when the backlog's release or the first step is refused", async () => {
+    // Before the first step the chip has not restarted, so a refused change is a failed reset, not a device that left.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    for (const refused of ["release", "first step"] as const) {
+      const transports = new FakeTransports();
+      const open: TransportOpener = async (options, handlers) => {
+        const transport = await transports.open(options, handlers);
+        vi.spyOn(transport, "setLines").mockRejectedValue(new Error("TIOCMSET failed: Input/output error."));
+        return transport;
+      };
+      const { port, clock, read } = await setup(JTAG, { open });
+      if (refused === "first step") {
+        // Open long enough, and heard since, that the reset has no backlog to let through.
+        transports.emit(JTAG.tty, "uptime=756\r\n");
+        clock.advance(BACKLOG_WINDOW_MS);
+      }
+      const waits: number[] = [];
+      let begun = false;
+      const pulse = port.pulse(
+        steps,
+        async (ms) => {
+          waits.push(ms);
+        },
+        "run",
+        () => {
+          begun = true;
+        },
+      );
+      await expect(pulse).rejects.toThrow("TIOCMSET failed: Input/output error.");
+      expect({ refused, waits, begun }).toEqual({ refused, waits: [], begun: refused === "first step" });
+      expect(port.state).toBe("open");
+      expect(entries(await read("lines")).includes("[reset run]")).toBe(refused === "first step");
+    }
+  });
+
+  it("fails a reset queued behind another when the device left before its turn", async () => {
+    // Both wait for the backlog of a port just opened; the device leaves while the first one waits.
+    const steps = [
+      { dtr: false, rts: true, ms: 200 },
+      { dtr: false, rts: false, ms: 200 },
+    ];
+    const { transports, port } = await setup();
+    const gate = Promise.withResolvers<void>();
+    const first = port.pulse(steps, () => gate.promise, "run");
+    const second = port.pulse(steps, async () => undefined, "run");
+    first.catch(() => {});
+    second.catch(() => {});
+    await vi.waitFor(() => expect(transports.calls.some((call) => call.op === "lines")).toBe(true));
+    transports.lose(JTAG.tty);
+    gate.resolve();
+    // Neither reaches the transport that is gone, so both say what happened, not that the tty is closed.
+    await expect(first).rejects.toThrow(`the port of ${BOARD} closed during the reset`);
+    await expect(second).rejects.toThrow(`the port of ${BOARD} closed during the reset`);
+  });
+
   it("keeps no lines from a USB-Serial/JTAG reset, so a usb-cdc device in its place gets none", async () => {
     // The lines of usb-cdc belong to the firmware: Arduino's USB CDC sends nothing while DTR is low.
     const transports = new FakeTransports();

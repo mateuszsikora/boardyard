@@ -391,19 +391,20 @@ export class LogicalPort {
 
   /**
    * Resets the board with the modem lines while the port stays open and recording (plan U13), so the log holds the
-   * board's first bytes after the reset: waits for pending writes, records a `reset` marker with `detail`, then
-   * sets each step's lines on the transport and waits its `ms`. On USB-Serial/JTAG a port opened less than
-   * BACKLOG_WINDOW_MS ago, or silent since its open, first lets the chip's backlog through (see BACKLOG_WINDOW_MS)
-   * before the marker. Writes and control changes queued after the call wait until the sequence ends, and a purge meanwhile leaves the tty alone (see `purge`). The lines reach the
-   * device on every interface type, USB-Serial/JTAG included, because the sequence is the driver's, not an agent's
-   * line change; the port keeps the last step's lines, as it would after `setLines`, except on USB-Serial/JTAG, where
-   * lines reach nothing after the sequence and a `usb-cdc` device that takes its place must get none (its lines
-   * belong to the firmware). Rejects when the port is not open, and when the transport fails or goes away during the
-   * sequence, except on USB-Serial/JTAG once the first step is set: that step restarts the chip, and firmware with
-   * its own USB stack can take the USB device off the bus before the sequence ends, so the reset is done and the port
-   * follows the device that takes its place. A later step that fails there waits up to LEAVE_WAIT_MS for the
-   * transport to report the device gone before it counts as a failure. Calls `begin`, when given, right before the
-   * marker. Resolves with the log position at the `reset` marker, null while nothing records.
+   * board's first bytes after the reset: waits for pending writes, records a `reset` marker with `detail`, then sets
+   * each step's lines on the transport and waits its `ms`. On USB-Serial/JTAG a port opened less than BACKLOG_WINDOW_MS
+   * ago, or silent since its open, first lets the chip's backlog through (see BACKLOG_WINDOW_MS) before the marker.
+   * Writes and control changes queued after the call wait until the sequence ends, and a purge meanwhile leaves the tty
+   * alone (see `purge`). The lines reach the device on every interface type, USB-Serial/JTAG included, because the
+   * sequence is the driver's, not an agent's line change; the port keeps the last step's lines, as it would after
+   * `setLines`, except on USB-Serial/JTAG, where lines reach nothing after the sequence and a `usb-cdc` device that
+   * takes its place must get none (its lines belong to the firmware). Rejects when the port is not open, and when the
+   * transport fails or goes away during the sequence, except on USB-Serial/JTAG once the first step is set: that step
+   * restarts the chip, and firmware with its own USB stack can take the USB device off the bus before the sequence
+   * ends, so the reset is done and the port follows the device that takes its place. A later step that fails there
+   * waits up to LEAVE_WAIT_MS for the transport to report the device gone before it counts as a failure. Calls `begin`,
+   * when given, right before the marker. Resolves with the log position at the `reset` marker, null while nothing
+   * records.
    */
   async pulse(
     steps: readonly (LineState & { ms: number })[],
@@ -417,6 +418,8 @@ export class LogicalPort {
     this.#pulses++;
     const run = this.settled().then(async () => {
       try {
+        // The device may have gone while earlier work ran: the sequence then has no port to reach.
+        if (transport !== this.#transport) throw new Error(`the port of ${this.boardId} closed during the reset`);
         if (mayLeave) await this.#backlog(transport, wait);
         const at = this.cursor();
         begin?.();

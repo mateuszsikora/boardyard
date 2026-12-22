@@ -102,7 +102,7 @@ export class LinuxDeviceSource implements DeviceSource {
   #restartTimer: TimeoutHandle | undefined;
   #settleTimer: TimeoutHandle | undefined;
   #rescanTimer: TimeoutHandle | undefined;
-  #scanning: Promise<void> | undefined;
+  #scanning: Promise<boolean> | undefined;
   #rescanRequested = false;
 
   constructor(options: LinuxDeviceSourceOptions = {}) {
@@ -151,16 +151,19 @@ export class LinuxDeviceSource implements DeviceSource {
 
   /**
    * Scans sysfs and delivers the events since the last scan. A scan asked for while one runs makes that one run
-   * again when it ends, so the last scan always starts after the last request. Resolves when that scan is done.
+   * again when it ends, so the last scan always starts after the last request. Resolves when that scan is done:
+   * true when it read sysfs and delivered its events, false when the read failed or the source was stopped.
    */
-  scan(): Promise<void> {
+  scan(): Promise<boolean> {
     if (this.#scanning !== undefined) {
       this.#rescanRequested = true;
       return this.#scanning;
     }
     this.#scanning = (async () => {
+      let delivered = false;
       do {
         this.#rescanRequested = false;
+        delivered = false;
         let snapshot: UsbSnapshot;
         try {
           snapshot = await this.#read(this.#sysRoot);
@@ -170,9 +173,11 @@ export class LinuxDeviceSource implements DeviceSource {
           continue;
         }
         const listener = this.#listener;
-        if (!this.#running || listener === undefined) return;
+        if (!this.#running || listener === undefined) return false;
         deliver(this.#tracker.apply(snapshot), listener, this.#logger);
+        delivered = true;
       } while (this.#rescanRequested && this.#running);
+      return delivered;
     })().finally(() => {
       this.#scanning = undefined;
     });

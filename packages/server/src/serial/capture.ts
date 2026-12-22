@@ -98,8 +98,10 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
     }
   };
   let start: number | null = null;
-  const begin = () => {
+  /** Opens the window, once; returns when it opened. */
+  const begin = (): number => {
     start ??= clock.monotonic();
+    return start;
   };
   const watch = change !== null && "pattern" in change ? patternWatcher(change.pattern, switchBaud) : null;
   const unsubscribe =
@@ -119,8 +121,7 @@ export async function recordWindow(options: CaptureWindowOptions): Promise<LogCu
       port.setBaud(before);
       throw error;
     }
-    begin();
-    const began = start ?? clock.monotonic();
+    const began = begin();
     const elapsed = () => clock.monotonic() - began;
     const both = AbortSignal.any([signal, timers.signal]);
     if (change !== null && "after" in change) {

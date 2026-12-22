@@ -94,7 +94,7 @@ async function farm(
   options: {
     drivers?: (fake: FakeDriver) => Driver[];
     before?: (source: FakeDeviceSource, fake: FakeDriver) => void;
-    refresh?: () => Promise<void>;
+    refresh?: () => Promise<boolean>;
   } = {},
 ) {
   const base = await setup();
@@ -1142,6 +1142,7 @@ describe("cleanup's hooks (plan U15)", () => {
       refresh: async () => {
         lagging?.();
         lagging = undefined;
+        return true;
       },
     });
     const cdc = (tty: string) => nativeC6({ pid: "0009", serial: S3_MAC, tty });
@@ -1165,7 +1166,7 @@ describe("cleanup's hooks (plan U15)", () => {
 
   it("ends an operation whose device scan afterwards hangs, after REFRESH_TIMEOUT_MS, with a warning", async () => {
     let hang = false;
-    const f = await farm({ refresh: () => (hang ? new Promise<void>(() => {}) : Promise.resolve()) });
+    const f = await farm({ refresh: () => (hang ? new Promise<boolean>(() => {}) : Promise.resolve(true)) });
     f.fake.answer("1-2.1.3", { chip: "esp32c6", mac: C6_MAC });
     await f.plug(cp2102());
     const { id } = f.only();
@@ -1184,6 +1185,29 @@ describe("cleanup's hooks (plan U15)", () => {
     expect(f.logger.lines.map((line) => line.message)).toContain(
       "board registry: the device scan after reset did not end within 2 s; the operation ends without it",
     );
+  });
+
+  it("says whether a rescan brought it up to date with the devices", async () => {
+    let outcome: "read" | "unread" | "throw" | "hang" = "read";
+    const f = await farm({
+      refresh: () => {
+        if (outcome === "throw") return Promise.reject(new Error("EIO"));
+        if (outcome === "hang") return new Promise<boolean>(() => {});
+        return Promise.resolve(outcome === "read");
+      },
+    });
+    expect(await f.registry.rescan("a test")).toBe(true);
+    outcome = "unread";
+    expect(await f.registry.rescan("a test")).toBe(false);
+    outcome = "throw";
+    expect(await f.registry.rescan("a test")).toBe(false);
+    expect(f.logger.lines.map((line) => line.message)).toContain("board registry: refresh failed:");
+    outcome = "hang";
+    const late = f.registry.rescan("a test");
+    await flush();
+    f.clock.advance(REFRESH_TIMEOUT_MS);
+    expect(await late).toBe(false);
+    expect(await (await farm()).registry.rescan("a test")).toBe(true);
   });
 
   it("fails an operation waiting for a board whose window ends, or past its own deadline", async () => {

@@ -95,9 +95,9 @@ export type BoardRegistryOptions = {
   /**
    * Brings the registry up to date with the USB devices before each driver operation (`LinuxDeviceSource.scan`),
    * so a reset at the end of the previous operation, which the source reports only after its settle delay, is
-   * known before the next one picks the board's interface.
+   * known before the next one picks the board's interface. Resolves false when the scan could not read the devices.
    */
-  refresh?: () => Promise<void>;
+  refresh?: () => Promise<boolean>;
 };
 
 /** A device waiting for its probe, or being probed. */
@@ -444,27 +444,39 @@ export class BoardRegistry implements BoardPresence {
     }
   }
 
-  /** The refresh at the end of an operation, given up after REFRESH_TIMEOUT_MS. */
-  async #refreshAfter(operation: string): Promise<void> {
+  /**
+   * Scans the devices once, as at the end of a driver operation, for an operation that ran outside one (`operation`
+   * names it in the warning when the scan takes longer than REFRESH_TIMEOUT_MS): a removal it caused is heard of then.
+   * Resolves true when the registry is up to date with the devices: the scan ended in time and read them (always,
+   * without `refresh`); false when it failed or was given up.
+   */
+  async rescan(operation: string): Promise<boolean> {
+    return this.#refreshAfter(operation);
+  }
+
+  /** The refresh at the end of an operation, given up after REFRESH_TIMEOUT_MS. Resolves whether it succeeded. */
+  async #refreshAfter(operation: string): Promise<boolean> {
     const refresh = this.#refresh;
-    if (refresh === undefined) return;
+    if (refresh === undefined) return true;
     let handle: TimeoutHandle | undefined;
     const late = new Promise<"late">((resolve) => {
       handle = this.#clock.setTimeout(() => resolve("late"), REFRESH_TIMEOUT_MS);
     });
     const scanned = refresh().then(
-      () => "done" as const,
+      (read) => (read ? ("done" as const) : ("failed" as const)),
       (error: unknown) => {
         this.#logger.error("board registry: refresh failed:", error);
-        return "done" as const;
+        return "failed" as const;
       },
     );
     try {
-      if ((await Promise.race([scanned, late])) === "late") {
+      const outcome = await Promise.race([scanned, late]);
+      if (outcome === "late") {
         this.#logger.warn(
           `board registry: the device scan after ${operation} did not end within ${REFRESH_TIMEOUT_MS / 1000} s; the operation ends without it`,
         );
       }
+      return outcome === "done";
     } finally {
       if (handle !== undefined) this.#clock.clearTimeout(handle);
     }

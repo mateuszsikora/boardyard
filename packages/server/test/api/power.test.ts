@@ -443,8 +443,20 @@ it("answers board_unavailable without the lease's serial port, before switching 
   expect(t.lease()?.state).toBe("active");
 });
 
+it("ends the message of a failed power action with one full stop when the error's message has one (#195)", async () => {
+  const t = await setup();
+  vi.spyOn(t.server.recordings, "readyPort").mockRejectedValueOnce(new Error("the port is gone."));
+  const response = await t.request({ action: "cycle", capture: 5 });
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({
+    error: { code: "operation_failed", message: "The power cycle failed: the port is gone." },
+  });
+  expect(t.driver.callsOf("reset")).toEqual([]);
+});
+
 it.each([
   ["an error", new Error("the log is unreadable")],
+  ["an error that ends with a full stop", new Error("the log is unreadable.")],
   ["a retryable BoardyardError", new BoardyardError("board_unavailable", { message: "the log is unreadable" })],
 ])("says the power action is done when only its capture failed with %s, and not to send it again", async (_, error) => {
   const t = await setup();

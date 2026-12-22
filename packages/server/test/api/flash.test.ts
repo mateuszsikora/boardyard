@@ -348,6 +348,22 @@ it("says the image was written when only the reset into it fails", async () => {
   expect(t.lease()).toMatchObject({ state: "active", ended: null });
 });
 
+it("ends the message of a failed reset with one full stop when the transport's message has one (#195)", async () => {
+  const t = await setup();
+  const stop = t.transports.listen((call) => {
+    if (call.path === TTY && call.op === "lines") throw new Error("TIOCMSET failed: Broken pipe.");
+  });
+  const response = await t.drive(t.flash(binForm({ offset: "0x10000" })));
+  stop();
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({
+    error: {
+      reason: "reset_failed",
+      message: "The image was written and verified, but the reset into it failed: TIOCMSET failed: Broken pipe.",
+    },
+  });
+});
+
 it("says the image was written when the USB-Serial/JTAG device goes away before the reset into it", async () => {
   // The device goes away at the first change of the lines, the release that lets the chip's backlog through, before
   // the sequence's first step: the chip has not restarted, so the reset failed.

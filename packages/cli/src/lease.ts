@@ -146,11 +146,19 @@ export async function abandonRequest(ctx: Context, body: Partial<LeaseRequest>, 
     return;
   }
   if (answer.kind === "ticket") return giveUp(ctx, answer.ticket.id);
+  await releaseInterrupted(ctx, answer.lease.id);
+}
+
+/**
+ * Releases a lease whose request was interrupted before the caller got its ID. Never throws; what went wrong is
+ * noted on stderr.
+ */
+export async function releaseInterrupted(ctx: Context, leaseId: string): Promise<void> {
   try {
-    await releaseLease(ctx, answer.lease.id);
-    ctx.out.note(`Released lease ${answer.lease.id}, granted to the interrupted request.`);
+    await releaseLease(ctx, leaseId);
+    ctx.out.note(`Released lease ${leaseId}, granted to the interrupted request.`);
   } catch (error) {
-    ctx.out.note(`Could not release lease ${answer.lease.id}: ${(error as Error).message}`);
+    ctx.out.note(`Could not release lease ${leaseId}: ${(error as Error).message}`);
   }
 }
 

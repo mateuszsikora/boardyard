@@ -4,14 +4,14 @@
 
 import { ACQUIRE_OPTIONS, ITEM_HELP, leaseWish, parseCommand, SELECTOR_HELP, UNTIL_HELP, usage } from "../args.ts";
 import type { Command } from "../context.ts";
-import { acquire, describeLease } from "../lease.ts";
+import { acquire, describeLease, releaseInterrupted } from "../lease.ts";
 
 const HELP = `Usage: by acquire [selector | --item SELECTOR...] [--until TIME] [--wait DURATION] [--json]
 
 Lease a board that matches the selector, or one board per --item, all at once, and print the lease ID (--json:
 the lease object). The lease ends after --idle-timeout without activity, or with --until at TIME; end it
-yourself with by release LEASE. Name a board of a multi-board lease with --board BOARD_ID on attach, monitor,
-flash, reset and power.
+yourself with by release LEASE. When by is interrupted or cannot write the ID, it releases the lease itself.
+Name a board of a multi-board lease with --board BOARD_ID on attach, monitor, flash, reset and power.
 
 ${SELECTOR_HELP}
 ${ITEM_HELP}
@@ -30,7 +30,17 @@ export const acquireCommand: Command = {
       run: async (ctx) => {
         const lease = await acquire(ctx, wish);
         ctx.out.note(describeLease(lease));
-        ctx.out.result(lease, () => `${lease.id}\n`);
+        // Interrupted before the caller has the lease's ID, e.g. because the reader of the output went away: the
+        // caller cannot release the lease, so by does.
+        await ctx.out.flushed();
+        if (!ctx.signal.aborted) {
+          ctx.out.result(lease, () => `${lease.id}\n`);
+          await ctx.out.flushed();
+        }
+        if (ctx.signal.aborted) {
+          await releaseInterrupted(ctx, lease.id);
+          throw ctx.signal.reason;
+        }
         return 0;
       },
     };

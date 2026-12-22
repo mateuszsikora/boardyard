@@ -1,6 +1,6 @@
 // `by exec` (plan U18, R23, KTD10, AE7): lease a board, open a local tunnel to it, run a command with the tunnel's
-// URL in BY_PORT, renew the lease while the command runs, and release the lease on every way out, Ctrl+C and
-// SIGTERM included. Exits with the command's own code. Documented in docs/features/cli-user.md.
+// URL in BY_PORT, renew the lease while the command runs, and release the lease on every way out, Ctrl+C, SIGTERM and
+// a closed stdout or stderr included. Exits with the command's own code. Documented in docs/features/cli-user.md.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { BoardyardError, ErrorDetailSchema, type Lease, LeaseSchema } from "@boardyard/shared";
 import { z } from "zod";
 import { leaseWish, parseCommand, SELECTOR_HELP, SELECTOR_OPTIONS, usage } from "../args.ts";
-import { type Command, type Context, Interrupted } from "../context.ts";
+import { type Command, type Context, INTERRUPTS, Interrupted } from "../context.ts";
 import { acquire, describeLease, releasedNote, releaseLease } from "../lease.ts";
 import { openTunnel, type Tunnel } from "../tunnel/local-listener.ts";
 import { portFlag } from "./attach.ts";
@@ -17,8 +17,9 @@ import { portFlag } from "./attach.ts";
 const HELP = `Usage: by exec [selector] [--port PORT] [--json] -- COMMAND [ARGS...]
 
 Lease a board, open a local RFC2217 port for it as by attach does, run COMMAND, and release the lease when
-COMMAND ends, also on Ctrl+C and SIGTERM (which are passed on to COMMAND). While COMMAND runs, by renews the
-lease, so a long build or a silent test keeps the board. by exits with COMMAND's exit code.
+COMMAND ends, also on Ctrl+C and SIGTERM (which are passed on to COMMAND) and when the reader of by's own
+output goes away (COMMAND then gets SIGTERM). While COMMAND runs, by renews the lease, so a long build or a
+silent test keeps the board. by exits with COMMAND's exit code.
 
 COMMAND gets the port's URL, rfc2217://localhost:<port>, in BY_PORT, the lease ID in BY_LEASE and the board
 ID in BY_BOARD. $BY_PORT, $BY_LEASE and $BY_BOARD (or \${BY_PORT} …) in ARGS are replaced too; quote them so
@@ -47,7 +48,7 @@ export const ExecResultSchema = z.object({
       "True when the lease has ended released, by this release or an earlier one; false when the release failed (noted on stderr) or the lease had ended for another reason.",
     ),
   error: ErrorDetailSchema.nullable().describe("Why by stopped the command, or why it could not run."),
-  interrupted: z.enum(["SIGINT", "SIGTERM"]).nullable(),
+  interrupted: z.enum(INTERRUPTS).nullable(),
 });
 export type ExecResult = z.infer<typeof ExecResultSchema>;
 
@@ -127,7 +128,9 @@ function keepRenewed(ctx: Context, lease: Lease, onEnded: (error: BoardyardError
 }
 
 /**
- * Runs the command until it exits. Ctrl+C and SIGTERM are passed on to it; when the lease ends it gets SIGTERM.
+ * Runs the command until it exits. Ctrl+C and SIGTERM are passed on to it; when the lease ends, the reader of `by`'s
+ * own output goes away, or that output cannot be written, it gets SIGTERM (many programs, Python's among them,
+ * ignore SIGPIPE).
  * Either way it is killed when it has not exited `ctx.cleanupTimeoutMs` later.
  */
 async function runChild(
@@ -141,9 +144,8 @@ async function runChild(
   const [file, ...rest] = argv as [string, ...string[]];
   // Ctrl+C between the lease and here: the command must not start, e.g. open the port and reset the board.
   if (ctx.signal.aborted) {
-    const reason = ctx.signal.reason;
     onInterrupt();
-    return { code: null, signal: null, failure: reason instanceof Interrupted ? reason : new Interrupted("SIGTERM") };
+    return { code: null, signal: null, failure: asReported(ctx.signal.reason) };
   }
   const child: ChildProcess = spawn(file, rest, {
     cwd: ctx.cwd,
@@ -181,10 +183,9 @@ async function runChild(
     killer = setTimeout(() => child.kill("SIGKILL"), ctx.cleanupTimeoutMs);
   };
   const onAbort = () => {
-    const reason = ctx.signal.reason;
-    const interrupted = reason instanceof Interrupted ? reason : new Interrupted("SIGTERM");
+    const reason = asReported(ctx.signal.reason);
     onInterrupt();
-    stop(interrupted.signal, interrupted);
+    stop(reason instanceof Interrupted && reason.signal === "SIGINT" ? "SIGINT" : "SIGTERM", reason);
   };
   const onEnded = (error: BoardyardError) => {
     if (failure !== undefined) return;

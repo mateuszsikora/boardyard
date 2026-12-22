@@ -1,6 +1,7 @@
-// What every `by` command gets (plan U17): the client, the output, and the signal that Ctrl+C or SIGTERM aborts;
-// a command that needs no server gets only the output, the signal and the directories, and `by login` and
-// `by logout`, which choose the server and token themselves, get what they need to make their own client.
+// What every `by` command gets (plan U17): the client, the output, and the signal that Ctrl+C, SIGTERM or a
+// closed stdout or stderr aborts; a command that needs no server gets only the output, the signal and the
+// directories, and `by login` and `by logout`, which choose the server and token themselves, get what they need to
+// make their own client.
 // Documented in docs/features/cli-technical.md.
 
 import type { Client } from "./client.ts";
@@ -10,7 +11,7 @@ import type { Output } from "./output.ts";
 export type Context = {
   client: Client;
   out: Output;
-  /** Aborted with an Interrupted on SIGINT or SIGTERM. */
+  /** Aborted with an Interrupted on SIGINT, SIGTERM or a closed stdout or stderr, a BoardyardError on another failed write. */
   signal: AbortSignal;
   /** The working directory, for relative paths. */
   cwd: string;
@@ -32,19 +33,26 @@ export type Context = {
 /** How long a release or ticket cancel may take once the command is ending (after Ctrl+C too). */
 export const CLEANUP_TIMEOUT_MS = 10_000;
 
-/** The reason of the context's signal on SIGINT or SIGTERM. */
+/**
+ * What interrupts a command: a signal, or `SIGPIPE` when the reader of `by`'s stdout or stderr went away. Node.js
+ * ignores the real SIGPIPE, so the bin makes that one from the failed write.
+ */
+export const INTERRUPTS = ["SIGINT", "SIGTERM", "SIGPIPE"] as const;
+export type InterruptSignal = (typeof INTERRUPTS)[number];
+
+/** The reason of the context's signal on SIGINT, SIGTERM or a closed stdout or stderr (SIGPIPE). */
 export class Interrupted extends Error {
   override readonly name = "Interrupted";
-  readonly signal: "SIGINT" | "SIGTERM";
+  readonly signal: InterruptSignal;
 
-  constructor(signal: "SIGINT" | "SIGTERM") {
+  constructor(signal: InterruptSignal) {
     super(`interrupted by ${signal}`);
     this.signal = signal;
   }
 
-  /** The shell's exit code for the signal: 130 for SIGINT, 143 for SIGTERM. */
+  /** The shell's exit code for the signal: 130 for SIGINT, 143 for SIGTERM, 141 for SIGPIPE. */
   get exitCode(): number {
-    return this.signal === "SIGINT" ? 130 : 143;
+    return { SIGINT: 130, SIGTERM: 143, SIGPIPE: 141 }[this.signal];
   }
 }
 
@@ -59,7 +67,7 @@ export type Globals = {
 /** What a command that needs no server gets (`guide`, `skill`). */
 export type LocalContext = {
   out: Output;
-  /** Aborted with an Interrupted on SIGINT or SIGTERM. */
+  /** Aborted with an Interrupted on SIGINT, SIGTERM or a closed stdout or stderr, a BoardyardError on another failed write. */
   signal: AbortSignal;
   /** The working directory, for relative paths. */
   cwd: string;

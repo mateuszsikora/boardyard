@@ -179,7 +179,7 @@ IMAGE is an ESP-IDF build directory, or its `flasher_args.json`, of which `by` u
 
 `--part OFFSET=FILE` adds a `.bin` at its own offset, and can be repeated: `by flash LEASE --part 0x0=bootloader.bin --part 0x8000=partition-table.bin --part 0x10000=app.bin`. With `--part`, IMAGE may be left out; with IMAGE, the parts are written next to its files, in the same flash. `by` uploads only the files, never the erased flash between them, so a data partition far into the flash (`--part 0x610000=storage.bin`) costs only its own size. `--offset` applies only to IMAGE. A FILE that starts with `~/` is read from your home directory, although the shell does not expand `~` after `=`. Two files that share a 4 KB flash erase sector stop `by` with exit 2 before anything is sent, naming both: `app.bin at 0x10000 ends at 0x13000 and shares a 4 KB flash erase sector with data.bin at 0x12000; parts must not overlap.`
 
-The files of one flash hold at most 16 MiB (16777216 bytes) together. `by flash` stops before it uploads a larger image, and `by run` before it leases a board, with exit 2 (`payload_too_large`): `The image is <n> bytes, more than the 16777216 bytes the server accepts.`
+The files of one flash hold at most 16 MiB (16777216 bytes) together. `by flash` stops before it uploads a larger image, and `by run` before it leases a board, with exit 2 (`payload_too_large`): `The image is <n> bytes, more than the 16777216 bytes the server accepts.` A pipe such as `<(…)` is read only until it passes the limit, so the message then leaves out the size: `The image is more than the 16777216 bytes the server accepts.`
 
 ## Waiting for a board
 

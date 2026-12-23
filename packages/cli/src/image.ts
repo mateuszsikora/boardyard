@@ -5,6 +5,7 @@
 // the agent's image itself writes there) puts them back as they were after the first flash. Documented in
 // docs/features/cli-technical.md.
 
+import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -122,6 +123,34 @@ async function bytesOnDisk(paths: readonly string[]): Promise<number> {
   return sizes.reduce((sum, size) => sum + size, 0);
 }
 
+/**
+ * Reads one file of an image; `unreadable` makes the usage error of one that cannot be read. A pipe or a device has no
+ * size before it is read and may never end, so reading it stops with `payload_too_large` once it alone is over
+ * MAX_FLASH_IMAGE_BYTES, without the size, which is then not known.
+ */
+async function readImageFile(path: string, unreadable: (cause: Error) => string): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    if ((await stat(path)).isFile()) return await readFile(path);
+    // Leaving the loop closes the stream.
+    for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > MAX_FLASH_IMAGE_BYTES) break;
+    }
+  } catch (error) {
+    throw usage(unreadable(error as Error));
+  }
+  if (size > MAX_FLASH_IMAGE_BYTES) {
+    throw new BoardyardError("payload_too_large", {
+      message: `The image is more than the ${MAX_FLASH_IMAGE_BYTES} bytes the server accepts.`,
+      details: { limit: MAX_FLASH_IMAGE_BYTES },
+    });
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readBuild(dir: string, partBytes: number): Promise<LocalImage> {
   const argsPath = join(dir, FLASHER_ARGS);
   let text: string;
@@ -162,12 +191,10 @@ async function readBuild(dir: string, partBytes: number): Promise<LocalImage> {
   checkBytes(partBytes + (await bytesOnDisk(entries.map((entry) => join(dir, entry.name)))));
   const parts: ImagePart[] = [];
   for (const { key, offset, name } of entries) {
-    let data: Uint8Array;
-    try {
-      data = await readFile(join(dir, name));
-    } catch {
-      throw usage(`${argsPath} names ${name} at ${key}, which is not in ${dir}.`);
-    }
+    const data = await readImageFile(
+      join(dir, name),
+      () => `${argsPath} names ${name} at ${key}, which is not in ${dir}.`,
+    );
     files.set(name, data);
     parts.push({ offset, name, data });
   }
@@ -211,12 +238,7 @@ export async function loadImage(path: string, offset: string | undefined, partBy
     return readBuild(isDirectory ? path : dirname(path), partBytes);
   }
   checkBytes(size + partBytes);
-  let data: Uint8Array;
-  try {
-    data = await readFile(path);
-  } catch (error) {
-    throw usage(`${path} cannot be read: ${(error as Error).message}`);
-  }
+  const data = await readImageFile(path, (cause) => `${path} cannot be read: ${cause.message}`);
   if (data.length === 0) throw usage(`${path} is empty.`);
   let at: number | null;
   if (offset !== undefined) at = parseFlashOffset(offset);
@@ -314,12 +336,10 @@ export async function loadImageWithParts(
   const added: ImagePart[] = [];
   for (const spec of parsed) {
     const file = resolve(cwd, spec.path);
-    let data: Uint8Array;
-    try {
-      data = await readFile(file);
-    } catch (error) {
-      throw usage(`${spec.path}, the part at ${hex(spec.offset)}, cannot be read: ${(error as Error).message}`);
-    }
+    const data = await readImageFile(
+      file,
+      (cause) => `${spec.path}, the part at ${hex(spec.offset)}, cannot be read: ${cause.message}`,
+    );
     if (data.length === 0) throw usage(`${spec.path}, the part at ${hex(spec.offset)}, is an empty file.`);
     const name = freeName(basename(file), spec.offset, taken);
     taken.add(name);

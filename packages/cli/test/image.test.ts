@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -203,6 +203,7 @@ describe("the size limit", () => {
   const LIMIT = MAX_FLASH_IMAGE_BYTES;
   const dir = tempDir("by-size-");
   const file = (name: string, size: number) => sparseFile(join(dir, name), size);
+  file("half.bin", LIMIT / 2);
   const tooLarge = (size: number) => ({
     code: "payload_too_large",
     message: `The image is ${size} bytes, more than the 16777216 bytes the server accepts.`,
@@ -220,7 +221,6 @@ describe("the size limit", () => {
   });
 
   it("counts the parts together", async () => {
-    file("half.bin", LIMIT / 2);
     file("rest.bin", LIMIT / 2 + 1);
     const parts = (second: string) => [
       { offset: 0, path: "half.bin" },
@@ -258,12 +258,28 @@ describe("the size limit", () => {
       const pipe = join(dir, "pipe");
       execFileSync("mkfifo", [pipe]);
       const [refused] = await Promise.allSettled([
-        loadImageWithParts(dir, "pipe", "0x0", []),
-        writeFile(pipe, new Uint8Array(LIMIT + 1)),
+        loadImageWithParts(dir, "pipe", "0x0", [{ offset: LIMIT, path: "half.bin" }]),
+        writeFile(pipe, new Uint8Array(LIMIT / 2 + 1)),
       ]);
       expect(refused).toMatchObject({ status: "rejected", reason: tooLarge(LIMIT + 1) });
     },
   );
+
+  it.skipIf(process.platform === "win32")("stops reading IMAGE, a part or a build file that never ends", async () => {
+    const endless = { code: "payload_too_large", details: { limit: LIMIT } };
+    const zeros = [{ offset: 0, path: "/dev/zero" }];
+    const image = await loadImageWithParts(dir, "/dev/zero", "0x0", []).catch((error: unknown) => error);
+    expect(image).toMatchObject({
+      ...endless,
+      message: "The image is more than the 16777216 bytes the server accepts.",
+    });
+    await expect(loadImageWithParts(dir, undefined, undefined, zeros)).rejects.toMatchObject(endless);
+    const build = join(dir, "endless");
+    mkdirSync(build);
+    symlinkSync("/dev/zero", join(build, "app.bin"));
+    writeFileSync(join(build, "flasher_args.json"), JSON.stringify({ flash_files: { "0x10000": "app.bin" } }));
+    await expect(loadImageWithParts(dir, "endless", undefined, [])).rejects.toMatchObject(endless);
+  });
 });
 
 describe("partition tables", () => {

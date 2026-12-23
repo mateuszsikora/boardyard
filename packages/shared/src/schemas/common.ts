@@ -9,6 +9,14 @@ export const TimestampSchema = z.iso.datetime().describe("Absolute UTC time, ISO
 /** A whole number of seconds. */
 export const SecondsSchema = z.int().nonnegative();
 
+/** A whole number of seconds in the largest unit that divides it, for messages: `10s`, `30m`, `2h`, `7d`. */
+export function durationText(seconds: number): string {
+  if (seconds > 0 && seconds % 86_400 === 0) return `${seconds / 86_400}d`;
+  if (seconds > 0 && seconds % 3600 === 0) return `${seconds / 3600}h`;
+  if (seconds > 0 && seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+}
+
 /** `<short chip>-<6 hex>`, e.g. `c6-a1b2c3` or `serial-0f9e8d` (plan KTD4). */
 export const BoardIdSchema = z
   .string()

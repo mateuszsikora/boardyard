@@ -45,7 +45,7 @@ curl -H "Authorization: Bearer $BOARDYARD_TOKEN" http://boardyard.local/api/v1/b
 
 ## Flash, reset and the serial log
 
-Each of these routes acts on one board of your lease: pass `board` (a board ID) when the lease holds several, otherwise it is optional. Flash, reset and power actions run one at a time per lease, even on different boards of it; another one meanwhile answers `409` `board_busy_operation`, and so does a second flash upload while the first is still arriving or being flashed. While one runs, the lease's `state` is `busy`, its idle deadline is paused, and bytes you send through the tunnel are dropped; a purge through the tunnel is still acknowledged ([the serial tunnel](tunnel-user.md#open-a-tunnel)).
+Each of these routes acts on one board of your lease: pass `board` (a board ID) when the lease holds several, otherwise it is optional. Flash, reset and power actions run one at a time per lease, even on different boards of it; another one meanwhile answers `409` `board_busy_operation`, whose message names what runs and on which board (`A flash of c6-19f7ac is running, and a lease runs one operation at a time.`), and so does a second flash upload while the first is still arriving or being flashed. While one runs, the lease's `state` is `busy`, its idle deadline is paused, and bytes you send through the tunnel are dropped; a purge through the tunnel is still acknowledged ([the serial tunnel](tunnel-user.md#open-a-tunnel)).
 
 Flash a single `.bin` at an offset, and record 10 seconds of the board's output from the reset after it:
 

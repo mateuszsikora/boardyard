@@ -37,6 +37,7 @@ import {
   MAX_IMAGE_BYTES,
   normalizePath,
 } from "../drivers/esp/image.ts";
+import { busyError } from "../leases/occupation.ts";
 import { capabilitiesOf } from "./boards.ts";
 import { FORM_BODY_HINT, invalidRequest } from "./errors.ts";
 import { boardOf, callerOf, defineRoute, json } from "./route.ts";
@@ -78,9 +79,15 @@ const tooLarge = (limit: number) =>
  * Reads a multipart body into `dir`, a part at a time: each file goes to `part-<n>` (the client's file name is
  * only a key, never a path on disk), and text fields are kept. Refuses a `Content-Length` over `limit` before
  * reading anything, and any body once more than `limit` bytes of it have arrived. A file of the `files` parts
- * must have a relative path inside the build directory as its name (`buildPathProblem`).
+ * must have a relative path inside the build directory as its name (`buildPathProblem`). `onField` is called with each
+ * text field as it arrives.
  */
-export async function receiveUpload(request: Request, dir: string, limit: number): Promise<Upload> {
+export async function receiveUpload(
+  request: Request,
+  dir: string,
+  limit: number,
+  onField: (name: string, value: string) => void = () => {},
+): Promise<Upload> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data\s*;/i.test(type)) {
     throw invalid("The flash upload needs a multipart/form-data body.");
@@ -117,6 +124,7 @@ export async function receiveUpload(request: Request, dir: string, limit: number
     if (valueTruncated) return fail(invalid(`The field ${name} is longer than ${MAX_FIELD_BYTES} bytes.`));
     const previous = fields[name];
     fields[name] = previous === undefined ? value : [previous, value].flat();
+    onField(name, value);
   });
   parser.on("file", (field, stream, sent: string | undefined) => {
     // A part without a filename parameter has none; the build directory check then refuses it.
@@ -244,11 +252,12 @@ export async function clearUploads(dataDir: string): Promise<void> {
 }
 
 /**
- * The leases with an upload being received, per lease engine (the TCP app and the admin socket's share it): one
- * upload per lease at a time, so a lease cannot fill the data directory, which the session logs share, with
- * uploads in parallel that would only be refused once received.
+ * The leases with an upload being received or flashed, per lease engine (the TCP app and the admin socket's share
+ * it): one upload per lease at a time, so a lease cannot fill the data directory, which the session logs share, with
+ * uploads in parallel that would only be refused once received. The value is the board the upload is for, null while
+ * a lease of several boards has not received the `board` field.
  */
-const uploading = new WeakMap<object, Set<string>>();
+const uploading = new WeakMap<object, Map<string, string | null>>();
 
 export function registerFlashRoute(app: OpenAPIHono<AppEnv>, services: () => Services) {
   app.openapi(route, async (c) => {
@@ -256,17 +265,21 @@ export function registerFlashRoute(app: OpenAPIHono<AppEnv>, services: () => Ser
     const leaseId = c.req.valid("param").id;
     // Ownership, the lease's state and a running upload are checked before a byte of the body is read: an
     // operation on the lease (one runs at a time per lease) would refuse this flash anyway once it was received.
-    if (engine.useLease(callerOf(c).owner, leaseId).state !== "active")
-      throw new BoardyardError("board_busy_operation");
-    const leases = uploading.get(engine) ?? new Set<string>();
+    const { state, items } = engine.useLease(callerOf(c).owner, leaseId);
+    if (state !== "active") throw engine.busyError(leaseId);
+    const leases = uploading.get(engine) ?? new Map<string, string | null>();
     uploading.set(engine, leases);
-    if (leases.has(leaseId)) throw new BoardyardError("board_busy_operation");
-    leases.add(leaseId);
+    const flashing = leases.get(leaseId);
+    if (flashing !== undefined) throw busyError({ kind: "flash", boardId: flashing });
+    leases.set(leaseId, items.length === 1 ? (items[0]?.boardId ?? null) : null);
     let dir: string | undefined;
     try {
       await mkdir(join(dataDir, UPLOADS_DIR), { recursive: true });
       dir = await mkdtemp(join(dataDir, UPLOADS_DIR, "flash-"));
-      const upload = await receiveUpload(c.req.raw, dir, MAX_UPLOAD_BYTES);
+      const upload = await receiveUpload(c.req.raw, dir, MAX_UPLOAD_BYTES, (name, value) => {
+        // `by` sends the fields before the files, so a flash refused meanwhile can name the board of this one.
+        if (name === "board" && items.some((item) => item.boardId === value)) leases.set(leaseId, value);
+      });
       const parsed = FlashOptionsSchema.safeParse(multipartTextFields(upload.fields));
       if (!parsed.success) throw invalidRequest("form", parsed.error);
       const options = parsed.data;

@@ -129,7 +129,7 @@ describe("long leases", () => {
     t.addBoard({ id: "c6-000001" });
     expect(refusal(() => t.engine.requestLease(AGENT, longC6(t, 0))).message).toMatch(/must be in the future/);
     expect(refusal(() => t.engine.requestLease(AGENT, longC6(t, 7 * DAY + SECOND))).message).toMatch(
-      /at most 604800 s/,
+      /at most 7d after/,
     );
     t.engine.setOwnerExpiry((_, owner) => (owner.name === AGENT.name ? new Date("2026-11-28T10:00:00Z") : null));
     const error = refusal(() => t.engine.requestLease(AGENT, longC6(t, 2 * DAY)));

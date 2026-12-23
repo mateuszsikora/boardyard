@@ -104,8 +104,8 @@ export type BoardOperationsHardware = {
   ): Promise<T>;
   /** Reads the lease item's session log. */
   read(options: { leaseId: string; boardId: string; format: LogFormat; since?: string }): Promise<LogRead>;
-  /** Runs `run` as the board's one operation; throws `board_busy_operation` while another one runs. */
-  reserve<T>(boardId: string, run: () => Promise<T>): Promise<T>;
+  /** Runs `run` as the board's one operation, a `kind`; throws `board_busy_operation` while another one runs. */
+  reserve<T>(boardId: string, kind: "flash" | "reset", run: () => Promise<T>): Promise<T>;
 };
 
 type Running = { port: LogicalPort; signal: AbortSignal; operationId: string };
@@ -274,7 +274,7 @@ export class BoardOperations {
     work: (running: Running) => Promise<T>,
   ): Promise<T> {
     if (this.#stopping.signal.aborted) return Promise.reject(new BoardyardError("interrupted"));
-    return this.#track(this.#hardware.reserve(boardId, () => this.#runReserved(leaseId, boardId, kind, work)));
+    return this.#track(this.#hardware.reserve(boardId, kind, () => this.#runReserved(leaseId, boardId, kind, work)));
   }
 
   async #runReserved<T extends { warning: string | null }>(
@@ -289,7 +289,7 @@ export class BoardOperations {
     const lease = engine.getLease(leaseId);
     if (lease?.ended) throw new BoardyardError("lease_ended", { reason: lease.ended.reason });
     if (lease === undefined) throw new BoardyardError("not_found", { message: `No lease ${leaseId}.` });
-    if (lease.state !== "active") throw new BoardyardError("board_busy_operation");
+    if (lease.state !== "active") throw engine.busyError(leaseId);
     const leaseSignal = this.#hardware.leaseSignal(leaseId, boardId);
     if (port === undefined || leaseSignal === undefined || port.state !== "open") {
       throw new BoardyardError("board_unavailable", {
@@ -298,7 +298,7 @@ export class BoardOperations {
     }
     const signal = AbortSignal.any([leaseSignal, this.#stopping.signal]);
     const operationId = randomUUID();
-    const finishActivity = engine.beginBoardActivity(leaseId, "busy");
+    const finishActivity = engine.beginBoardActivity(leaseId, "busy", { kind, boardId });
     scheduler.run("startOperation", (ctx) => {
       ctx.tx
         .insert(operation)

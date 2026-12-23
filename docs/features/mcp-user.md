@@ -43,7 +43,7 @@ Each `by mcp` is one agent session: it sends `BOARDYARD_SESSION` when that is se
 | `open_tunnel` | Opens `rfc2217://localhost:<port>` for the board, for esptool, idf.py or pySerial. | `leaseId`, `board`, `port` (a free one) |
 | `close_tunnel` | Closes that local port; the lease stays. | `leaseId`, `board` |
 
-`board` names the board of a lease that holds several (`acquire` with `items`); it is needed then and may be left out otherwise. The selector, capture options, and every answer have the same fields as the HTTP API ([the API](api-user.md)), and each tool's description and input schema in `tools/list` say the same as this table; `maxBytes` of a capture is the tools' own. The list has no output schemas, which would be most of it: a tool's answer is JSON whose fields are named as in the API.
+`board` names the board of a lease that holds several (`acquire` with `items`); it is needed then and may be left out otherwise. Such a lease runs one `flash`, `reset` or `power` at a time, so call them one after another: one sent meanwhile, also for another board, fails with `board_busy_operation`, whose message names the board and what runs on it. The selector, capture options, and every answer have the same fields as the HTTP API ([the API](api-user.md)), and each tool's description and input schema in `tools/list` say the same as this table; `maxBytes` of a capture is the tools' own. The list has no output schemas, which would be most of it: a tool's answer is JSON whose fields are named as in the API.
 
 ## Keep the lease alive
 

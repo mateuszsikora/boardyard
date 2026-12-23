@@ -131,8 +131,8 @@ export const ERRORS = {
     status: 409,
     exit: "board_error",
     retryable: true,
-    message: "Another operation is running on the board.",
-    hint: "Wait for lease.operation.finished, then try again.",
+    message: "Another operation is running, and a lease runs one operation at a time.",
+    hint: "Run the operations of a lease one after another, or try again when the running one ends; to run them on several boards at the same time, lease each board separately.",
   },
   tunnel_in_use: {
     status: 409,

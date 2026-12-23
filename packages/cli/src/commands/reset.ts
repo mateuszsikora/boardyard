@@ -21,7 +21,8 @@ Reset the leased board; with --bootloader, into its bootloader (download mode). 
 output from the reset on is printed (--json: the reset result with the capture).
 
   --bootloader        Reset into the bootloader instead of running the firmware.
-  --board BOARD_ID    The board of a lease that holds several.
+  --board BOARD_ID    The board of a lease that holds several. A lease runs one flash, reset or power
+                      action at a time, so reset its boards one after another.
 
 ${CAPTURE_HELP}`;
 

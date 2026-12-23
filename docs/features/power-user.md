@@ -13,7 +13,7 @@ A board with `capabilities.power` supports `off`, `on`, and `cycle`. A cycle cut
 
 An explicit `off` keeps the lease and its idle timer running. Send `on` to resume. If the lease expires first, the server restores power to the slot.
 
-If a reset through the tunnel already owns the board, the power request returns `board_busy_operation` and the lease stays active. On a board with multiple USB connections, `on` restores the slot selected by `off` even if another interface has become preferred. After a server restart during a cycle, the server checks the board in the original slot before resuming the lease.
+If a reset through the tunnel already owns the board, the power request returns `board_busy_operation` (`A reset of <board> through its tunnel is running, and a board runs one operation at a time.`) and the lease stays active. On a board with multiple USB connections, `on` restores the slot selected by `off` even if another interface has become preferred. After a server restart during a cycle, the server checks the board in the original slot before resuming the lease.
 
 On a two-cable board, `slot` shows the preferred serial connection. While one port is switched off, the board’s `power` state and power capabilities still describe that powered-off port. If firmware returns through USB CDC under a new device name, the server verifies the chip before resuming the tunnel.
 

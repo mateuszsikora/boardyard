@@ -38,7 +38,7 @@ export function registerPowerRoute(app: OpenAPIHono<AppEnv>, services: () => Ser
     const boardId = request.board ?? (lease.items.length === 1 ? lease.items[0]?.boardId : undefined);
     if (!boardId) throw new BoardyardError("board_required");
     if (!lease.items.some((item) => item.boardId === boardId)) throw new BoardyardError("board_not_in_lease");
-    if (lease.state !== "active") throw new BoardyardError("board_busy_operation");
+    if (lease.state !== "active") throw engine.busyError(leaseId);
     const target = repo.db
       .select()
       .from(board)

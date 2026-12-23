@@ -291,16 +291,19 @@ export function imageParts(image: LocalImage): ImagePart[] {
   return image.kind === "bin" ? [{ offset: image.offset, name: image.name, data: image.data }] : image.parts;
 }
 
-/** The multipart body of `POST /leases/:id/flash` for `image`, with the text fields `fields`. */
+/**
+ * The multipart body of `POST /leases/:id/flash` for `image`, with the text fields `fields` first: the server then
+ * knows the board while the files still arrive, and can name it to an operation it refuses meanwhile.
+ */
 export function imageForm(image: LocalImage, fields: Record<string, string>): FormData {
   const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
   if (image.kind === "bin") {
     form.append(FLASH_IMAGE_FIELD, new Blob([image.data]), image.name);
     form.append("offset", hex(image.offset));
   } else {
     for (const [name, data] of image.files) form.append(FLASH_FILES_FIELD, new Blob([data]), name);
   }
-  for (const [name, value] of Object.entries(fields)) form.append(name, value);
   return form;
 }
 

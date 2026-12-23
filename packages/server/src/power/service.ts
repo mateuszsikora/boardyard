@@ -15,6 +15,7 @@ import { board, boardHealth, lease, leaseItem, operation, slot } from "../db/sch
 import { DriverError, withDeadline } from "../drivers/contract.ts";
 import { POWER_CYCLE_FAILED } from "../events/notifications.ts";
 import type { LeaseEngine } from "../leases/engine.ts";
+import { busyError, type OccupationKind } from "../leases/occupation.ts";
 import { consoleLogger, type Logger } from "../log.ts";
 import { type CapturePort, recordWindow } from "../serial/capture.ts";
 import { backendFor, type PowerSlot, unreachablePower } from "./backend.ts";
@@ -55,7 +56,8 @@ function delay(clock: Clock, ms: number, signal: AbortSignal): Promise<void> {
 export class PowerService {
   readonly #engine: LeaseEngine;
   readonly #hardware: PowerHardware;
-  readonly #reserved = new Set<string>();
+  /** The boards with an operation on them, by what it is. */
+  readonly #reserved = new Map<string, OccupationKind>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #stopping = new AbortController();
   /** The hub port switch of `uhubctl` slots; uhubctl itself unless a test passes another. */
@@ -107,8 +109,8 @@ export class PowerService {
     return backend.emulated ? "emulated" : "real";
   }
 
-  async withBoard<T>(boardId: string, run: () => Promise<T>) {
-    const release = this.#reserve(boardId);
+  async withBoard<T>(boardId: string, kind: OccupationKind, run: () => Promise<T>) {
+    const release = this.#reserve(boardId, kind);
     try {
       return await run();
     } finally {
@@ -117,9 +119,10 @@ export class PowerService {
   }
 
   /** Reserves the board for one operation, or throws `board_busy_operation`; the returned function releases it. */
-  #reserve(boardId: string): () => void {
-    if (this.#reserved.has(boardId)) throw new BoardyardError("board_busy_operation");
-    this.#reserved.add(boardId);
+  #reserve(boardId: string, kind: OccupationKind): () => void {
+    const running = this.#reserved.get(boardId);
+    if (running !== undefined) throw busyError({ kind: running, boardId });
+    this.#reserved.set(boardId, kind);
     let released = false;
     return () => {
       if (released) return;
@@ -158,7 +161,7 @@ export class PowerService {
       .all();
     for (const item of pending) {
       this.#track(
-        this.withBoard(item.board.id, () =>
+        this.withBoard(item.board.id, "power", () =>
           this.#apply(
             item.lease.id,
             item.board.id,
@@ -274,7 +277,7 @@ export class PowerService {
       return this.#track(this.#applyAndCapture(leaseId, boardId, port, action, expected, capture));
     }
     return this.#track(
-      this.withBoard(boardId, async () => {
+      this.withBoard(boardId, "power", async () => {
         const logCursor = this.#hardware.cursor(leaseId, boardId);
         return { ...(await this.#apply(leaseId, boardId, port, action, expected)), logCursor, capture: null };
       }),
@@ -297,7 +300,7 @@ export class PowerService {
     capture: CaptureSettings,
   ): Promise<PowerResult> {
     const engine = this.#engine;
-    const release = this.#reserve(boardId);
+    const release = this.#reserve(boardId, "power");
     let finishActivity = () => {};
     let unlisten = () => {};
     let done: Omit<PowerResult, "logCursor" | "capture"> | undefined;
@@ -313,7 +316,7 @@ export class PowerService {
         if (event.leaseId === leaseId) ended.abort();
       });
       const signal = AbortSignal.any([ended.signal, this.#stopping.signal]);
-      finishActivity = engine.beginBoardActivity(leaseId, "busy");
+      finishActivity = engine.beginBoardActivity(leaseId, "busy", { kind: "power_capture", boardId });
       const from = await recordWindow({
         port: logical,
         clock: engine.scheduler.clock,
@@ -410,7 +413,7 @@ export class PowerService {
       if (ended.leaseId === leaseId) lifetime.abort();
     });
     const item = and(eq(leaseItem.leaseId, leaseId), eq(leaseItem.boardId, boardId));
-    const finishActivity = engine.beginBoardActivity(leaseId, "power_cycling");
+    const finishActivity = engine.beginBoardActivity(leaseId, "power_cycling", { kind: "power", boardId });
     engine.setBoardStatus(boardId, "power_cycling");
     scheduler.run("startPower", (ctx) => {
       ctx.tx.update(leaseItem).set({ powerSlotId: port.id, powerRestorePending: true }).where(item).run();

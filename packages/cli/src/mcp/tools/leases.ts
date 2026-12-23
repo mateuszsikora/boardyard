@@ -79,7 +79,7 @@ export const MyLeasesSchema = z.object({
   ),
 });
 
-const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one board per entry of \`items\`, all at once (address them with \`board\` in the per-board tools then).
+const ACQUIRE = `Lease a board of the farm that matches \`selector\`, or one board per entry of \`items\`, all at once (address them with \`board\` in the per-board tools then; a lease runs one flash, reset or power action at a time, so take boards that need them in parallel in separate leases).
 
 Build your firmware BEFORE you acquire: a lease ends after \`idleTimeout\` seconds without activity, that is a call that names it or bytes through its tunnel while a tool is connected (${IDLE_TIMEOUT.default} by default, ${IDLE_TIMEOUT.min} to ${IDLE_TIMEOUT.max}, i.e. up to 30 minutes), and this MCP server never renews a lease in the background. Request an idleTimeout that fits your edit-build-flash loop, and call \`renew\` before a long build.
 

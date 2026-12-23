@@ -104,7 +104,11 @@ Status: decided (#14)
 
 Flash, reset and power actions refuse to start while the lease is not `active`, so an operation on one board of a multi-board lease (plan KTD22) answers `board_busy_operation` to an operation on another. The `busy` and `power_cycling` states belong to the lease: they freeze its idle deadline and make `acceptsTunnelInput` false for all of its tunnels, which is what keeps a tunnel from writing to a board the server is flashing. Running operations per board would need that state, and the tunnel gate, per lease item first.
 
+The refusal names the operation and the board it runs on (#215), because an agent that flashes two boards of a lease in parallel otherwise takes its own board for stuck. What occupies the lease is kept in memory with its activities (`Occupation`, `packages/server/src/leases/occupation.ts`).
+
 **Rejected:** one operation per board now, because the tunnel of a board under flash would then keep only the per-board reservation between it and the board, and multi-item leases only become usable end to end in plan U32, which can revisit this with the per-item state.
+
+**Rejected:** reading it from the `operation` rows, because a tunnel reset, the capture after a power action, an upload still arriving and a board away from USB have no running row.
 
 ## An unreachable board's hint depends on its interface
 

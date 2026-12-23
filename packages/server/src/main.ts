@@ -504,7 +504,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
         );
       },
       read: (read) => serial.read(read),
-      reserve: (boardId, run) => powerService.withBoard(boardId, run),
+      reserve: (boardId, kind, run) => powerService.withBoard(boardId, kind, run),
     });
     // A reset the tunnel recognised on a UART bridge runs the driver's line sequence on the open port, as
     // `POST /leases/:id/reset` does: the port keeps the agent's writes and the ROM's answers, where an esptool run
@@ -521,7 +521,7 @@ export async function startServer(config: Config, options: StartOptions = {}): P
       port: serial.readyPort.bind(serial),
       leaseSignal: serial.leaseSignal.bind(serial),
       reset: (id: string, boardId: string, kind: ResetKind) =>
-        powerService.withBoard(boardId, () => tunnelReset(id, boardId, kind)),
+        powerService.withBoard(boardId, "tunnel_reset", () => tunnelReset(id, boardId, kind)),
     };
     // Post-lease cleanup (plan U15). A simulated board is reached through its simulator's driver port and
     // console; a USB board through the registry's interfaces.

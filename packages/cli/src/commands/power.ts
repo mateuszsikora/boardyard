@@ -13,7 +13,8 @@ resets the board through RTS instead, and the result says so (emulated). With --
 board's output from the start of the action on is printed, with no monitor to start and stop (--json: the power
 result with the capture).
 
-  --board BOARD_ID    The board of a lease that holds several.
+  --board BOARD_ID    The board of a lease that holds several. A lease runs one flash, reset or power
+                      action at a time, so switch its boards one after another.
 
 ${captureHelp("the power action", false)}
 The capture's duration counts from the start of the action, so it includes the time the power is off (2 s on

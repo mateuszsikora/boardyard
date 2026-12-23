@@ -132,7 +132,12 @@ it("cuts power for two seconds and checks the returning board in the same slot",
   const result = t.power("cycle");
   await eventually(() => t.state() === "off");
   expect(t.lease()).toMatchObject({ state: "power_cycling", idleExpiresAt: null });
-  expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  expect(await (await t.power("cycle")).json()).toMatchObject({
+    error: {
+      code: "board_busy_operation",
+      message: `A power action on ${t.board.id} is running, and a lease runs one operation at a time.`,
+    },
+  });
   ws.send(Buffer.from("during"));
   // The pong fences the preceding data frame while power is still off.
   const pong = once(ws, "pong");
@@ -192,7 +197,12 @@ it("captures the boot after a cycle on a switched slot, from before the power go
     t.clock.advance(100);
     return t.lease()?.state === "busy";
   });
-  expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  expect(await (await t.power("cycle")).json()).toMatchObject({
+    error: {
+      code: "board_busy_operation",
+      message: `The capture of a power action on ${t.board.id} is still recording, and a lease runs one operation at a time.`,
+    },
+  });
   await eventually(() => t.server.recordings.port(t.id, t.board.id)?.state === "open");
   t.transports.emit("/dev/ttyUSB0", `${BOOT}\r\nentry 0x40080000\r\n`);
   // The pattern watch and the baud rate survive the power cut and the reopens of the port.
@@ -305,7 +315,11 @@ it("refuses an emulated cycle while the board's USB device is away, and keeps th
   t.unplug();
   await eventually(() => t.lease()?.state === "reenumerating");
   expect(await (await t.power("cycle")).json()).toMatchObject({
-    error: { code: "board_busy_operation", retryable: true },
+    error: {
+      code: "board_busy_operation",
+      retryable: true,
+      message: `The USB device of ${t.board.id} has left and not come back yet, and no operation of the lease starts until it does.`,
+    },
   });
   t.plug();
   await eventually(() => t.lease()?.state === "active");
@@ -555,7 +569,12 @@ it("refuses a cycle while the RFC2217 bootloader reset owns the board", async ()
     for (const v of [11, 8, 12, 9]) ws.send(Buffer.from([255, 250, 44, 5, v, 255, 240]));
     // The UART sequence runs on the open port and waits its first step on the fake clock.
     await eventually(() => t.transports.calls.some((call) => call.op === "lines"));
-    expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+    expect(await (await t.power("cycle")).json()).toMatchObject({
+      error: {
+        code: "board_busy_operation",
+        message: `A reset of ${t.board.id} through its tunnel is running, and a board runs one operation at a time.`,
+      },
+    });
     expect(t.lease()?.state).toBe("active");
     expect(t.driver.callsOf("enterBootloader")).toHaveLength(0);
   } finally {
@@ -572,7 +591,12 @@ it("refuses a cycle while the RFC2217 reset through esptool owns a USB-Serial/JT
   try {
     for (const v of [11, 8, 12, 9]) ws.send(Buffer.from([255, 250, 44, 5, v, 255, 240]));
     await eventually(() => reset.mock.calls.length > 0);
-    expect(await (await t.power("cycle")).json()).toMatchObject({ error: { code: "board_busy_operation" } });
+    expect(await (await t.power("cycle")).json()).toMatchObject({
+      error: {
+        code: "board_busy_operation",
+        message: `A reset of ${t.board.id} through its tunnel is running, and a board runs one operation at a time.`,
+      },
+    });
     expect(t.lease()?.state).toBe("active");
   } finally {
     gate.resolve();

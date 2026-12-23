@@ -137,11 +137,13 @@ async function readImageFile(path: string, unreadable: (cause: Error) => string)
     if ((await stat(path)).isFile()) return await readFile(path);
     // Not a stream, which reads ahead: a read that waits for a silent pipe would keep `by` from exiting.
     const file = await open(path);
+    const buffer = Buffer.alloc(PIPE_READ_BYTES);
     try {
       while (size <= MAX_FLASH_IMAGE_BYTES) {
-        const { buffer, bytesRead } = await file.read(Buffer.alloc(PIPE_READ_BYTES), 0, PIPE_READ_BYTES, null);
+        const { bytesRead } = await file.read(buffer, 0, PIPE_READ_BYTES, null);
         if (bytesRead === 0) break;
-        chunks.push(buffer.subarray(0, bytesRead));
+        // A copy: the next read overwrites the buffer, and a slow pipe gives far less than a full one at a time.
+        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
         size += bytesRead;
       }
     } finally {

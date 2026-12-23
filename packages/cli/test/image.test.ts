@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createWriteStream, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -266,6 +267,16 @@ describe("the size limit", () => {
       expect(refused).toMatchObject({ status: "rejected", reason: tooLarge(LIMIT + 1) });
     },
   );
+
+  it.skipIf(process.platform === "win32")("reads an image from a pipe byte for byte", async () => {
+    const pipe = join(dir, "bytes");
+    execFileSync("mkfifo", [pipe]);
+    // Several reads long, each with bytes of its own.
+    const data = randomBytes(300_000);
+    const [image] = await Promise.all([loadImageWithParts(dir, "bytes", "0x0", []), writeFile(pipe, data)]);
+    if (image.kind !== "bin") throw new Error("expected a .bin");
+    expect(data.equals(image.data)).toBe(true);
+  });
 
   it.skipIf(process.platform === "win32")("stops reading IMAGE, a part or a build file that never ends", async () => {
     const endless = { code: "payload_too_large", details: { limit: LIMIT } };

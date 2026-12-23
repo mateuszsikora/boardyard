@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createWriteStream, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_FLASH_IMAGE_BYTES } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import {
@@ -280,6 +282,36 @@ describe("the size limit", () => {
     writeFileSync(join(build, "flasher_args.json"), JSON.stringify({ flash_files: { "0x10000": "app.bin" } }));
     await expect(loadImageWithParts(dir, "endless", undefined, [])).rejects.toMatchObject(endless);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "exits after refusing a pipe that passes the limit and stays open",
+    async () => {
+      const pipe = join(dir, "open");
+      execFileSync("mkfifo", [pipe]);
+      const script = `import { loadImageWithParts } from ${JSON.stringify(new URL("../src/image.ts", import.meta.url).href)};
+      await loadImageWithParts("/", ${JSON.stringify(pipe)}, "0x0", []).catch((error) => console.log(error.code));`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      let printed = "";
+      child.stdout.on("data", (chunk) => {
+        printed += chunk;
+      });
+      const exited = once(child, "close");
+      // Never ended: a read still pending in the child would keep it from exiting.
+      const writer = createWriteStream(pipe);
+      writer.on("error", () => {});
+      try {
+        writer.write(new Uint8Array(LIMIT + 1));
+        expect(await Promise.race([exited, sleep(10_000, "still running")])).toEqual([0, null]);
+        expect(printed).toBe("payload_too_large\n");
+      } finally {
+        writer.destroy();
+        child.kill("SIGKILL");
+      }
+    },
+    15_000,
+  );
 });
 
 describe("partition tables", () => {

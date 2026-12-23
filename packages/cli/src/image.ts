@@ -5,8 +5,7 @@
 // the agent's image itself writes there) puts them back as they were after the first flash. Documented in
 // docs/features/cli-technical.md.
 
-import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -123,6 +122,9 @@ async function bytesOnDisk(paths: readonly string[]): Promise<number> {
   return sizes.reduce((sum, size) => sum + size, 0);
 }
 
+/** How much of a pipe or device is read at a time. */
+const PIPE_READ_BYTES = 64 * 1024;
+
 /**
  * Reads one file of an image; `unreadable` makes the usage error of one that cannot be read. A pipe or a device has no
  * size before it is read and may never end, so reading it stops with `payload_too_large` once it alone is over
@@ -133,11 +135,17 @@ async function readImageFile(path: string, unreadable: (cause: Error) => string)
   let size = 0;
   try {
     if ((await stat(path)).isFile()) return await readFile(path);
-    // Leaving the loop closes the stream.
-    for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
-      chunks.push(chunk);
-      size += chunk.length;
-      if (size > MAX_FLASH_IMAGE_BYTES) break;
+    // Not a stream, which reads ahead: a read that waits for a silent pipe would keep `by` from exiting.
+    const file = await open(path);
+    try {
+      while (size <= MAX_FLASH_IMAGE_BYTES) {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(PIPE_READ_BYTES), 0, PIPE_READ_BYTES, null);
+        if (bytesRead === 0) break;
+        chunks.push(buffer.subarray(0, bytesRead));
+        size += bytesRead;
+      }
+    } finally {
+      await file.close();
     }
   } catch (error) {
     throw usage(unreadable(error as Error));

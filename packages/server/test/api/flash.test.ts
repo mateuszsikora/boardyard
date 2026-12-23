@@ -281,7 +281,12 @@ it("answers board_busy_operation to a second operation while a flash runs, and d
   ]) {
     const response = await second;
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: { code: "board_busy_operation" } });
+    expect(await response.json()).toMatchObject({
+      error: {
+        code: "board_busy_operation",
+        message: `A flash of ${t.boardId} is running, and a lease runs one operation at a time.`,
+      },
+    });
   }
   expect(t.server.engine.acceptsTunnelInput(t.id)).toBe(false);
   release();
@@ -309,7 +314,12 @@ it("refuses a second upload to the same lease while the first is still arriving,
   await eventually(() => uploads().length === 1);
   const second = await t.flash(binForm({ offset: "0x10000" }));
   expect(second.status).toBe(409);
-  expect(await second.json()).toMatchObject({ error: { code: "board_busy_operation" } });
+  expect(await second.json()).toMatchObject({
+    error: {
+      code: "board_busy_operation",
+      message: `A flash of ${t.boardId} is running, and a lease runs one operation at a time.`,
+    },
+  });
   first.end(
     '--x\r\nContent-Disposition: form-data; name="image"; filename="app.bin"\r\n\r\n' +
       "\xe9".repeat(64) +

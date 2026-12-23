@@ -8,6 +8,7 @@ import {
   DEFAULT_APP_OFFSET,
   defaultOffset,
   describeImage,
+  imageForm,
   loadImage,
   loadImageWithParts,
   parsePartitionTable,
@@ -205,4 +206,9 @@ describe("partition tables", () => {
     const args = JSON.parse(Buffer.from(image.files.get("flasher_args.json") ?? []).toString());
     expect(Object.keys(args.flash_files)).toEqual(["0x9000", "0xf000", "0x110000"]);
   });
+});
+
+it("puts the text fields of a flash before its files, so the server knows the board while they arrive", () => {
+  const bin = { kind: "bin", name: "app.bin", offset: 0x10000, data: appImage() } as const;
+  expect([...imageForm(bin, { board: "c6-a1b2c3" }).keys()]).toEqual(["board", "image", "offset"]);
 });

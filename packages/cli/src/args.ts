@@ -8,6 +8,7 @@ import {
   BoardyardError,
   CAPTURE_RULES,
   captureShape,
+  durationText,
   espChipName,
   IDLE_TIMEOUT,
   LeaseRequestSchema,
@@ -131,13 +132,6 @@ export function durationFlag(flag: string, text: string): number {
   return seconds;
 }
 
-/** A whole number of seconds as a duration flag takes it: `10s`, `30m`, `2h`. */
-function durationText(seconds: number): string {
-  if (seconds > 0 && seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds > 0 && seconds % 60 === 0) return `${seconds / 60}m`;
-  return `${seconds}s`;
-}
-
 /**
  * The `--idle-timeout` of a lease in seconds; usage error naming its bounds as durations when it is outside them, and
  * for a longer one what to do instead, which depends on whether the lease is a `long` one already.
@@ -226,7 +220,9 @@ export const ITEM_HELP = `Several boards in one lease (instead of the selector f
                             pairs separated by commas: chip, family, tag (repeat for several),
                             interface, board, and allow-efuse-writable (no value). For example
                             --item chip=esp32c6 --item chip=esp32c6,tag=psram. The boards are
-                            granted all at once or not at all; at most ${MAX_LEASE_ITEMS}.
+                            granted all at once or not at all; at most ${MAX_LEASE_ITEMS}. The lease runs one flash,
+                            reset or power action at a time, whichever board it is for: take boards
+                            that need them at the same time in separate leases.
 `;
 
 const SELECTOR_FLAG_NAMES = {

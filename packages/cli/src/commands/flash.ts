@@ -27,7 +27,8 @@ the reset on is printed (--json: the flash result with the capture).
   --part OFFSET=FILE  Also write the .bin FILE at OFFSET; repeat for each file. With --part alone, IMAGE may be
                       left out: --part 0x0=bootloader.bin --part 0x8000=partition-table.bin --part 0x10000=app.bin.
                       Only the files are uploaded, never the erased flash between them.
-  --board BOARD_ID    The board of a lease that holds several.
+  --board BOARD_ID    The board of a lease that holds several. A lease runs one flash, reset or power action at a
+                      time, so flash its boards one after another.
 
 ${CAPTURE_HELP}`;
 

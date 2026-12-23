@@ -1165,7 +1165,9 @@ export class BoardRegistry implements BoardPresence {
       return;
     }
     const leaseId = active?.id ?? null;
-    const activity = leaseId ? { finishActivity: this.#engine.beginBoardActivity(leaseId, "reenumerating") } : {};
+    const activity = leaseId
+      ? { finishActivity: this.#engine.beginBoardActivity(leaseId, "reenumerating", { kind: "away", boardId }) }
+      : {};
     this.#openWindow({ slot: device.slot, device, owner: { kind: "board", boardId }, leaseId, ...activity }, () =>
       this.#interfaceGone(boardId, device, "board_removed"),
     );

@@ -8,6 +8,7 @@ import {
   CAPABILITY_NAMES,
   captureSettings,
   DEFAULT_LEASE_LIST,
+  durationText,
   EVENT_TYPES,
   EventListQuerySchema,
   EventListSchema,
@@ -693,4 +694,16 @@ describe("LeaseSettingsUpdateSchema", () => {
       expect(update.safeParse(body).success, JSON.stringify(body)).toBe(false);
     }
   });
+});
+
+it("writes a duration in the largest unit that divides it", () => {
+  expect([0, 10, 90, 1800, 7200, 129_600, 604_800].map(durationText)).toEqual([
+    "0s",
+    "10s",
+    "90s",
+    "30m",
+    "2h",
+    "36h",
+    "7d",
+  ]);
 });

@@ -2,7 +2,7 @@
 // hold. Pure functions over board snapshots, used by the engine for requests, renewals and queue passes. Documented
 // in docs/features/leases-technical.md.
 
-import { BoardyardError, type Selector } from "@boardyard/shared";
+import { BoardyardError, durationText, type Selector } from "@boardyard/shared";
 import { type CandidateBoard, comparePreference, type Fits } from "./allocator.ts";
 
 /**
@@ -20,7 +20,7 @@ export function checkUntil(
   const latest = new Date(options.start.getTime() + options.maxSeconds * 1000);
   if (until.getTime() > latest.getTime()) {
     throw refuse(
-      `until may be at most ${options.maxSeconds} s (longLeaseMaxDuration) after the lease started: ${latest.toISOString()} at the latest.`,
+      `until may be at most ${durationText(options.maxSeconds)} after the lease started: ${latest.toISOString()} at the latest.`,
     );
   }
   if (options.tokenExpiresAt !== null && until.getTime() > options.tokenExpiresAt.getTime()) {

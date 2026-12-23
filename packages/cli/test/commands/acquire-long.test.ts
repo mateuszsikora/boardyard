@@ -132,7 +132,7 @@ describe("by acquire --until", () => {
     expect(result.code).toBe(2);
     const { error } = ErrorBodySchema.parse(JSON.parse(result.stdout));
     expect(error.code).toBe("invalid_request");
-    expect(error.message).toContain("until may be at most 604800 s (longLeaseMaxDuration) after the lease started");
+    expect(error.message).toContain("until may be at most 7d after the lease started: ");
     expect(error.details).toMatchObject({ field: "until" });
     expect(await farm.leasesOf("alice")).toEqual([]);
   });

@@ -77,7 +77,10 @@ describe("by boards", () => {
     expect((await by(farm, ["boards", "--color"])).code).toBe(2);
     const unknown = await by(farm, ["frobnicate"]);
     expect(unknown.code).toBe(2);
-    expect(unknown.stderr).toContain("Unknown command: frobnicate.");
+    expect(unknown.stderr).toContain("by: Unknown command: frobnicate.\n");
+    const typo = await by(farm, ["flsh"]);
+    expect(typo.code).toBe(2);
+    expect(typo.stderr).toContain("by: Unknown command: flsh. Did you mean flash?\n");
   });
 });
 

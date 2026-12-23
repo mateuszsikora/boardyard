@@ -43,6 +43,7 @@ import {
 import { type CleanupAborted, type CleanupHandler, type CleanupOutcome, resetOnlyCleanup } from "./cleanup.ts";
 import { activeLeaseOn, decideHold, HOLD_DETAIL } from "./hold.ts";
 import { assignUnderCap, checkUntil, hasRoom, longLeaseLimitError, longLeaseRoom, takeRoom } from "./long.ts";
+import { busyError, type Occupation } from "./occupation.ts";
 import { type CommandContext, Scheduler } from "./scheduler.ts";
 import { type LeaseSettings, readLeaseSettings } from "./settings.ts";
 import {
@@ -166,7 +167,8 @@ export type LeaseEngineOptions = {
 const explicitLeaseState = Symbol("explicit lease state");
 
 type LeaseRuntime = {
-  activities: Map<symbol, RuntimeLeaseState>;
+  /** The state each running activity asks for, and what it is; null for an explicit `setLeaseState`. */
+  activities: Map<symbol, { state: RuntimeLeaseState; occupation: Occupation | null }>;
   state: RuntimeLeaseState;
   idleTimeoutMs: number | null;
   /**
@@ -831,23 +833,37 @@ export class LeaseEngine {
    * board), and the caller then only stops. Throws `not_found` for an unknown ID.
    */
   setLeaseState(leaseId: string, state: RuntimeLeaseState): boolean {
-    return this.#setActivity(leaseId, explicitLeaseState, state);
+    return this.#setActivity(leaseId, explicitLeaseState, state, null);
   }
 
   /**
    * Puts the lease into `state` for one board activity (a power action, a re-enumeration, a flash or reset, plan
    * U13); the returned function ends it. Completing one activity releases only its contribution to the shared
-   * lease state: the lease stays `busy` while another activity is still `busy`.
+   * lease state: the lease stays `busy` while another activity is still `busy`. `occupation` says what the activity
+   * is, for the error that refuses another operation meanwhile (`busyError`).
    */
-  beginBoardActivity(leaseId: string, state: "power_cycling" | "reenumerating" | "busy"): () => void {
+  beginBoardActivity(
+    leaseId: string,
+    state: "power_cycling" | "reenumerating" | "busy",
+    occupation: Occupation,
+  ): () => void {
     const key = Symbol(state);
-    this.#setActivity(leaseId, key, state);
+    this.#setActivity(leaseId, key, state, occupation);
     return () => {
-      if (!this.#stopped && this.#leases.get(leaseId)?.activities.has(key)) this.#setActivity(leaseId, key, "active");
+      if (!this.#stopped && this.#leases.get(leaseId)?.activities.has(key)) {
+        this.#setActivity(leaseId, key, "active", null);
+      }
     };
   }
 
-  #setActivity(leaseId: string, key: symbol, requested: RuntimeLeaseState): boolean {
+  /** The `board_busy_operation` that refuses an operation on a lease that is not `active`, naming what runs on it. */
+  busyError(leaseId: string): BoardyardError {
+    const runtime = this.#leases.get(leaseId);
+    const running = [...(runtime?.activities.values() ?? [])].find((activity) => activity.state === runtime?.state);
+    return busyError(running?.occupation ?? null);
+  }
+
+  #setActivity(leaseId: string, key: symbol, requested: RuntimeLeaseState, occupation: Occupation | null): boolean {
     this.#assertRunning();
     const runtime = this.#leases.get(leaseId);
     if (runtime === undefined) {
@@ -858,8 +874,8 @@ export class LeaseEngine {
     }
     const activities = new Map(runtime.activities);
     if (requested === "active") activities.delete(key);
-    else activities.set(key, requested);
-    const states = new Set(activities.values());
+    else activities.set(key, { state: requested, occupation });
+    const states = new Set([...activities.values()].map((activity) => activity.state));
     const state =
       (["power_cycling", "busy", "reenumerating"] as const).find((candidate) => states.has(candidate)) ?? "active";
     const wasFrozen = FROZEN.has(runtime.state);

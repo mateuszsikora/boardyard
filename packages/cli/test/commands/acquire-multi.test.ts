@@ -1,7 +1,9 @@
-import { LeaseSchema } from "@boardyard/shared";
+import { request as httpRequest } from "node:http";
+import { type Lease, LeaseSchema } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { itemSelector } from "../../src/args.ts";
-import { by, DEFAULT_BOARDS, eventually, requestsTo, startFarm } from "../helpers.ts";
+import { by, DEFAULT_BOARDS, eventually, type Farm, requestsTo, startFarm } from "../helpers.ts";
+import { appFile } from "../images.ts";
 import { PyClient } from "../tunnel/py-client.ts";
 
 /** Two ESP32-C6 boards and one ESP32. */
@@ -20,6 +22,11 @@ const portIn = (stderr: string): number | undefined => {
 function leaseRequestBody(result: Awaited<ReturnType<typeof by>>): unknown {
   const [request] = requestsTo(result, "POST", "/api/v1/leases");
   return JSON.parse(String(request?.body));
+}
+
+async function leaseTwoC6(farm: Farm): Promise<Lease> {
+  const result = await by(farm, ["acquire", "--item", "chip=esp32c6", "--item", "chip=esp32c6", "--json"]);
+  return LeaseSchema.parse(JSON.parse(result.stdout));
 }
 
 describe("by acquire --item", () => {
@@ -61,6 +68,54 @@ describe("by acquire --item", () => {
     await farm.api("DELETE", `/leases/${lease.id}`, "alice");
     const ended = await Promise.all(tunnels.map((tunnel) => tunnel.done));
     expect(ended.map((attached) => attached.code)).toEqual([5, 5]);
+  });
+
+  it("names the board and the operation that keep another board of the lease from an operation", async () => {
+    const farm = await startFarm(TWO_C6);
+    const lease = await leaseTwoC6(farm);
+    const [first = "", second = ""] = lease.items.map((item) => item.board.id);
+    const release = farm.driver.holdNext("flash");
+    const flash = by(farm, ["flash", lease.id, appFile(), "--board", first]);
+    await eventually(() => farm.driver.callsOf("flash").length === 1);
+    for (const args of [
+      ["flash", lease.id, appFile(), "--board", second],
+      ["reset", lease.id, "--board", second],
+      ["power", lease.id, "cycle", "--board", second],
+    ]) {
+      const refused = await by(farm, args);
+      expect(refused.code).toBe(6);
+      expect(refused.stderr).toContain(
+        `by: A flash of ${first} is running, and a lease runs one operation at a time.\nhint: Run the operations of a lease one after another, `,
+      );
+    }
+    release();
+    expect((await flash).code).toBe(0);
+    expect((await by(farm, ["reset", lease.id, "--board", second])).code).toBe(0);
+  });
+
+  it("names the board of a flash whose image is still arriving", async () => {
+    const farm = await startFarm(TWO_C6);
+    const lease = await leaseTwoC6(farm);
+    const [first = "", second = ""] = lease.items.map((item) => item.board.id);
+    const upload = httpRequest(new URL(`${farm.server.url}/api/v1/leases/${lease.id}/flash`), {
+      method: "POST",
+      headers: { authorization: "Bearer alice", "content-type": "multipart/form-data; boundary=x" },
+    });
+    upload.on("error", () => {});
+    // `by` sends its fields before the files (imageForm), so the server knows the board from here on.
+    upload.write(
+      `--x\r\nContent-Disposition: form-data; name="board"\r\n\r\n${first}\r\n--x\r\nContent-Disposition: form-data; name="image"; filename="app.bin"\r\n\r\n`,
+    );
+    try {
+      let refused = await by(farm, ["flash", lease.id, appFile(), "--board", second]);
+      for (let tries = 0; tries < 50 && !refused.stderr.includes(first); tries++) {
+        refused = await by(farm, ["flash", lease.id, appFile(), "--board", second]);
+      }
+      expect(refused.code).toBe(6);
+      expect(refused.stderr).toContain(`by: A flash of ${first} is running, and a lease runs one operation at a time.`);
+    } finally {
+      upload.destroy();
+    }
   });
 
   it("sends one --item as a plain selector, and prints only the lease ID on stdout", async () => {

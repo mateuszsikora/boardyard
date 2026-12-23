@@ -44,6 +44,7 @@ import {
 } from "./context.ts";
 import { downgrades, newChallenge, ownFileToken, provenFarm } from "./farm.ts";
 import { describeError, type Io, Output } from "./output.ts";
+import { closest } from "./suggest.ts";
 import { NO_TERMINAL, processTerminal } from "./terminal.ts";
 
 /** This client's version: the `version` of packages/cli/package.json, one version for the repository. */
@@ -141,9 +142,14 @@ export async function main(args: readonly string[], io: MainIo): Promise<number>
   // `by mcp` owns stdout for the protocol, so nothing of its own may go there, an error body neither.
   const out = new Output(io, command !== mcpCommand && flags(rest).includes("--json"));
   if (command === undefined) {
+    const near = closest(
+      name,
+      COMMANDS.map((each) => each.name),
+    );
+    const suggestion = near.length === 0 ? "" : ` Did you mean ${near.join(" or ")}?`;
     out.error(
       new BoardyardError("invalid_request", {
-        message: `Unknown command: ${name}.`,
+        message: `Unknown command: ${name}.${suggestion}`,
         hint: "Run by --help to list the commands.",
       }),
     );

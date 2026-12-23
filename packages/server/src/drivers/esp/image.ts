@@ -47,7 +47,7 @@ const ESP_IMAGE_CHIP_ID_OFFSET = 12;
 const BOOTLOADER_OFFSETS = [0x0, 0x1000, 0x2000];
 /** The partition types whose contents the board's own chip runs or reads at boot: app, bootloader, partition table. */
 const BOOT_PARTITION_TYPES = [0x00, 0x02, 0x03];
-/** Where ESP-IDF puts the application by default; a file further on may be meant for a data partition. */
+/** Where ESP-IDF puts the application by default. */
 const DEFAULT_APP_OFFSET = 0x10000;
 /** The chip each `chip_id` stands for, as `ImagePolicy.chip` names it: esptool's `IMAGE_CHIP_ID` of every target. */
 const ESP_IMAGE_CHIPS: ReadonlyMap<number, string> = new Map([
@@ -282,7 +282,9 @@ function checkChip(parts: Part[], buildChip: string | null, boardChip: string): 
   const hint = mixed
     ? `The image mixes builds for ${chips.join(" and ")}: build all of it for ${boardChip} (idf.py set-target ${boardChip}).`
     : `Build for ${boardChip} (idf.py set-target ${boardChip}), or lease an ${chip} board for this build.`;
-  const maybeStored = partitions === null && wrong !== undefined && wrong.offset > DEFAULT_APP_OFFSET;
+  // At the offset of a bootloader or the default one of the application, a file is that and not meant for storage.
+  const maybeStored =
+    partitions === null && wrong !== undefined && ![...BOOTLOADER_OFFSETS, DEFAULT_APP_OFFSET].includes(wrong.offset);
   throw new BoardyardError("invalid_request", {
     message:
       mixed && wrong !== undefined

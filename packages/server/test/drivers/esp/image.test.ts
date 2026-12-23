@@ -276,7 +276,11 @@ describe("the chip in the header of an ESP image", () => {
         `Build for esp32p4 (idf.py set-target esp32p4), or lease an esp32c6 board for this build. ${stored}, e.g. --part 0x8000=partition-table.bin (parts of the MCP tool flash).`,
       );
       expect(rejection(() => flash([boot, main, slave])).hint).toContain(stored);
-      expect(rejection(() => imageFromBin(slave[2], 0x10000, p4, "app.bin")).hint).not.toContain(stored);
+      // A project that moves its application can have a large data partition right after the table.
+      expect(rejection(() => imageFromBin(slave[2], 0x9000, p4, "slave_fw.bin")).hint).toContain(stored);
+      for (const offset of [0x0, 0x1000, 0x2000, 0x10000]) {
+        expect(rejection(() => imageFromBin(slave[2], offset, p4, "app.bin")).hint).not.toContain(stored);
+      }
     });
   });
 

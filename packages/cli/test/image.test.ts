@@ -9,6 +9,7 @@ import {
   defaultOffset,
   describeImage,
   imageForm,
+  type LocalImage,
   loadImage,
   loadImageWithParts,
   parsePartitionTable,
@@ -231,11 +232,20 @@ describe("partition tables", () => {
     const merged = Buffer.alloc(0x111000, 0xff);
     Buffer.from(partitionTable()).copy(merged, 0x8000);
     Buffer.from(appImage()).copy(merged, 0x110000);
-    for (const image of [
+    const fromTable = { offset: 0x8000, name: "table.bin", data: merged.subarray(0x8000) };
+    const images: LocalImage[] = [
       await loadImageWithParts(build, ".", undefined, parts),
-      { kind: "bin", name: "merged.bin", offset: 0, data: merged } as const,
-      { kind: "bin", name: "from-table.bin", offset: 0x8000, data: merged.subarray(0x8000) } as const,
-    ]) {
+      {
+        kind: "build",
+        files: new Map([[fromTable.name, fromTable.data]]),
+        parts: [fromTable],
+        chip: null,
+        partitionTable: { offset: fromTable.offset, file: fromTable.name },
+      },
+      { kind: "bin", name: "merged.bin", offset: 0, data: merged },
+      { kind: "bin", name: "from-table.bin", offset: 0x8000, data: merged.subarray(0x8000) },
+    ];
+    for (const image of images) {
       const erase = coldImage(image, cold);
       if (erase.kind !== "build") throw new Error("expected a build");
       expect(erase.parts.map((part) => part.offset)).toEqual([0x8000, 0x9000, 0xf000, 0x110000]);

@@ -206,10 +206,13 @@ describe("by run", () => {
     const image = [buildDir(), "--part", `0x110000=${path}`];
     const result = await by(farm, [
       ...["run", "--chip", "esp32", ...image],
-      ...["--capture", "1s", "--repeat", "2", "--cold", "--json"],
+      ...["--capture", "5s", "--repeat", "2", "--cold", "--json"],
     ]);
     expect(result.stderr).not.toContain("is built for");
     expect(result.code).toBe(0);
+    for (const round of RunResultSchema.parse(JSON.parse(result.stdout)).rounds) {
+      expect(captureLines(round).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    }
     const [first, second] = farm.driver.callsOf("flash");
     expect(second?.image?.parts.map((part) => part.offset)).toEqual([0x8000, NVS_OFFSET, 0xf000, 0x110000]);
     for (const call of [first, second]) {

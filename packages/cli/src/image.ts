@@ -356,15 +356,19 @@ function bytesAt0x8000(part: ImagePart): Uint8Array | undefined {
 const startsWithPartitionTable = (data: Uint8Array) =>
   data.length >= PARTITION_ENTRY_BYTES && data[0] === (PARTITION_MAGIC & 0xff) && data[1] === PARTITION_MAGIC >> 8;
 
-/** The partition table `image` writes and its offset, found as partitionTableOf says; undefined when it holds none. */
+/**
+ * The partition table `image` writes and its offset, found as partitionTableOf says; undefined when it holds none. Cut
+ * to the table: its file can go on, for example with everything from 0x8000 to the end of the flash.
+ */
 function tableBytes(image: LocalImage): { offset: number; data: Uint8Array } | undefined {
   if (image.kind === "build" && image.partitionTable !== null) {
     const data = image.files.get(image.partitionTable.file);
-    return data === undefined ? undefined : { offset: image.partitionTable.offset, data };
+    return data === undefined
+      ? undefined
+      : { offset: image.partitionTable.offset, data: data.subarray(0, PARTITION_TABLE_BYTES) };
   }
   const parts = imageParts(image);
   const own = parts.find((part) => startsWithPartitionTable(part.data));
-  // The table can be the start of a longer file, such as everything from 0x8000 to the end of the flash.
   if (own !== undefined) return { offset: own.offset, data: own.data.subarray(0, PARTITION_TABLE_BYTES) };
   const data = parts.map(bytesAt0x8000).find((found) => found !== undefined);
   return data === undefined ? undefined : { offset: DEFAULT_PARTITION_TABLE_OFFSET, data };

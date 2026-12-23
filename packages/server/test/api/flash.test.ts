@@ -704,6 +704,22 @@ it("refuses flasher_args.json paths outside the build directory before esptool r
   expect(t.driver.callsOf("flash")).toHaveLength(0);
 });
 
+it("refuses a .bin built for another chip before esptool runs (#220)", async () => {
+  const t = await setup();
+  // The first bytes of an ESP32-C6 application; the board is an ESP32.
+  const data = new Uint8Array(4096);
+  data.set(Buffer.from("e905021036038040ee0000000d000000", "hex"));
+  const response = await t.flash(binForm({ offset: "0x10000" }, data));
+  expect(response.status).toBe(400);
+  expect(((await response.json()) as { error: unknown }).error).toMatchObject({
+    code: "invalid_request",
+    message: "The build is for esp32c6, and the board is an esp32.",
+    hint: "Build for esp32 (idf.py set-target esp32), or lease an esp32c6 board for this build.",
+  });
+  expect(t.driver.callsOf("flash")).toHaveLength(0);
+  expect(t.lease()?.state).toBe("active");
+});
+
 it("answers a refusal that follows a large file, removes the upload and takes the next flash (#216)", async () => {
   const t = await setup();
   const refusals: [message: string, add: (form: FormData) => void][] = [

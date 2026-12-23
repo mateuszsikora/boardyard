@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BoardyardError } from "@boardyard/shared";
@@ -194,6 +194,31 @@ describe("by run", () => {
       [0x110000, 0x10000],
     ]);
     expect(second?.image?.parts.every((part) => part.data.every((byte) => byte === 0xff))).toBe(true);
+  });
+
+  it("with --cold, writes a coprocessor's firmware in a data partition every round", async () => {
+    const farm = await startFarm();
+    // An ESP32-C6 image for the spiffs partition of an ESP32 build.
+    const slave = Buffer.alloc(0x1000, 0x5a);
+    Buffer.from("e905021036038040ee0000000d000000000000ffff000000", "hex").copy(slave);
+    const path = join(tempDir("by-slave-"), "slave_fw.bin");
+    writeFileSync(path, slave);
+    const image = [buildDir(), "--part", `0x110000=${path}`];
+    const result = await by(farm, [
+      ...["run", "--chip", "esp32", ...image],
+      ...["--capture", "5s", "--repeat", "2", "--cold", "--json"],
+    ]);
+    expect(result.stderr).not.toContain("is built for");
+    expect(result.code).toBe(0);
+    for (const round of RunResultSchema.parse(JSON.parse(result.stdout)).rounds) {
+      expect(captureLines(round).some((entry) => entry.text === FIRST_BOOT)).toBe(true);
+    }
+    const [first, second] = farm.driver.callsOf("flash");
+    expect(second?.image?.parts.map((part) => part.offset)).toEqual([0x8000, NVS_OFFSET, 0xf000, 0x110000]);
+    for (const call of [first, second]) {
+      const written = call?.image?.parts.find((part) => part.offset === 0x110000);
+      expect(Buffer.from(written?.data.subarray(0, slave.length) ?? []).equals(slave)).toBe(true);
+    }
   });
 
   it("without --cold, round 2 of the same build is a warm boot", async () => {

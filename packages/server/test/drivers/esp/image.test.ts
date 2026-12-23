@@ -7,11 +7,13 @@ import {
   FLASHER_ARGS,
   hasSecureBootV2Signature,
   type ImagePolicy,
+  imageChip,
   imageFromBin,
   imageFromBuild,
   parseFlasherArgs,
   parseOffset,
 } from "../../../src/drivers/esp/image.ts";
+import { partitionTable } from "../../cleanup/helpers.ts";
 
 const images = join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/images");
 const read = (name: string) => new Uint8Array(readFileSync(join(images, name)));
@@ -107,6 +109,210 @@ describe("flasher_args.json", () => {
     expect(error.code).toBe("invalid_request");
     expect(error.message).toBe("The build is for esp32c6, and the board is an esp32s3.");
     expect(error.hint).toBe("Build for esp32s3 (idf.py set-target esp32s3), or lease an esp32c6 board for this build.");
+  });
+});
+
+/** An ESP image header for the chip with `chipId`, then filler; the first 16 bytes are those of a real ESP32-C6 app. */
+function espImage(chipId: number, size = 4096): Uint8Array {
+  const data = Buffer.alloc(size, 0x5a);
+  Buffer.from("e905021036038040ee0000000d000000000000ffff000000", "hex").copy(data);
+  data.writeUInt16LE(chipId, 12);
+  return new Uint8Array(data);
+}
+
+describe("the chip in the header of an ESP image", () => {
+  it.each([
+    [0, "esp32"],
+    [2, "esp32s2"],
+    [5, "esp32c3"],
+    [9, "esp32s3"],
+    [12, "esp32c2"],
+    [13, "esp32c6"],
+    [16, "esp32h2"],
+    [18, "esp32p4"],
+    [20, "esp32c61"],
+    [23, "esp32c5"],
+    [25, "esp32h21"],
+    [28, "esp32h4"],
+    [31, "esp32e22"],
+    [32, "esp32s31"],
+  ])("reads chip ID %i as %s", (id, chip) => {
+    expect(imageChip(espImage(id))).toBe(chip);
+  });
+
+  it.each([
+    ["an application", 0x10000],
+    ["a bootloader", 0x0],
+  ])("refuses %s .bin for another chip, on an eFuse-writable board too", (_, offset) => {
+    for (const efuseWritable of [false, true]) {
+      const error = rejection(() =>
+        imageFromBin(espImage(13), offset, { ...policy, chip: "esp32s3", efuseWritable }, "app.bin"),
+      );
+      expect(error.code).toBe("invalid_request");
+      expect(error.message).toBe("The build is for esp32c6, and the board is an esp32s3.");
+      expect(error.hint).toBe(
+        "Build for esp32s3 (idf.py set-target esp32s3), or lease an esp32c6 board for this build.",
+      );
+      expect(error.details).toEqual({ buildChip: "esp32c6", boardChip: "esp32s3", file: "app.bin" });
+    }
+  });
+
+  it("takes an image for the board's chip, and any image when the chip is unknown", () => {
+    expect(imageFromBin(espImage(13), 0x10000, policy, "app.bin").parts).toHaveLength(1);
+    expect(imageFromBin(espImage(9), 0x10000, { ...policy, chip: null }, "app.bin").parts).toHaveLength(1);
+  });
+
+  /** The fixture build with the files in `files` replaced, and with `chip` in flasher_args.json (null: none). */
+  function build(chip: string | null, files: Record<string, Uint8Array>): Map<string, Uint8Array> {
+    const args = JSON.parse(readFileSync(join(images, "build", FLASHER_ARGS), "utf8")) as Record<string, unknown>;
+    args.extra_esptool_args = chip === null ? {} : { chip };
+    const upload = buildUpload().set(FLASHER_ARGS, new TextEncoder().encode(JSON.stringify(args)));
+    for (const [name, data] of Object.entries(files)) upload.set(name, data);
+    return upload;
+  }
+  const [bootloader, app] = ["bootloader/bootloader.bin", "hello_world.bin"];
+
+  it("refuses files that are all for another chip like a build for it, naming the first in details", () => {
+    const upload = build(null, { [bootloader]: espImage(9, 1024), [app]: espImage(9) });
+    const error = rejection(() => imageFromBuild(upload, policy));
+    expect(error.message).toBe("The build is for esp32s3, and the board is an esp32c6.");
+    expect(error.hint).toBe("Build for esp32c6 (idf.py set-target esp32c6), or lease an esp32s3 board for this build.");
+    expect(error.details).toEqual({ buildChip: "esp32s3", boardChip: "esp32c6", file: bootloader });
+  });
+
+  it.each([
+    ["esp32c6", app, "esp32s3"],
+    ["esp32s3", bootloader, "esp32c6"],
+    ["esp32c3", bootloader, "esp32c6"],
+  ])("names the wrong file of a mixed build on an %s, and suggests no other board", (boardChip, file, chip) => {
+    const upload = build("esp32c6", { [bootloader]: espImage(13, 1024), [app]: espImage(9) });
+    const error = rejection(() => imageFromBuild(upload, { ...policy, chip: boardChip }));
+    expect(error.code).toBe("invalid_request");
+    expect(error.message).toBe(`${file} is built for ${chip}, and the board is an ${boardChip}.`);
+    expect(error.hint).toBe(
+      `The image mixes builds for esp32c6 and esp32s3: build all of it for ${boardChip} (idf.py set-target ${boardChip}).`,
+    );
+    expect(error.details).toEqual({ buildChip: chip, boardChip, file });
+  });
+
+  it("suggests no other board when only flasher_args.json names another chip than the files", () => {
+    const upload = build("esp32c6", { [app]: espImage(9) });
+    const error = rejection(() => imageFromBuild(upload, { ...policy, chip: "esp32s3" }));
+    expect(error.message).toBe("The build is for esp32c6, and the board is an esp32s3.");
+    expect(error.hint).toMatch(/^The image mixes builds for esp32c6 and esp32s3: /);
+    expect(error.details).toEqual({ buildChip: "esp32c6", boardChip: "esp32s3" });
+  });
+
+  it.each([
+    [0, "esp32", 0x1000],
+    [23, "esp32c5", 0x2000],
+  ])("finds the bootloader of a merged image after its padding (chip ID %i, %s, at %i)", (id, chip, start) => {
+    const merged = new Uint8Array(0x11000).fill(0xff);
+    merged.set(espImage(id), start);
+    expect(rejection(() => imageFromBin(merged, 0, policy, "merged.bin"))).toMatchObject({
+      message: `The build is for ${chip}, and the board is an esp32c6.`,
+      details: { buildChip: chip, boardChip: "esp32c6", file: "merged.bin" },
+    });
+    expect(imageFromBin(merged, 0, { ...policy, chip }, "merged.bin").parts).toHaveLength(1);
+    // Elsewhere in flash the same bytes are data, not a merged image.
+    expect(imageFromBin(merged, 0x20000, policy, "data.bin").parts).toHaveLength(1);
+  });
+
+  describe("firmware for a coprocessor in a data partition", () => {
+    // The layout of esp-hosted's coprocessor_ota example: an ESP32-P4 that keeps its ESP32-C6's firmware in slave_fw.
+    const table = (type: number) =>
+      partitionTable([
+        { label: "nvs", type: 1, subtype: 2, offset: 0x9000, size: 0x6000 },
+        { label: "factory", type: 0, subtype: 0, offset: 0x10000, size: 0x200000 },
+        { label: "slave_fw", type, subtype: 0x40, offset: 0x5f0000, size: 0x10000 },
+      ]);
+    const p4: ImagePolicy = { flashSize: 16 * MB, chip: "esp32p4", efuseWritable: false };
+    const flash = (files: [offset: number, name: string, data: Uint8Array][], board = p4) => {
+      const args = { flash_files: Object.fromEntries(files.map(([offset, name]) => [offset, name])) };
+      const upload = new Map(files.map(([, name, data]) => [name, data]));
+      return imageFromBuild(upload.set(FLASHER_ARGS, new TextEncoder().encode(JSON.stringify(args))), board);
+    };
+    const boot: [number, string, Uint8Array] = [0x2000, "bootloader.bin", espImage(18)];
+    const main: [number, string, Uint8Array] = [0x10000, "app.bin", espImage(18)];
+    const slave: [number, string, Uint8Array] = [0x5f0000, "slave_fw.bin", espImage(13)];
+    const stored = "To store firmware for another chip in a data partition, flash the board's partition table with it";
+
+    it.each([
+      ["data", 0x01],
+      ["project-defined", 0x40],
+    ])("takes it in a %s partition of the upload's table", (_, type) => {
+      expect(flash([boot, [0x8000, "table.bin", table(type)], main, slave]).parts).toHaveLength(4);
+      expect(flash([[0x8000, "table.bin", table(type)], slave]).parts).toHaveLength(2);
+      expect(flash([boot, [0xf000, "moved.bin", table(type)], main, slave]).parts).toHaveLength(4);
+    });
+
+    it("finds the table inside a merged image", () => {
+      const merged = new Uint8Array(0x11000).fill(0xff);
+      merged.set(espImage(18), 0x2000);
+      merged.set(table(1), 0x8000);
+      merged.set(espImage(18), 0x10000);
+      expect(flash([[0, "merged.bin", merged], slave]).parts).toHaveLength(2);
+    });
+
+    it("still refuses it in an app partition, and past the end of the data partition", () => {
+      expect(rejection(() => flash([boot, [0x8000, "table.bin", table(0)], main, slave])).message).toBe(
+        "slave_fw.bin is built for esp32c6, and the board is an esp32p4.",
+      );
+      const long: [number, string, Uint8Array] = [0x5f0000, "slave_fw.bin", espImage(13, 0x10001)];
+      const error = rejection(() => flash([boot, [0x8000, "table.bin", table(1)], main, long]));
+      expect(error.details).toMatchObject({ file: "slave_fw.bin" });
+      expect(error.hint).not.toContain(stored);
+    });
+
+    it("still refuses the board's own files for another chip", () => {
+      const files = [boot, [0x8000, "table.bin", table(1)], main, slave] as [number, string, Uint8Array][];
+      const error = rejection(() => flash(files, { ...p4, chip: "esp32s3" }));
+      expect(error.message).toBe("The build is for esp32p4, and the board is an esp32s3.");
+      expect(error.details).toMatchObject({ file: "bootloader.bin" });
+    });
+
+    it("says how to store it when the upload has no table", () => {
+      expect(rejection(() => imageFromBin(slave[2], 0x5f0000, p4, "slave_fw.bin")).hint).toBe(
+        `Build for esp32p4 (idf.py set-target esp32p4), or lease an esp32c6 board for this build. ${stored}, e.g. --part 0x8000=partition-table.bin (parts of the MCP tool flash).`,
+      );
+      expect(rejection(() => flash([boot, main, slave])).hint).toContain(stored);
+      // A project that moves its application can have a large data partition right after the table.
+      expect(rejection(() => imageFromBin(slave[2], 0x9000, p4, "slave_fw.bin")).hint).toContain(stored);
+      for (const offset of [0x0, 0x1000, 0x2000, 0x10000]) {
+        expect(rejection(() => imageFromBin(slave[2], offset, p4, "app.bin")).hint).not.toContain(stored);
+      }
+    });
+  });
+
+  it("takes a file of 0xFF at 0x0", () => {
+    for (const size of [16, 0x4000]) {
+      expect(imageFromBin(new Uint8Array(size).fill(0xff), 0, policy, "blank.bin").parts).toHaveLength(1);
+    }
+  });
+
+  it("leaves files that are not ESP images, and chip IDs it does not know, unchecked", () => {
+    const changed = (index: number, value: number) => {
+      const data = espImage(9);
+      data[index] = value;
+      return data;
+    };
+    const files = {
+      "another first byte": changed(0, 0xff),
+      "no segments": changed(1, 0),
+      "17 segments": changed(1, 17),
+      "an unknown chip ID": espImage(0xffff),
+      "shorter than a header": espImage(9).subarray(0, 23),
+    };
+    for (const [name, data] of Object.entries(files)) {
+      expect(imageChip(data), name).toBeNull();
+      expect(imageFromBin(data, 0x10000, policy, name).parts, name).toHaveLength(1);
+    }
+  });
+
+  it("reads the header of a view into a larger buffer", () => {
+    const buffer = new Uint8Array(5000);
+    buffer.set(espImage(9), 100);
+    expect(imageChip(buffer.subarray(100))).toBe("esp32s3");
   });
 });
 

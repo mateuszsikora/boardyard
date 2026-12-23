@@ -28,15 +28,14 @@ export type PartitionTableRead = { ok: true; partitions: Partition[] } | { ok: f
 const isErased = (bytes: Uint8Array) => bytes.every((byte) => byte === 0xff);
 
 /**
- * Parses the bytes read at PARTITION_TABLE_OFFSET (at least the first entry; PARTITION_TABLE_LENGTH for a whole
- * table). Every reason a table cannot be used is a failure: no table (erased), an entry without the magic, an MD5
- * entry that does not match, a partition that is empty, starts inside the table's sector, overlaps another or ends
- * beyond `flashSize`, or an unknown flash size.
+ * Reads the entries of a partition table (at least the first one; PARTITION_TABLE_LENGTH bytes for a whole table)
+ * without judging where the partitions lie. Fails without a table (erased), on an entry without the magic, on an MD5
+ * entry that does not match, and when no entry is a partition. The esp driver's image check reads an upload's table
+ * with it too.
  */
-export function parsePartitionTable(bytes: Uint8Array, flashSize: number | null): PartitionTableRead {
+export function readPartitionTable(bytes: Uint8Array): PartitionTableRead {
   if (bytes.length < ENTRY) return { ok: false, reason: "the partition table could not be read" };
   if (isErased(bytes.subarray(0, ENTRY))) return { ok: false, reason: "no partition table at 0x8000" };
-  if (flashSize === null) return { ok: false, reason: "the flash size is unknown" };
   const partitions: Partition[] = [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = false;
@@ -69,7 +68,19 @@ export function parsePartitionTable(bytes: Uint8Array, flashSize: number | null)
     return { ok: false, reason: "the partition table has no end marker" };
   }
   if (partitions.length === 0) return { ok: false, reason: "the partition table lists no partition" };
-  const sorted = [...partitions].sort((a, b) => a.offset - b.offset);
+  return { ok: true, partitions };
+}
+
+/**
+ * Parses the bytes read at PARTITION_TABLE_OFFSET for the erase plan. Every reason a table cannot be used is a
+ * failure: those of readPartitionTable, a partition that is empty, starts inside the table's sector, overlaps another
+ * or ends beyond `flashSize`, or an unknown flash size.
+ */
+export function parsePartitionTable(bytes: Uint8Array, flashSize: number | null): PartitionTableRead {
+  const table = readPartitionTable(bytes);
+  if (!table.ok) return table;
+  if (flashSize === null) return { ok: false, reason: "the flash size is unknown" };
+  const sorted = [...table.partitions].sort((a, b) => a.offset - b.offset);
   let previousEnd = PARTITION_TABLE_END;
   for (const partition of sorted) {
     const name = partition.label === "" ? `at 0x${partition.offset.toString(16)}` : `"${partition.label}"`;
@@ -82,7 +93,7 @@ export function parsePartitionTable(bytes: Uint8Array, flashSize: number | null)
     }
     previousEnd = partition.offset + partition.size;
   }
-  return { ok: true, partitions };
+  return table;
 }
 
 /** What the erase step does: erase `ranges` (the flash in use), or the whole flash, with the reason. */

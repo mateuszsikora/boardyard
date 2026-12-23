@@ -311,6 +311,8 @@ export class PowerService {
           message: "The board's serial port is not attached to the lease, so nothing can be captured.",
         });
       }
+      // Another board of the lease may have started an operation while this one waited for its port.
+      if (engine.getLease(leaseId)?.state !== "active") throw engine.busyError(leaseId);
       const ended = new AbortController();
       unlisten = engine.onLeaseEnded((event) => {
         if (event.leaseId === leaseId) ended.abort();

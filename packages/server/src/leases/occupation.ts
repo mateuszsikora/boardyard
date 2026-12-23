@@ -41,7 +41,7 @@ export function busyError(occupation: Occupation | null): BoardyardError {
     case "away":
       return busy(
         `The USB device of ${boardId} has left and not come back yet, and no operation of the lease starts until it does.`,
-        "Try again in 10 seconds: by then the board is back, or the lease has ended.",
+        "Try again in 10 seconds; a board still away by then counts as unplugged, which ends every lease but an owner's hold.",
       );
   }
 }

@@ -11,6 +11,8 @@ it("finds the command a typo was meant to be", () => {
   expect(closest("rum", names)).toEqual(["run"]);
   expect(closest("reste", names)).toEqual(["reset"]);
   expect(closest("realese", names)).toEqual(["release"]);
+  // A swap of two characters with an extra one between them.
+  expect(closest("aqxcuire", names)).toEqual(["acquire"]);
   expect(closest("Flash", names)).toEqual(["flash"]);
 });
 

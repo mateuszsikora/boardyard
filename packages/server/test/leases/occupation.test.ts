@@ -34,6 +34,6 @@ it("says what to wait for when the tunnel resets the board or its USB device is 
   expect(busyError({ kind: "away", boardId: "c6-a1b2c3" })).toMatchObject({
     message:
       "The USB device of c6-a1b2c3 has left and not come back yet, and no operation of the lease starts until it does.",
-    hint: "Try again in 10 seconds: by then the board is back, or the lease has ended.",
+    hint: "Try again in 10 seconds; a board still away by then counts as unplugged, which ends every lease but an owner's hold.",
   });
 });

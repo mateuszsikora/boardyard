@@ -11,9 +11,11 @@ function editDistance(a: string, b: string): number {
     for (let j = 1; j <= b.length; j++) {
       const replaced = at(i - 1, j - 1) + (a[i - 1] === b[j - 1] ? 0 : 1);
       row.push(Math.min(at(i - 1, j) + 1, at(i, j - 1) + 1, replaced));
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        row[j] = Math.min(at(i, j), at(i - 2, j - 2) + 1);
-      }
+      if (i === 1 || j === 1) continue;
+      // The last two characters swapped, with whatever was typed or left out between them.
+      const p = a.lastIndexOf(b[j - 1] ?? "", i - 2);
+      const q = b.lastIndexOf(a[i - 1] ?? "", j - 2);
+      if (p !== -1 && q !== -1) row[j] = Math.min(at(i, j), at(p, q) + (i - p - 2) + 1 + (j - q - 2));
     }
   }
   return at(a.length, b.length);

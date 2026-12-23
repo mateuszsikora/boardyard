@@ -491,6 +491,30 @@ it.each([
   expect(t.lease()?.state).toBe("active");
 });
 
+it("refuses a cycle with a capture when another board of the lease got busy while it waited for its port", async () => {
+  const t = await setup();
+  const { recordings, engine } = t.server;
+  const port = await recordings.readyPort(t.id, t.board.id);
+  const gate = Promise.withResolvers<void>();
+  const ready = vi.spyOn(recordings, "readyPort").mockImplementationOnce(async () => {
+    await gate.promise;
+    return port;
+  });
+  const answer = t.request({ action: "cycle", capture: 5 });
+  await eventually(() => ready.mock.calls.length > 0);
+  const finish = engine.beginBoardActivity(t.id, "busy", { kind: "flash", boardId: "c6-a1b2c3" });
+  gate.resolve();
+  expect(await (await answer).json()).toMatchObject({
+    error: {
+      code: "board_busy_operation",
+      message: "A flash of c6-a1b2c3 is running, and a lease runs one operation at a time.",
+    },
+  });
+  expect(t.driver.callsOf("reset")).toHaveLength(0);
+  finish();
+  expect(t.lease()?.state).toBe("active");
+});
+
 it("answers a cycle without a capture with capture null", async () => {
   const t = await setup();
   const result = PowerResultSchema.parse(await (await drive(t.clock, t.power("cycle"))).json());

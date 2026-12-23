@@ -141,7 +141,8 @@ type Images = {
 
 /**
  * Loads the image and, with `--cold`, the images that erase the data partitions; refuses, before anything is leased,
- * an image without a partition table and cold uploads larger than the server accepts.
+ * an image larger than the server accepts and, with `--cold`, one without a partition table and cold uploads over the
+ * same limit.
  */
 async function prepareImages(ctx: Context, plan: Plan): Promise<Images> {
   const image = await loadImageWithParts(ctx.cwd, plan.path, plan.offset, plan.parts);

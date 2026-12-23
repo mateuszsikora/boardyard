@@ -13,8 +13,8 @@ import {
 } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import { boardsTable, KEEPS_FIRMWARE } from "../../src/commands/boards.ts";
-import { BANNER, by, jsonResponse, startFarm } from "../helpers.ts";
-import { appFile, appImage } from "../images.ts";
+import { BANNER, by, jsonResponse, requestsTo, startFarm } from "../helpers.ts";
+import { appFile, appImage, oversizedFile } from "../images.ts";
 
 describe("by boards", () => {
   it("prints a table, and the board list with --json", async () => {
@@ -181,6 +181,18 @@ describe("the lease commands", () => {
       "by flash needs a lease ID and an image: a build directory, a .bin, or --part OFFSET=FILE.",
     );
     expect(none.requests).toEqual([]);
+  });
+
+  it("flash refuses an image over the server's limit before uploading it", async () => {
+    const farm = await startFarm();
+    const lease = await farm.lease("alice", { chip: "esp32" });
+    const result = await by(farm, ["flash", lease.id, oversizedFile(), "--offset", "0x10000"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(
+      "by: The image is 16777217 bytes, more than the 16777216 bytes the server accepts.",
+    );
+    expect(result.stderr).toContain("hint: details.limit gives the limit in bytes; flash a smaller image.");
+    expect(requestsTo(result, "POST", `/api/v1/leases/${lease.id}/flash`)).toEqual([]);
   });
 
   it("exits 5 when an already released lease is no longer in the lease list", async () => {

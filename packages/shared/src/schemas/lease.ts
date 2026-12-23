@@ -291,7 +291,7 @@ export type ResetResult = z.infer<typeof ResetResultSchema>;
 
 /**
  * The most a flash image may hold, all its parts together: a merged image of a 16 MiB flash. The server refuses a
- * larger one with `payload_too_large`; a client checks an image it builds itself against it before sending.
+ * larger one with `payload_too_large`; `by` checks every image against it before sending.
  */
 export const MAX_FLASH_IMAGE_BYTES = 16 * 1024 * 1024;
 

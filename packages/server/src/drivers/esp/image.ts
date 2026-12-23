@@ -7,10 +7,12 @@
 import { crc32 } from "node:zlib";
 import {
   BoardyardError,
+  buildPathProblem,
   FLASH_SECTOR_BYTES,
   FlashOffsetSchema,
   MAX_FLASH_IMAGE_BYTES,
   MAX_FLASH_OFFSET,
+  normalizeBuildPath,
 } from "@boardyard/shared";
 import type { FlashImage } from "../contract.ts";
 
@@ -83,25 +85,6 @@ export function parseOffset(value: unknown): number | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** A path in an upload as the build writes it: forward slashes, no leading `./`. */
-export function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
-}
-
-/**
- * Why a (normalized) path cannot name a file of a build directory, as a clause (`is an absolute path`), or null
- * when it can. Names in an upload and in `flasher_args.json` are only keys into the uploaded files (plan U13), so
- * one that is absolute or climbs out with `..` is refused outright, before any lookup, and can never make the
- * server flash (and so read back) a file of its own, such as `/data/auth-secret`.
- */
-export function buildPathProblem(path: string): string | null {
-  if (path === "") return "has no name";
-  if (path.includes("\0")) return "contains a NUL byte";
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return "is an absolute path";
-  if (path.split("/").includes("..")) return "leaves the build directory with ..";
-  return null;
-}
-
 const isTrue = (value: unknown) => value === true || (typeof value === "string" && value.toLowerCase() === "true");
 
 /**
@@ -128,7 +111,7 @@ export function parseFlasherArgs(text: string): FlasherArgs {
   for (const [key, entry] of Object.entries(root)) {
     if (key === "flash_files" || typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const { file, offset, encrypted: flag } = entry as Record<string, unknown>;
-    if (typeof file === "string" && isTrue(flag)) encrypted.add(`${parseOffset(offset)}:${normalizePath(file)}`);
+    if (typeof file === "string" && isTrue(flag)) encrypted.add(`${parseOffset(offset)}:${normalizeBuildPath(file)}`);
   }
   const files: FlasherFile[] = [];
   for (const [key, file] of Object.entries(flashFiles)) {
@@ -137,7 +120,7 @@ export function parseFlasherArgs(text: string): FlasherArgs {
     if (typeof file !== "string" || file.trim() === "") {
       throw invalid(`${FLASHER_ARGS} lists no file name at offset ${key}.`);
     }
-    const path = normalizePath(file);
+    const path = normalizeBuildPath(file);
     const problem = buildPathProblem(path);
     if (problem !== null) {
       throw invalid(
@@ -209,7 +192,7 @@ export function imageFromBin(data: Uint8Array, offset: number, policy: ImagePoli
  * (`flasher_args.json`, `bootloader/bootloader.bin`, …), and its `flasher_args.json` says which to write where.
  */
 export function imageFromBuild(files: ReadonlyMap<string, Uint8Array>, policy: ImagePolicy): CheckedImage {
-  const byPath = new Map([...files].map(([path, data]) => [normalizePath(path), data]));
+  const byPath = new Map([...files].map(([path, data]) => [normalizeBuildPath(path), data]));
   const argsFile = byPath.get(FLASHER_ARGS);
   if (argsFile === undefined) throw invalid(`The upload has no ${FLASHER_ARGS}.`);
   const args = parseFlasherArgs(new TextDecoder().decode(argsFile));

@@ -5,6 +5,7 @@ import {
   BoardDetailSchema,
   BoardSchema,
   BoardyardError,
+  buildPathProblem,
   CAPABILITY_NAMES,
   captureSettings,
   DEFAULT_LEASE_LIST,
@@ -23,6 +24,7 @@ import {
   leaseRequestItems,
   MAX_LEASE_LIST,
   multipartTextFields,
+  normalizeBuildPath,
   parseEvent,
   parseEventList,
   parseFlashOffset,
@@ -675,6 +677,23 @@ describe("log and flash parameters", () => {
       expect(error).toMatchObject({ code: "invalid_request", exitCode: 2, details: { offset: "0x" } });
     }
     expect(parseFlashOffset("0xFFFFFFFF")).toBe(0xffffffff);
+  });
+
+  it("says why a path cannot name a file of a build directory", () => {
+    expect(normalizeBuildPath(".\\bootloader\\bootloader.bin")).toBe("bootloader/bootloader.bin");
+    for (const path of ["app.bin", "bootloader/bootloader.bin", "a..b/app..bin"]) {
+      expect(buildPathProblem(path), path).toBeNull();
+    }
+    for (const [path, problem] of [
+      ["", "has no name"],
+      ["app\0.bin", "contains a NUL byte"],
+      ["/data/app.bin", "is an absolute path"],
+      ["C:/app.bin", "is an absolute path"],
+      ["../app.bin", "leaves the build directory with .."],
+      ["build/../../app.bin", "leaves the build directory with .."],
+    ] as const) {
+      expect(buildPathProblem(path), path).toBe(problem);
+    }
   });
 
   it("types JSON capture fields as numbers and multipart ones as strings", () => {

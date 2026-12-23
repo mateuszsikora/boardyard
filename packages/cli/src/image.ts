@@ -8,7 +8,14 @@
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { FLASH_FILES_FIELD, FLASH_IMAGE_FIELD, FLASH_SECTOR_BYTES, parseFlashOffset } from "@boardyard/shared";
+import {
+  buildPathProblem,
+  FLASH_FILES_FIELD,
+  FLASH_IMAGE_FIELD,
+  FLASH_SECTOR_BYTES,
+  normalizeBuildPath,
+  parseFlashOffset,
+} from "@boardyard/shared";
 import { usage } from "./args.ts";
 
 export const FLASHER_ARGS = "flasher_args.json";
@@ -88,10 +95,6 @@ export function defaultOffset(data: Uint8Array): number | null {
   return null;
 }
 
-function relative(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
-}
-
 async function readBuild(dir: string): Promise<LocalImage> {
   const argsPath = join(dir, FLASHER_ARGS);
   let text: string;
@@ -114,7 +117,13 @@ async function readBuild(dir: string): Promise<LocalImage> {
   const parts: ImagePart[] = [];
   for (const [key, value] of Object.entries(flashFiles)) {
     if (typeof value !== "string") throw usage(`${argsPath} lists no file name at ${key}.`);
-    const name = relative(value);
+    const name = normalizeBuildPath(value);
+    const problem = buildPathProblem(name);
+    if (problem !== null) {
+      throw usage(
+        `${argsPath} names ${JSON.stringify(value)} at ${key}, which ${problem}; files are named by their path inside the build directory.`,
+      );
+    }
     let offset: number;
     try {
       offset = parseFlashOffset(key.trim());
@@ -137,7 +146,7 @@ async function readBuild(dir: string): Promise<LocalImage> {
   let partitionTable: { offset: number; file: string } | null = null;
   if (typeof entry?.offset === "string" && typeof entry.file === "string") {
     try {
-      partitionTable = { offset: parseFlashOffset(entry.offset.trim()), file: relative(entry.file) };
+      partitionTable = { offset: parseFlashOffset(entry.offset.trim()), file: normalizeBuildPath(entry.file) };
     } catch {
       partitionTable = null;
     }

@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { MAX_FLASH_IMAGE_BYTES } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import {
   coldImage,
@@ -16,7 +19,7 @@ import {
   partitionTableOf,
 } from "../src/image.ts";
 import { NVS_OFFSET, tempDir } from "./helpers.ts";
-import { appImage, buildDir, PARTITIONS, partitionTable } from "./images.ts";
+import { appImage, buildDir, PARTITIONS, partitionTable, sparseFile } from "./images.ts";
 
 describe("defaultOffset", () => {
   it("puts an application image at 0x10000", () => {
@@ -194,6 +197,73 @@ describe("--part", () => {
       loadImageWithParts(dir, undefined, undefined, [{ offset: 0x10000, path: "empty.bin" }]),
     ).rejects.toThrow("empty.bin, the part at 0x10000, is an empty file.");
   });
+});
+
+describe("the size limit", () => {
+  const LIMIT = MAX_FLASH_IMAGE_BYTES;
+  const dir = tempDir("by-size-");
+  const file = (name: string, size: number) => sparseFile(join(dir, name), size);
+  const tooLarge = (size: number) => ({
+    code: "payload_too_large",
+    message: `The image is ${size} bytes, more than the 16777216 bytes the server accepts.`,
+    details: { limit: LIMIT, size },
+  });
+
+  it("takes a .bin of exactly the server's limit and refuses one a byte larger", async () => {
+    file("max.bin", LIMIT);
+    file("over.bin", LIMIT + 1);
+    expect(await loadImageWithParts(dir, "max.bin", "0x0", [])).toMatchObject({ kind: "bin" });
+    await expect(loadImageWithParts(dir, "over.bin", "0x0", [])).rejects.toMatchObject(tooLarge(LIMIT + 1));
+    await expect(
+      loadImageWithParts(dir, undefined, undefined, [{ offset: 0, path: "over.bin" }]),
+    ).rejects.toMatchObject(tooLarge(LIMIT + 1));
+  });
+
+  it("counts the parts together", async () => {
+    file("half.bin", LIMIT / 2);
+    file("rest.bin", LIMIT / 2 + 1);
+    const parts = (second: string) => [
+      { offset: 0, path: "half.bin" },
+      { offset: LIMIT, path: second },
+    ];
+    expect(await loadImageWithParts(dir, undefined, undefined, parts("half.bin"))).toMatchObject({ kind: "build" });
+    await expect(loadImageWithParts(dir, undefined, undefined, parts("rest.bin"))).rejects.toMatchObject(
+      tooLarge(LIMIT + 1),
+    );
+  });
+
+  it("refuses files too large to read by their size on disk, IMAGE and parts counted together", async () => {
+    // readFile refuses more than 2 GiB with an error of its own, so this message shows that nothing was read.
+    const huge = 3 * 1024 ** 3;
+    file("huge.bin", huge);
+    file("small.bin", 4096);
+    const part = (path: string) => [{ offset: 0x400000, path }];
+    await expect(loadImageWithParts(dir, "huge.bin", "0x0", [])).rejects.toMatchObject(tooLarge(huge));
+    await expect(loadImageWithParts(dir, undefined, undefined, part("huge.bin"))).rejects.toMatchObject(tooLarge(huge));
+    await expect(loadImageWithParts(dir, "small.bin", "0x0", part("huge.bin"))).rejects.toMatchObject(
+      tooLarge(huge + 4096),
+    );
+    const build = join(dir, "build");
+    mkdirSync(build);
+    sparseFile(join(build, "app.bin"), huge);
+    writeFileSync(join(build, "flasher_args.json"), JSON.stringify({ flash_files: { "0x10000": "app.bin" } }));
+    await expect(loadImageWithParts(dir, "build", undefined, part("small.bin"))).rejects.toMatchObject(
+      tooLarge(huge + 4096),
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "counts what it read from a pipe, whose size is not known before",
+    async () => {
+      const pipe = join(dir, "pipe");
+      execFileSync("mkfifo", [pipe]);
+      const [refused] = await Promise.allSettled([
+        loadImageWithParts(dir, "pipe", "0x0", []),
+        writeFile(pipe, new Uint8Array(LIMIT + 1)),
+      ]);
+      expect(refused).toMatchObject({ status: "rejected", reason: tooLarge(LIMIT + 1) });
+    },
+  );
 });
 
 describe("partition tables", () => {

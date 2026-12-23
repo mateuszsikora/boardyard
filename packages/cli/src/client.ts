@@ -574,6 +574,13 @@ function proxyDownHint(id: RouteId, status: number): string {
   return status === 504 && CAPTURING.has(id) ? `${PROXY_DOWN_BOARD_HINT} ${PROXY_TIMEOUT_HINT}` : PROXY_DOWN_BOARD_HINT;
 }
 
+/**
+ * The hint of a 413 without a boardyard error: the server names its own limit, so the refusal is a proxy's. Only a
+ * flash sends a body of any size, and `by` checks the image against the server's limit before it sends it.
+ */
+export const PROXY_TOO_LARGE_HINT =
+  "The body limit of the proxy in front of the farm must allow the server's own: 16 MiB of image plus 64 KiB for the form around it. Its owner can raise it, for nginx with client_max_body_size 17m.";
+
 /** Says what a proxy's 502, 503 or 504 means, after the words that say who answered with which status. */
 function proxyDown(status: number): string {
   return status === 504
@@ -583,7 +590,7 @@ function proxyDown(status: number): string {
 
 /**
  * The BoardyardError of a non-2xx answer to a request of route `id`: its error body, or `internal_error` naming the
- * status, whose hint for a proxy's 502, 503 or 504 depends on the route.
+ * status, whose hint for a proxy's 502, 503 or 504 depends on the route; for a 413, `payload_too_large`.
  */
 function errorOf(id: RouteId, status: number, text: string, url: URL): BoardyardError {
   try {
@@ -599,6 +606,14 @@ function errorOf(id: RouteId, status: number, text: string, url: URL): Boardyard
       retryable: true,
       status,
       hint: proxyDownHint(id, status),
+    });
+  }
+  // The server's own 413 has an error body: something in front of it refused the request for its size.
+  if (status === 413) {
+    return new BoardyardError("payload_too_large", {
+      message: `The address answered ${url.pathname} with HTTP 413 and no boardyard error: something in front of the boardyard server, such as a reverse proxy, refused the upload for its size.`,
+      status,
+      hint: PROXY_TOO_LARGE_HINT,
     });
   }
   return new BoardyardError("internal_error", {

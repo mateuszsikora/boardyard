@@ -47,7 +47,7 @@ import {
   tempDir,
   WARM_BOOT,
 } from "../helpers.ts";
-import { appFile, appImage } from "../images.ts";
+import { appFile, appImage, oversizedFile } from "../images.ts";
 
 const open: BoardyardMcp[] = [];
 afterEach(async () => {
@@ -815,6 +815,9 @@ describe("by mcp: review cases", () => {
     const leaseId = granted.leaseId ?? "";
     // The image does not exist: nothing is sent, so the server has not claimed the lease.
     expect((await fail("flash", { leaseId, image: "/nonexistent/fw.bin" })).code).toBe("invalid_request");
+    // Neither is an image over the server's limit.
+    const big = await fail("flash", { leaseId, image: oversizedFile(), offset: "0x10000" });
+    expect(big).toMatchObject({ code: "payload_too_large", details: { limit: 16_777_216, size: 16_777_217 } });
     // close_tunnel acts locally only.
     await call("close_tunnel", { leaseId }, z.object({ closed: z.array(z.unknown()) }));
     expect(mcp.session.ticketIds()).toEqual([ticketId]);

@@ -1,8 +1,9 @@
 // Images for the `by` tests: an ESP-IDF application image, and a build directory with a partition table that has
 // nvs, phy_init and a SPIFFS partition.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_FLASH_IMAGE_BYTES } from "@boardyard/shared";
 import { NVS_OFFSET, tempDir } from "./helpers.ts";
 
 /** An application image: the image header's magic, then esp_app_desc_t's magic word at byte 32. */
@@ -71,6 +72,19 @@ export function buildDir(partitions: PartitionSpec[] = PARTITIONS): string {
 export function appFile(): string {
   const path = join(tempDir("by-fw-"), "fw.bin");
   writeFileSync(path, appImage());
+  return path;
+}
+
+/** Writes `path` as `size` zero bytes that take no space on the disk (a sparse file): the tests' files stay behind. */
+export function sparseFile(path: string, size: number): void {
+  writeFileSync(path, "");
+  truncateSync(path, size);
+}
+
+/** A `.bin` one byte larger than the 16 MiB the server accepts. */
+export function oversizedFile(): string {
+  const path = join(tempDir("by-big-"), "big.bin");
+  sparseFile(path, MAX_FLASH_IMAGE_BYTES + 1);
   return path;
 }
 

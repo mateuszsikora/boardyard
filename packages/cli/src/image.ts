@@ -9,10 +9,12 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  BoardyardError,
   buildPathProblem,
   FLASH_FILES_FIELD,
   FLASH_IMAGE_FIELD,
   FLASH_SECTOR_BYTES,
+  MAX_FLASH_IMAGE_BYTES,
   normalizeBuildPath,
   parseFlashOffset,
 } from "@boardyard/shared";
@@ -95,7 +97,32 @@ export function defaultOffset(data: Uint8Array): number | null {
   return null;
 }
 
-async function readBuild(dir: string): Promise<LocalImage> {
+/** Throws `payload_too_large` (exit 2) with the server's own message for an image of more bytes than it accepts. */
+function checkBytes(size: number): void {
+  if (size <= MAX_FLASH_IMAGE_BYTES) return;
+  throw new BoardyardError("payload_too_large", {
+    message: `The image is ${size} bytes, more than the ${MAX_FLASH_IMAGE_BYTES} bytes the server accepts.`,
+    details: { limit: MAX_FLASH_IMAGE_BYTES, size },
+  });
+}
+
+/**
+ * The bytes of the files at `paths` together, without reading them; one that cannot be looked up counts as 0, and
+ * reading it then says why.
+ */
+async function bytesOnDisk(paths: readonly string[]): Promise<number> {
+  const sizes = await Promise.all(
+    paths.map((path) =>
+      stat(path).then(
+        (file) => file.size,
+        () => 0,
+      ),
+    ),
+  );
+  return sizes.reduce((sum, size) => sum + size, 0);
+}
+
+async function readBuild(dir: string, partBytes: number): Promise<LocalImage> {
   const argsPath = join(dir, FLASHER_ARGS);
   let text: string;
   try {
@@ -114,7 +141,7 @@ async function readBuild(dir: string): Promise<LocalImage> {
     throw usage(`${argsPath} has no flash_files object.`);
   }
   const files = new Map<string, Uint8Array>([[FLASHER_ARGS, Buffer.from(text)]]);
-  const parts: ImagePart[] = [];
+  const entries: { key: string; offset: number; name: string }[] = [];
   for (const [key, value] of Object.entries(flashFiles)) {
     if (typeof value !== "string") throw usage(`${argsPath} lists no file name at ${key}.`);
     const name = normalizeBuildPath(value);
@@ -130,6 +157,11 @@ async function readBuild(dir: string): Promise<LocalImage> {
     } catch {
       throw usage(`${argsPath} lists ${name} at "${key}", which is not an offset.`);
     }
+    entries.push({ key, offset, name });
+  }
+  checkBytes(partBytes + (await bytesOnDisk(entries.map((entry) => join(dir, entry.name)))));
+  const parts: ImagePart[] = [];
+  for (const { key, offset, name } of entries) {
     let data: Uint8Array;
     try {
       data = await readFile(join(dir, name));
@@ -161,19 +193,24 @@ async function readBuild(dir: string): Promise<LocalImage> {
 /**
  * Reads the image at `path`: a build directory (or its `flasher_args.json`), or a `.bin` written at `offset`, else at
  * `defaultOffset`. Throws a usage error (exit 2) when the path cannot be read, an offset is given for a build
- * directory, or a `.bin` needs one.
+ * directory, or a `.bin` needs one, and `payload_too_large` before reading an image that, with the `partBytes` of the
+ * files flashed next to it, is larger than the server accepts.
  */
-export async function loadImage(path: string, offset: string | undefined): Promise<LocalImage> {
+export async function loadImage(path: string, offset: string | undefined, partBytes = 0): Promise<LocalImage> {
   let isDirectory: boolean;
+  let size: number;
   try {
-    isDirectory = (await stat(path)).isDirectory();
+    const found = await stat(path);
+    isDirectory = found.isDirectory();
+    size = found.size;
   } catch {
     throw usage(`No such image: ${path}.`);
   }
   if (isDirectory || basename(path) === FLASHER_ARGS) {
     if (offset !== undefined) throw usage(`--offset applies to a single .bin; ${FLASHER_ARGS} gives the offsets.`);
-    return readBuild(isDirectory ? path : dirname(path));
+    return readBuild(isDirectory ? path : dirname(path), partBytes);
   }
+  checkBytes(size + partBytes);
   let data: Uint8Array;
   try {
     data = await readFile(path);
@@ -236,11 +273,21 @@ function checkOverlaps(parts: readonly ImagePart[], shown: ReadonlyMap<ImagePart
 }
 
 /**
+ * Returns `image` once `checkBytes` accepts what was read: a pipe (`<(…)` in a shell) has no size before it is read.
+ */
+function checkSize(image: LocalImage): LocalImage {
+  checkBytes(imageBytes(image));
+  return image;
+}
+
+/**
  * The image `by flash` and `by run` upload: IMAGE (`path`, read by `loadImage` with `offset`), the files of
  * `--part` (`parts`), or both. One part alone is a `.bin` at its offset; anything else with a part is a synthesized build
  * directory that keeps the keys of IMAGE's `flasher_args.json` and its partition table entry. A part's file keeps its
  * base name unless another file of the upload has it (`freeName`). Throws a usage error (exit 2) without IMAGE or a part,
- * for an offset without IMAGE, for a file that cannot be read, and for parts that share an erase sector.
+ * for an offset without IMAGE, for a file that cannot be read, and for parts that share an erase sector, and
+ * `payload_too_large` for an image over MAX_FLASH_IMAGE_BYTES (`checkBytes`), before its files are read when their sizes
+ * are known.
  */
 export async function loadImageWithParts(
   cwd: string,
@@ -256,8 +303,10 @@ export async function loadImageWithParts(
   if (path === undefined && offset !== undefined) {
     throw usage("The offset applies to a single .bin image; give each part its own offset instead.");
   }
-  const image = path === undefined ? null : await loadImage(resolve(cwd, path), offset);
-  if (parsed.length === 0 && image !== null) return image;
+  const partBytes = await bytesOnDisk(parsed.map((spec) => resolve(cwd, spec.path)));
+  if (path === undefined) checkBytes(partBytes);
+  const image = path === undefined ? null : await loadImage(resolve(cwd, path), offset, partBytes);
+  if (parsed.length === 0 && image !== null) return checkSize(image);
   const base = image === null ? [] : imageParts(image);
   const taken = new Set(base.map((part) => part.name));
   taken.add(FLASHER_ARGS);
@@ -282,7 +331,7 @@ export async function loadImageWithParts(
   checkOverlaps(all, shown);
   const [only] = added;
   if (image === null && added.length === 1 && only !== undefined) {
-    return { kind: "bin", name: only.name, offset: only.offset, data: only.data };
+    return checkSize({ kind: "bin", name: only.name, offset: only.offset, data: only.data });
   }
   const chip = image?.kind === "build" ? image.chip : null;
   const sorted = [...all].sort((a, b) => a.offset - b.offset);
@@ -292,7 +341,7 @@ export async function loadImageWithParts(
       : `${sorted.length} files`;
   // The build's own files keep their names, so its partition table entry still names the right file.
   const partitionTable = image?.kind === "build" ? image.partitionTable : null;
-  return { ...syntheticBuild(all, chip, image === null ? {} : buildArgs(image)), partitionTable, label };
+  return checkSize({ ...syntheticBuild(all, chip, image === null ? {} : buildArgs(image)), partitionTable, label });
 }
 
 /** What the image writes, region by region. */

@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   BoardyardError,
+  buildPathProblem,
   type Capabilities,
   captureSettings,
   FLASH_FILE_FIELDS,
@@ -22,6 +23,7 @@ import {
   FlashResultSchema,
   LeaseIdSchema,
   multipartTextFields,
+  normalizeBuildPath,
 } from "@boardyard/shared";
 import { Busboy } from "@fastify/busboy";
 import type { OpenAPIHono } from "@hono/zod-openapi";
@@ -30,13 +32,7 @@ import { z } from "zod";
 import type { AppEnv, Services } from "../app.ts";
 import { board, boardSettings } from "../db/schema.ts";
 import type { FlashImage } from "../drivers/contract.ts";
-import {
-  buildPathProblem,
-  imageFromBin,
-  imageFromBuild,
-  MAX_IMAGE_BYTES,
-  normalizePath,
-} from "../drivers/esp/image.ts";
+import { imageFromBin, imageFromBuild, MAX_IMAGE_BYTES } from "../drivers/esp/image.ts";
 import { busyError } from "../leases/occupation.ts";
 import { capabilitiesOf } from "./boards.ts";
 import { FORM_BODY_HINT, invalidRequest } from "./errors.ts";
@@ -79,8 +75,9 @@ const tooLarge = (limit: number) =>
  * Reads a multipart body into `dir`, a part at a time: each file goes to `part-<n>` (the client's file name is
  * only a key, never a path on disk), and text fields are kept. Refuses a `Content-Length` over `limit` before
  * reading anything, and any body once more than `limit` bytes of it have arrived. A file of the `files` parts
- * must have a relative path inside the build directory as its name (`buildPathProblem`). `onField` is called with each
- * text field as it arrives.
+ * must have a relative path inside the build directory as its name (`buildPathProblem`). A file that cannot be
+ * written (a full disk) ends the upload with the system error, which the route answers as `internal_error`.
+ * `onField` is called with each text field as it arrives.
  */
 export async function receiveUpload(
   request: Request,
@@ -98,8 +95,11 @@ export async function receiveUpload(
 
   const fields: Record<string, string | string[]> = {};
   const files: UploadedFile[] = [];
-  const streams: Readable[] = [];
   const writes: Promise<void>[] = [];
+  // Stops reading the body and writing the files. Destroying single streams is not enough (#216): a file stream that
+  // has all its data but has not emitted `end` yet counts as finished for `pipeline`, which then waits forever for a
+  // write stream that nothing ends, and a counter that has passed on the whole body no longer stops the parser.
+  const stop = new AbortController();
   let failure: unknown;
   let received = 0;
   const counter = new Transform({
@@ -111,7 +111,7 @@ export async function receiveUpload(
   });
   const fail = (error: unknown) => {
     failure ??= error;
-    counter.destroy(error instanceof Error ? error : new Error(String(error)));
+    stop.abort();
   };
   const fileFields: readonly string[] = FLASH_FILE_FIELDS;
   const parser = Busboy({
@@ -129,12 +129,11 @@ export async function receiveUpload(
   parser.on("file", (field, stream, sent: string | undefined) => {
     // A part without a filename parameter has none; the build directory check then refuses it.
     const filename = sent ?? "";
-    streams.push(stream);
     if (failure !== undefined) {
       stream.resume();
       return;
     }
-    const name = field === FLASH_FILES_FIELD ? normalizePath(filename) : filename;
+    const name = field === FLASH_FILES_FIELD ? normalizeBuildPath(filename) : filename;
     const problem = field === FLASH_FILES_FIELD ? buildPathProblem(name) : null;
     if (problem !== null) {
       stream.resume();
@@ -150,15 +149,21 @@ export async function receiveUpload(
     }
     const path = join(dir, `part-${files.length}`);
     files.push({ field: field as UploadedFile["field"], name, path });
-    writes.push(pipeline(stream, createWriteStream(path, { flags: "wx" })));
+    const write = pipeline(stream, createWriteStream(path, { flags: "wx" }), { signal: stop.signal });
+    // Handled as it happens: nothing reads the file any more, so the parser would wait forever, and a rejection without
+    // a handler ends the process. Other errors, a body cut off or the abort itself, come from the body's pipeline.
+    write.catch((error: NodeJS.ErrnoException) => {
+      if (error.syscall !== undefined) fail(error);
+    });
+    writes.push(write);
   });
   parser.on("partsLimit", () => fail(invalid(`The upload has more than ${MAX_UPLOAD_PARTS} parts.`)));
   try {
     const body = Readable.fromWeb(request.body as unknown as WebReadableStream<Uint8Array>);
-    await pipeline(body, counter, parser);
+    await pipeline(body, counter, parser, { signal: stop.signal });
     await Promise.all(writes);
   } catch (error) {
-    for (const stream of streams) stream.destroy();
+    stop.abort();
     await Promise.allSettled(writes);
     if (failure !== undefined) throw failure;
     if (error instanceof BoardyardError) throw error;

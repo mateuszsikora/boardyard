@@ -343,6 +343,26 @@ export const FLASH_IMAGE_FIELD = "image";
  */
 export const FLASH_FILES_FIELD = "files";
 
+/** A file's path in a build directory as the upload names it: forward slashes, no leading `./`. */
+export function normalizeBuildPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+}
+
+/**
+ * Why a (normalized) path cannot name a file of a build directory, as a clause (`is an absolute path`), or null
+ * when it can. Names in an upload and in `flasher_args.json` are only keys into the uploaded files (plan U13), so
+ * one that is absolute or climbs out with `..` is refused outright, before any lookup, and can never make the
+ * server flash (and so read back) a file of its own, such as `/data/auth-secret`. `by` checks the same before it
+ * uploads anything.
+ */
+export function buildPathProblem(path: string): string | null {
+  if (path === "") return "has no name";
+  if (path.includes("\0")) return "contains a NUL byte";
+  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return "is an absolute path";
+  if (path.split("/").includes("..")) return "leaves the build directory with ..";
+  return null;
+}
+
 /** The names of the file parts of a flash upload; every other part is a text field. */
 export const FLASH_FILE_FIELDS = [FLASH_IMAGE_FIELD, FLASH_FILES_FIELD] as const;
 

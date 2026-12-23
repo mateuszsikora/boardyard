@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -67,6 +67,23 @@ describe("loadImage", () => {
     expect(image.chip).toBe("esp32");
     expect(await loadImage(join(dir, "flasher_args.json"), undefined)).toMatchObject({ kind: "build" });
     await expect(loadImage(dir, "0x0")).rejects.toThrow("--offset applies to a single .bin");
+  });
+
+  it("refuses a flasher_args.json that names a file outside the build directory, though the file exists", async () => {
+    const parent = tempDir("by-outside-");
+    const dir = join(parent, "build");
+    mkdirSync(dir);
+    writeFileSync(join(parent, "data.bin"), "data");
+    for (const [file, problem] of [
+      ["../data.bin", "leaves the build directory with .."],
+      ["..\\data.bin", "leaves the build directory with .."],
+      [join(parent, "data.bin"), "is an absolute path"],
+    ]) {
+      writeFileSync(join(dir, "flasher_args.json"), JSON.stringify({ flash_files: { "0x200000": file } }));
+      await expect(loadImage(dir, undefined)).rejects.toThrow(
+        `names ${JSON.stringify(file)} at 0x200000, which ${problem}; files are named by their path inside the build directory.`,
+      );
+    }
   });
 });
 

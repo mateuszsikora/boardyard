@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type FarmEvent,
@@ -11,7 +12,7 @@ import {
 } from "@boardyard/shared";
 import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
-import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from "../../src/api/flash.ts";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_PARTS, receiveUpload, UPLOADS_DIR } from "../../src/api/flash.ts";
 import { FakeClock } from "../../src/clock.ts";
 import { boardHealth, leaseItem, operation } from "../../src/db/schema.ts";
 import { FakeDeviceSource } from "../../src/devices/fake-source.ts";
@@ -701,6 +702,79 @@ it("refuses flasher_args.json paths outside the build directory before esptool r
   const response = await t.flash(form);
   expect(response.status).toBe(400);
   expect(t.driver.callsOf("flash")).toHaveLength(0);
+});
+
+it("answers a refusal that follows a large file, removes the upload and takes the next flash (#216)", async () => {
+  const t = await setup();
+  const refusals: [message: string, add: (form: FormData) => void][] = [
+    ["The build directory has app.bin twice.", (form) => form.append("files", new Blob(["x"]), "app.bin")],
+    ["leaves the build directory with ..", (form) => form.append("files", new Blob(["x"]), "../data.bin")],
+    ["is an absolute path", (form) => form.append("files", new Blob(["x"]), "/data.bin")],
+    ["The field board is longer than 4096 bytes.", (form) => form.append("board", "x".repeat(5000))],
+    [
+      `The upload has more than ${MAX_UPLOAD_PARTS} parts.`,
+      (form) => {
+        for (let n = 0; n < MAX_UPLOAD_PARTS; n++) form.append("files", new Blob(["x"]), `${n}.bin`);
+      },
+    ],
+  ];
+  for (const [message, add] of refusals) {
+    const form = new FormData();
+    form.append("files", new Blob([new Uint8Array(1_000_000)]), "app.bin");
+    add(form);
+    const response = await t.flash(form);
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("invalid_request");
+    expect(body.error.message).toContain(message);
+    expect(readdirSync(join(t.dataDir, UPLOADS_DIR))).toEqual([]);
+  }
+  expect(t.driver.callsOf("flash")).toHaveLength(0);
+  expect((await t.drive(t.flash(binForm({ offset: "0x10000" })))).status).toBe(200);
+});
+
+it("refuses a body that passes the limit right after a large file (#216)", async () => {
+  const form = new FormData();
+  form.append("files", new Blob([new Uint8Array(1_000_000)]), "app.bin");
+  form.append("files", new Blob([new Uint8Array(100_000)]), "data.bin");
+  const dir = mkdtempSync(join(tmpdir(), "boardyard-upload-"));
+  try {
+    const request = new Request("http://farm.example/", { method: "POST", body: form });
+    await expect(receiveUpload(request, dir, 1_050_000)).rejects.toMatchObject({ code: "payload_too_large" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("answers internal_error when a file cannot be written while the body arrives, and takes the next flash", async () => {
+  const t = await setup();
+  const uploads = () => (existsSync(join(t.dataDir, UPLOADS_DIR)) ? readdirSync(join(t.dataDir, UPLOADS_DIR)) : []);
+  // Below and above what the streams buffer: the large file's write fails while the parser waits for its reader.
+  for (const size of [1_000, 1_000_000]) {
+    const req = httpRequest(new URL(`${t.server.url}/api/v1/leases/${t.id}/flash`), {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=x" },
+    });
+    const answered = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      req.on("response", async (res) => {
+        resolve({ status: res.statusCode ?? 0, body: Buffer.concat(await res.toArray()).toString() });
+      });
+      req.on("error", reject);
+    });
+    req.write('--x\r\nContent-Disposition: form-data; name="offset"\r\n\r\n0x10000\r\n');
+    await eventually(() => uploads().length === 1);
+    // A taken name stands in for a full disk: the write stream fails with a system error either way.
+    writeFileSync(join(t.dataDir, UPLOADS_DIR, uploads()[0] ?? "", "part-0"), "");
+    req.write('--x\r\nContent-Disposition: form-data; name="image"; filename="app.bin"\r\n\r\n');
+    req.write(Buffer.alloc(size, 0xe9));
+    req.end("\r\n--x--\r\n");
+    const { status, body } = await answered;
+    expect(status).toBe(500);
+    expect(JSON.parse(body)).toMatchObject({ error: { code: "internal_error" } });
+    expect(body).not.toContain(UPLOADS_DIR);
+    expect(uploads()).toEqual([]);
+  }
+  expect((await t.drive(t.flash(binForm({ offset: "0x10000" })))).status).toBe(200);
 });
 
 it("refuses an upload without an image, or with an image and no offset", async () => {

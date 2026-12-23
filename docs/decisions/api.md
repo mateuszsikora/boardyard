@@ -363,3 +363,11 @@ A backup file carries `schemaVersion` (`BACKUP_SCHEMA_VERSION`, 1 today), and a 
 The backup schema is strict, as requests are ([the decision](#requests-are-strict-responses-are-tolerant)): a file within the server's version has only fields the server knows, so a field it does not know is a file edited by hand. A field added to the file raises the version.
 
 **Rejected:** new error codes for the two cases, because the error table maps every code to an exit code and a hint for `by`, which never reads a backup, and `invalid_request` with a reason says the same. **Rejected:** importing what a newer file has in common with this version, because a field whose meaning changed would be written wrong without anyone noticing.
+
+## The newest log lines and events are asked for by name
+
+Status: decided (#205)
+
+`GET /leases/:id/log` takes `tail`, the last that many lines the board printed, and `GET /events` takes `newest=true`, the newest `limit` events. Without them both still start at the oldest entry, so a client that pages from the start keeps working. Neither goes with `since`, which names the other end to start from. Both answer oldest first with a cursor that continues after the newest entry, so one call shows the present and is the start for following it; `newest=true&limit=1` gives the current cursor. `tail` counts lines, as `tail`, `docker logs` and `kubectl logs` do, and only the board's, because those are what `by log` prints; `limit` still bounds the bytes. When it leaves out lines that were asked for, the answer has `omitted: true` and not `truncated: true`, because `truncated` tells a client to read on from `cursor`, where nothing follows.
+
+**Rejected:** `tail` in bytes, because `--tail 20` would then print 20 bytes to everyone who knows the flag from other tools. **Rejected:** starting at the newest entry by default, because it changes what every existing call returns. **Rejected:** a route for the current event cursor alone, because one event more costs nothing. **Rejected:** a negative `limit` or an `order` parameter for events, because a descending answer would need a second meaning for `cursor`.

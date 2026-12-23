@@ -1,6 +1,6 @@
 // Reading a lease's session log in bounded pieces, shared by `by log` and the read_serial tool of `by mcp`: from a
-// cursor or time, at most a number of bytes, optionally polling until a regular expression matches the board's
-// output or a timeout passes. Documented in docs/features/cli-technical.md.
+// cursor or time, or its last lines, at most a number of bytes, optionally reading on until a regular expression
+// matches the board's output or a timeout passes. Documented in docs/features/cli-technical.md.
 
 import {
   BoardyardError,
@@ -19,22 +19,28 @@ export const DEFAULT_READ_BYTES = 8192;
 /** How long a read waits for its pattern without a timeout, and at most, in seconds. */
 export const DEFAULT_PATTERN_TIMEOUT = 10;
 export const MAX_PATTERN_TIMEOUT = 300;
-/** The pause between two reads while a read waits for its pattern. */
+/** The pause between two reads while a read that has reached the end of the log waits for its pattern. */
 const POLL_MS = 250;
+/**
+ * How much a wait for a pattern reads at once at least, and how much of the raw output before that it searches again,
+ * also when fewer bytes are returned. Not more, because a pattern such as `.*READY` takes time that grows with the
+ * square of a text without line endings.
+ */
+const SEARCH_BYTES = DEFAULT_READ_BYTES;
 
 export type SerialRead = {
-  /** What was read; continue after it with `since` set to `log.cursor`. */
+  /** What was read, with a pattern the newest of it; continue after it with `since` set to `log.cursor`. */
   log: LogRead;
-  /** Whether the pattern appeared before the timeout or the byte limit; null without a pattern. */
+  /** Whether the pattern appeared before the timeout; null without a pattern. */
   matched: boolean | null;
-  /** What ended a read whose pattern did not match: the byte limit (`bytes`) or the timeout; else null. */
-  stoppedBy: "bytes" | "timeout" | null;
 };
 
 export type SerialReadOptions = {
   leaseId: string;
   board?: string | undefined;
   since?: string | undefined;
+  /** Read the last this many lines of the board instead of from `since`; not with `pattern`. */
+  tail?: number | undefined;
   format: LogFormat;
   maxBytes: number;
   /** The most JSON characters the entries of a lines read may take (`maxCharsOf`); no limit without it. */
@@ -122,58 +128,231 @@ const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
+/** What the entries of an answer may still take: bytes of output (`entryBytes`) and characters of JSON. */
+type Room = { bytes: number; chars: number };
+
+/** Takes `entry` out of `room` when it fits, and says whether it did. */
+function take(room: Room, entry: LogEntry): boolean {
+  const bytes = room.bytes - entryBytes(entry);
+  const chars = room.chars === Number.POSITIVE_INFINITY ? room.chars : room.chars - entryChars([entry]);
+  if (bytes < 0 || chars < 0) return false;
+  room.bytes = bytes;
+  room.chars = chars;
+  return true;
+}
+
+const isLine = (entry: LogEntry) => entry.kind === "line";
+const isBoardLine = (entry: LogEntry): entry is Extract<LogEntry, { kind: "line" }> =>
+  entry.kind === "line" && entry.dir === "rx";
+
+/** The newest of `entries` that fit in `room`, which they are taken out of. */
+function newest(entries: LogEntry[], room: Room): LogEntry[] {
+  let start = entries.length;
+  while (start > 0 && take(room, entries[start - 1] as LogEntry)) start--;
+  return entries.slice(start);
+}
+
 /**
- * Reads the lease's session log from `since` (or its start), at most `maxBytes`, and entries of at most `maxChars`: a
- * lines read with more is read again with a lower limit, so that its cursor is where it was cut. With a
- * pattern, reads again every 250 ms until the board's output matches it, a limit is reached, the server cuts a read
- * short, or `timeout` seconds pass; the reads are joined into one.
+ * Reads the lease's session log from `since` (or its start), or its last `tail` lines: at most `maxBytes`, and entries
+ * of at most `maxChars`. A lines read from `since` with more entries is read again with a lower limit, so that its
+ * cursor is where it was cut; the last lines lose the oldest of them, since their cursor is the end of the log.
+ *
+ * With a pattern, reads on, at once while the log holds more and every 250 ms at its end, until the board's output
+ * matches it or `timeout` seconds pass. It searches at least SEARCH_BYTES at a time, whatever the limits are, and
+ * returns the newest output that fits in them, with `omitted` when some was left out: the oldest, or the rest of a
+ * matching line longer than `maxBytes`. When the match and what was read after it do not fit, the last read is made
+ * again so that no output of the board follows the match, and `cursor` continues after it.
  */
 export async function readSerial(client: Client, options: SerialReadOptions, signal: AbortSignal): Promise<SerialRead> {
-  const { pattern } = options;
+  const { pattern, maxBytes, tail, maxChars = Number.POSITIVE_INFINITY } = options;
+  const readFrom = (since: string | undefined, limit: number) => {
+    signal.throwIfAborted();
+    return client.call("readLog", LogReadSchema, {
+      params: { id: options.leaseId },
+      query: {
+        board: options.board,
+        format: options.format,
+        since,
+        limit: String(limit),
+        tail: tail === undefined ? undefined : String(tail),
+      },
+      signal,
+    });
+  };
+  if (pattern === null) {
+    const log = await readFrom(options.since, maxBytes);
+    if (log.format === "raw") return { log, matched: null };
+    if (tail !== undefined) {
+      const kept = newest(log.entries, { bytes: Number.POSITIVE_INFINITY, chars: maxChars });
+      // The last line always fits, as the first does in a read from a cursor.
+      const lastLine = log.entries.findLastIndex(isLine);
+      const entries = lastLine === -1 || kept.some(isLine) ? kept : log.entries.slice(lastLine);
+      return { log: entries.length < log.entries.length ? { ...log, entries, omitted: true } : log, matched: null };
+    }
+    const fit = fittingEntries(log.entries, maxChars);
+    if (fit === log.entries.length) return { log, matched: null };
+    const limit = Math.min(maxBytes, limitFor(log.entries.slice(0, fit)));
+    return { log: await readFrom(options.since, limit), matched: null };
+  }
+
   const deadline = Date.now() + options.timeout * 1000;
-  const entries: LogEntry[] = [];
-  const chunks: Buffer[] = [];
+  const search = options.format === "lines" ? searchLines(pattern, maxBytes, maxChars) : searchBytes(pattern, maxBytes);
   let since = options.since;
-  let left = options.maxBytes;
-  let charsLeft = options.maxChars ?? Number.POSITIVE_INFINITY;
-  let matched = pattern === null ? null : false;
   for (;;) {
     const from = since;
-    const readUpTo = (limit: number) =>
-      client.call("readLog", LogReadSchema, {
-        params: { id: options.leaseId },
-        query: { board: options.board, format: options.format, since: from, limit: String(limit) },
-        signal,
-      });
-    let read = await readUpTo(left);
-    if (read.format === "lines") {
-      const fit = fittingEntries(read.entries, charsLeft);
-      if (fit < read.entries.length) read = await readUpTo(Math.min(left, limitFor(read.entries.slice(0, fit))));
-    }
+    const read = await readFrom(from, Math.max(maxBytes, SEARCH_BYTES));
+    const last = await search.add(read, (limit) => readFrom(from, limit));
+    if (last !== null) return { log: search.join(last), matched: true };
+    if (Date.now() >= deadline) return { log: search.join(read), matched: false };
     since = read.cursor;
-    if (read.format === "lines") {
-      charsLeft -= entryChars(read.entries);
-      entries.push(...read.entries);
-      left -= logBytes(read);
-      if (pattern !== null) {
-        matched = read.entries.some((entry) => entry.kind === "line" && entry.dir === "rx" && pattern.test(entry.text));
-      }
-    } else {
-      const bytes = Buffer.from(read.data, "base64");
-      chunks.push(bytes);
-      left -= bytes.length;
-      if (pattern !== null) matched = pattern.test(Buffer.concat(chunks).toString("utf8"));
-    }
-    const full = read.truncated || left <= 0 || charsLeft <= 0;
-    const done = pattern === null || matched === true || full || Date.now() >= deadline;
-    if (done) {
-      const log: LogRead =
-        read.format === "lines" ? { ...read, entries } : { ...read, data: Buffer.concat(chunks).toString("base64") };
-      const stoppedBy = matched !== false ? null : full ? "bytes" : "timeout";
-      return { log, matched, stoppedBy };
-    }
-    await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), signal);
+    if (!read.truncated) await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), signal);
   }
+}
+
+/** The newest output of the reads of one wait for a pattern. */
+type Search = {
+  /**
+   * Adds the next read. Null when the pattern does not match the board's output with it; else the read, or a shorter
+   * one that `again` made from the same place and that ends with the match.
+   */
+  add(read: LogRead, again: (limit: number) => Promise<LogRead>): Promise<LogRead | null>;
+  /** `last`, the read added last, with the newest output of all of them. */
+  join(last: LogRead): LogRead;
+};
+
+/** At most `room` bytes of `text`, from character `from` on, or from earlier when there is room before it. */
+function excerpt(text: string, from: number, room: number): string {
+  const bytes = Buffer.from(text);
+  const inCharacter = (at: number) => at < bytes.length && ((bytes[at] as number) & 0xc0) === 0x80;
+  let start = Math.max(0, Math.min(Buffer.byteLength(text.slice(0, from)), bytes.length - room));
+  while (inCharacter(start)) start++;
+  let end = Math.min(bytes.length, start + room);
+  while (end > start && inCharacter(end)) end--;
+  return bytes.toString("utf8", start, end);
+}
+
+function searchLines(pattern: RegExp, maxBytes: number, maxChars: number): Search {
+  let entries: LogEntry[] = [];
+  let omitted = false;
+  const wholeRoom = (): Room => ({ bytes: maxBytes, chars: maxChars });
+  const keep = (more: LogEntry[]) => {
+    const all = entries.concat(more);
+    entries = newest(all, wholeRoom());
+    // A last line that does not fit is returned all the same, from where it fits in maxBytes.
+    const line = entries.some(isLine) ? undefined : all[all.length - entries.length - 1];
+    if (line?.kind === "line") {
+      const text = excerpt(line.text, line.text.length, maxBytes - 1);
+      entries.unshift({ ...line, text });
+      omitted ||= text !== line.text;
+    }
+    omitted ||= entries.length < all.length;
+  };
+  /** Keeps the matching line, then what follows it, then what came before it, as far as they fit. */
+  const keepMatch = (more: LogEntry[], at: number) => {
+    const line = more[at] as Extract<LogEntry, { kind: "line" }>;
+    const whole = entryBytes(line) <= maxBytes;
+    const match = whole ? line : { ...line, text: excerpt(line.text, line.text.search(pattern), maxBytes - 1) };
+    const room = wholeRoom();
+    // It is returned even when it takes more JSON than the entries may.
+    if (!take(room, match)) room.bytes = room.chars = 0;
+    let end = at + 1;
+    while (end < more.length && take(room, more[end] as LogEntry)) end++;
+    const older = entries.concat(more.slice(0, at));
+    const before = whole ? newest(older, room) : [];
+    omitted ||= !whole || end < more.length || before.length < older.length;
+    entries = [...before, match, ...more.slice(at + 1, end)];
+  };
+  return {
+    async add(read, again) {
+      if (read.format !== "lines") return null;
+      const at = read.entries.findIndex((entry) => isBoardLine(entry) && pattern.test(entry.text));
+      if (at === -1) {
+        keep(read.entries);
+        return null;
+      }
+      const upToMatch = read.entries.slice(0, at + 1);
+      const wanted = upToMatch.filter(isBoardLine).length;
+      const next = read.entries.slice(at + 1).find(isBoardLine);
+      let last = read;
+      const room = wholeRoom();
+      if (next !== undefined && !read.entries.slice(at).every((entry) => take(room, entry))) {
+        // Read as far as the log goes without another line of the board after the match. Only the server knows how
+        // many bytes of the log a line took, so look for that limit, starting around what the lines' text says.
+        const guess = logBytes({ ...read, entries: upToMatch }) + upToMatch.length;
+        const guesses = [guess, guess + entryBytes(next) + 1];
+        let low = 0;
+        let high = Math.max(maxBytes, SEARCH_BYTES);
+        while (high - low > 1) {
+          const guessed = guesses.shift();
+          const limit =
+            guessed !== undefined && guessed > low && guessed < high ? guessed : Math.floor((low + high) / 2);
+          const shorter = await again(limit);
+          if (shorter.format !== "lines") break;
+          if (shorter.entries.filter(isBoardLine).length > wanted) {
+            high = limit;
+          } else {
+            low = limit;
+            last = shorter;
+          }
+        }
+      }
+      // The same line in `last`, where fewer lines to the board can come before it: those that ended after it.
+      let lines = 0;
+      keepMatch(
+        last.entries,
+        last.entries.findIndex((entry) => isBoardLine(entry) && ++lines === wanted),
+      );
+      return last;
+    },
+    join: (last) => (last.format === "lines" ? { ...last, entries, omitted } : last),
+  };
+}
+
+function searchBytes(pattern: RegExp, maxBytes: number): Search {
+  // Matches from its lastIndex on, so that `^` does not match where older output was cut off.
+  const later = new RegExp(pattern.source, "g");
+  let kept: Buffer = Buffer.alloc(0);
+  let total = 0;
+  const keep = (bytes: Buffer) => {
+    total += bytes.length;
+    kept = Buffer.concat([kept, bytes]).subarray(-Math.max(maxBytes, SEARCH_BYTES));
+  };
+  return {
+    async add(read, again) {
+      if (read.format !== "raw") return null;
+      const bytes = Buffer.from(read.data, "base64");
+      const searched = Buffer.concat([kept, bytes]);
+      later.lastIndex = total > kept.length ? 1 : 0;
+      const match = later.exec(searched.toString("utf8"));
+      if (match === null) {
+        keep(bytes);
+        return null;
+      }
+      const end = byteOffset(searched, match.index + match[0].length) - kept.length;
+      const fits = searched.length - byteOffset(searched, match.index) <= maxBytes;
+      const last = fits || end <= 0 || end >= bytes.length ? read : await again(end);
+      keep(last.format === "raw" ? Buffer.from(last.data, "base64") : bytes);
+      return last;
+    },
+    join: (last) =>
+      last.format === "raw"
+        ? { ...last, data: kept.subarray(-maxBytes).toString("base64"), omitted: total > maxBytes }
+        : last,
+  };
+}
+
+/** How many of `bytes` make the first `length` characters of their UTF-8 text, also when some are not UTF-8. */
+function byteOffset(bytes: Buffer, length: number): number {
+  let low = 0;
+  let high = bytes.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (bytes.toString("utf8", 0, middle).length < length) low = middle + 1;
+    else high = middle;
+  }
+  // The rest of a character of several bytes.
+  while (low > 0 && low < bytes.length && ((bytes[low] as number) & 0xc0) === 0x80) low++;
+  return low;
 }
 
 /** What `limitCapture` cuts, and to what. */

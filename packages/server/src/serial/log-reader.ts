@@ -1,11 +1,13 @@
 // The reader of session logs (plan U8, R14, KTD7): resolves `since` as a cursor or a time, reads the segments
-// from there, and answers a `LogRead` in `raw` (board bytes) or `lines` (one timestamp per line, and markers)
-// format, with the cursor to continue from. Documented in docs/features/serial-logs-technical.md.
+// from there, or finds the last lines of the log, and answers a `LogRead` in `raw` (board bytes) or `lines` (one
+// timestamp per line, and markers) format, with the cursor to continue from. Documented in
+// docs/features/serial-logs-technical.md.
 
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
   BoardyardError,
+  type LogCursor,
   type LogDirection,
   type LogEntry,
   type LogFormat,
@@ -53,6 +55,8 @@ export type ReadLogOptions = {
   since?: string | undefined;
   /** Bytes of data at most; DEFAULT_READ_LIMIT without it. */
   limit?: number | undefined;
+  /** Read the last this many lines of the board, as far as `limit` allows, instead of from `since`. */
+  tail?: number | undefined;
   /**
    * The log is complete: recording has ended, so a last line without its line ending is returned. While the log is
    * written, such a line waits for its ending, and the cursor stays at its start.
@@ -189,6 +193,104 @@ async function positionAt(dataDir: string, segments: Segment[], at: number): Pro
   return end;
 }
 
+/**
+ * A record from which on the log holds more than `lines` line endings of the board, or enough bytes that the lines
+ * finished after it exceed `limit`: a read from there has the last `lines` lines, or the last `limit` bytes, whole.
+ * The start of the first segment when the log has less. Walks each segment once, the newest first; its records can
+ * only be found from its start. A line sent to the board that is open at that record is held from its own start, as a
+ * cursor does, when it started in the same segment.
+ */
+async function tailStart(
+  dataDir: string,
+  segments: Segment[],
+  format: LogFormat,
+  lines: number,
+  limit: number,
+): Promise<DecodedCursor> {
+  let needLines = lines + 1;
+  // Of the bytes after the record, less than `limit` each can be in the line of the board and the line to the board
+  // that are open at the end, which are held back, and in the one to the board that is open at the record, which
+  // counts where it started. What is left still exceeds `limit`.
+  let needBytes = 4 * limit;
+  for (const segment of segments.toReversed()) {
+    // The records that may be the start, with what the segment holds before each; the first of them is at `head`.
+    let window: { offset: number; lines: number; bytes: number; tx: LogPosition | null }[] = [];
+    let head = 0;
+    let seenLines = 0;
+    let seenBytes = 0;
+    let openTx: LogPosition | null = null;
+    const enoughFrom = (at: number) => {
+      const from = window[at];
+      return from !== undefined && (seenLines - from.lines >= needLines || seenBytes - from.bytes >= needBytes);
+    };
+    for await (const { offset, record } of segmentRecords(dataDir, segment, SEGMENT_HEADER_BYTES)) {
+      if (record?.type === "marker") openTx = null;
+      if (record?.type !== "data" || (format === "raw" && record.dir === "tx")) continue;
+      const { data, dir } = record;
+      window.push({ offset, lines: seenLines, bytes: seenBytes, tx: openTx });
+      seenBytes += data.length;
+      if (dir === "rx") for (const byte of data) if (byte === 0x0a) seenLines++;
+      if (dir === "tx") {
+        const next = data.lastIndexOf(0x0a) + 1;
+        if (next > 0 || openTx === null) openTx = { seq: segment.seq, offset, skip: next };
+        if (next === data.length) openTx = null;
+      }
+      while (enoughFrom(head + 1)) head++;
+      if (head > 4096) {
+        window = window.slice(head);
+        head = 0;
+      }
+    }
+    const from = window[head];
+    if (from !== undefined && enoughFrom(head)) {
+      const position = { seq: segment.seq, offset: from.offset, skip: 0 };
+      // Not from further back than a read holds a line, or this one would read most of the segment again.
+      const held = from.tx !== null && from.offset - from.tx.offset <= MAX_HOLD_BYTES;
+      return { position, holds: held && from.tx !== null ? { tx: from.tx } : {} };
+    }
+    needLines -= seenLines;
+    needBytes -= seenBytes;
+  }
+  return { position: { seq: segments[0]?.seq ?? 0, offset: SEGMENT_HEADER_BYTES, skip: 0 }, holds: {} };
+}
+
+/** The last `tail` lines of the board, at most `limit` bytes, with the entries between and after them. */
+async function readTail(options: ReadLogOptions, segments: Segment[], tail: number, limit: number): Promise<LogRead> {
+  const { dataDir, boardId, format } = options;
+  if (segments.length === 0) return empty(options, LOG_START);
+  const { position: start, holds } = await tailStart(dataDir, segments, format, tail, limit);
+  const records = recordsFrom(dataDir, segments, earliest([start, ...Object.values(holds)]));
+  if (format === "raw") {
+    const { data, cursor } = await readRaw(records, start, Number.POSITIVE_INFINITY);
+    let from = data.length;
+    // The ending of the last line does not start another one.
+    for (let lines = 0; lines < tail && from > 0; lines++) from = from < 2 ? 0 : data.lastIndexOf(0x0a, from - 2) + 1;
+    const omitted = data.length - from > limit;
+    if (omitted) from = data.length - limit;
+    return { format, boardId, data: data.subarray(from).toString("base64"), cursor, truncated: false, omitted };
+  }
+  const { done, cursor } = await readLines(records, start, holds, {
+    limit: Number.POSITIVE_INFINITY,
+    maxLine: Math.min(MAX_LINE_BYTES, limit),
+    ended: options.ended === true,
+    distance: (a, b) => logDistance(segments, a, b),
+  });
+  let from = done.length;
+  let lines = 0;
+  let bytes = 0;
+  let omitted = false;
+  while (from > 0 && lines < tail) {
+    const { entry, length, continues } = done[from - 1] as FinishedEntry;
+    omitted = bytes + length > limit;
+    if (omitted) break;
+    bytes += length;
+    // A line that was cut counts once, at its first piece.
+    if (entry.kind === "line" && entry.dir === "rx" && !continues) lines++;
+    from--;
+  }
+  return { format, boardId, entries: done.slice(from).map((d) => d.entry), cursor, truncated: false, omitted };
+}
+
 /** Where a read starts, and the lines a previous `lines` read held back. */
 async function startOf(dataDir: string, segments: Segment[], since: string | undefined): Promise<DecodedCursor> {
   if (since === undefined) return { position: LOG_START, holds: {} };
@@ -226,11 +328,12 @@ const earliest = (positions: LogPosition[]) => positions.reduce((a, b) => (compa
 /**
  * Reads a board's session log in a lease. `since` without it, a cursor, or a time; a cursor that names no
  * position of this log is `cursor_expired`. A time before the log starts reads from its start, one after it ends
- * reads nothing and answers the log's end as the cursor.
+ * reads nothing and answers the log's end as the cursor. With `tail` instead of `since`, reads the log's last lines.
  */
 export async function readLog(options: ReadLogOptions): Promise<LogRead> {
   const segments = options.index.list(options.leaseId, options.boardId);
   const limit = options.limit ?? DEFAULT_READ_LIMIT;
+  if (options.tail !== undefined) return readTail(options, segments, options.tail, limit);
   try {
     const { position, holds } = await startOf(options.dataDir, segments, options.since);
     let start = position;
@@ -242,12 +345,18 @@ export async function readLog(options: ReadLogOptions): Promise<LogRead> {
     if (options.format === "raw") {
       // A held-back rx line has not been returned in any form, so raw bytes resume at its start.
       const from = holds.rx ?? start;
-      return await readRaw(options.boardId, recordsFrom(options.dataDir, segments, from), from, limit);
+      const { data, ...rest } = await readRaw(recordsFrom(options.dataDir, segments, from), from, limit);
+      return { format: "raw", boardId: options.boardId, data: data.toString("base64"), ...rest };
     }
     const scan = earliest([start, ...Object.values(holds)]);
     const records = recordsFrom(options.dataDir, segments, scan);
-    const distance = (a: LogPosition, b: LogPosition) => logDistance(segments, a, b);
-    return await readLines(options.boardId, records, start, holds, limit, options.ended === true, distance);
+    const { done, ...rest } = await readLines(records, start, holds, {
+      limit,
+      maxLine: Math.min(MAX_LINE_BYTES, limit),
+      ended: options.ended === true,
+      distance: (a, b) => logDistance(segments, a, b),
+    });
+    return { format: "lines", boardId: options.boardId, entries: done.map((d) => d.entry), ...rest };
   } catch (error) {
     if (error instanceof LogFormatError && options.since !== undefined) throw logCursorExpired(options.since);
     throw error;
@@ -262,11 +371,10 @@ function empty(options: ReadLogOptions, at: LogPosition): LogRead {
 }
 
 async function readRaw(
-  boardId: string,
   records: AsyncGenerator<Located>,
   start: LogPosition,
   limit: number,
-): Promise<LogRead> {
+): Promise<{ data: Buffer; cursor: LogCursor; truncated: boolean }> {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let position = start;
@@ -291,13 +399,7 @@ async function readRaw(
     }
     position = { seq: segment.seq, offset: offset + size, skip: 0 };
   }
-  return {
-    format: "raw",
-    boardId,
-    data: Buffer.concat(chunks).toString("base64"),
-    cursor: encodeCursor(position),
-    truncated,
-  };
+  return { data: Buffer.concat(chunks), cursor: encodeCursor(position), truncated };
 }
 
 type PendingLine = {
@@ -307,6 +409,20 @@ type PendingLine = {
   dir: LogDirection;
   chunks: Uint8Array[];
   length: number;
+  /** It goes on with a line that was cut at `maxLine`. */
+  continues: boolean;
+};
+/**
+ * An entry of a `lines` read, where it starts, the bytes of the log it counts against the limit, and whether it goes
+ * on with a line that was cut.
+ */
+type FinishedEntry = { position: LogPosition; entry: LogEntry; length: number; continues: boolean };
+type LinesOptions = {
+  limit: number;
+  /** A line is cut at this many bytes. */
+  maxLine: number;
+  ended: boolean;
+  distance: (a: LogPosition, b: LogPosition) => number;
 };
 const decoder = new TextDecoder();
 
@@ -329,17 +445,15 @@ function lineText(chunks: Uint8Array[]): string {
  * budget counts source bytes, including line endings. Oversized lines are split at the budget.
  */
 async function readLines(
-  boardId: string,
   records: AsyncGenerator<Located>,
   start: LogPosition,
   holds: LogHolds,
-  limit: number,
-  ended: boolean,
-  distance: (a: LogPosition, b: LogPosition) => number,
-): Promise<LogRead> {
+  { limit, maxLine, ended, distance }: LinesOptions,
+): Promise<{ done: FinishedEntry[]; cursor: LogCursor; truncated: boolean }> {
   const from: Record<LogDirection, LogPosition> = { rx: holds.rx ?? start, tx: holds.tx ?? start };
   const open: Record<LogDirection, PendingLine | null> = { rx: null, tx: null };
-  const done: { position: LogPosition; entry: LogEntry }[] = [];
+  const wasCut: Record<LogDirection, boolean> = { rx: false, tx: false };
+  const done: FinishedEntry[] = [];
   let bytes = 0;
   let position = start;
   let truncated = false;
@@ -352,6 +466,8 @@ async function readLines(
     done.push({
       position: line.position,
       entry: { kind: "line", us: line.us, at: line.at, dir, text: lineText(line.chunks) },
+      length: line.length,
+      continues: line.continues,
     });
     bytes += line.length;
     return true;
@@ -363,7 +479,6 @@ async function readLines(
   const recordAt = (seq: number, offset: number): LogPosition => ({ seq, offset, skip: 0 });
   const startRecord = recordAt(start.seq, start.offset);
 
-  const maxLine = Math.min(MAX_LINE_BYTES, limit);
   let scanned = start;
   scan: for await (const { segment, offset, size, record } of records) {
     const here = recordAt(segment.seq, offset);
@@ -391,7 +506,8 @@ async function readLines(
       }
       const entry: LogEntry = { kind: "marker", us: record.us, at, marker: record.kind };
       if (record.detail !== null) entry.detail = record.detail;
-      done.push({ position: here, entry });
+      done.push({ position: here, entry, length: 0, continues: false });
+      wasCut.rx = wasCut.tx = false;
     } else {
       const { data, dir } = record;
       const resume = from[dir];
@@ -411,6 +527,7 @@ async function readLines(
           dir,
           chunks: [],
           length: 0,
+          continues: wasCut[dir],
         };
         open[dir] = line;
         const newline = data.indexOf(0x0a, i);
@@ -419,6 +536,7 @@ async function readLines(
         if (full) end = i + (maxLine - line.length);
         line.chunks.push(data.subarray(i, end));
         line.length += end - i;
+        wasCut[dir] = full && data[end - 1] !== 0x0a;
         i = end;
         scanned = i === data.length ? recordAt(segment.seq, offset + size) : { seq: segment.seq, offset, skip: i };
         if ((full || newline !== -1) && !finish(dir)) {
@@ -444,6 +562,6 @@ async function readLines(
       if (comparePositions(resume, start) < 0) held[dir] = resume;
     }
   }
-  const entries = done.sort((a, b) => comparePositions(a.position, b.position)).map((d) => d.entry);
-  return { format: "lines", boardId, entries, cursor: encodeCursor(position, held), truncated };
+  done.sort((a, b) => comparePositions(a.position, b.position));
+  return { done, cursor: encodeCursor(position, held), truncated };
 }

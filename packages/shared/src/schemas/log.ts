@@ -48,7 +48,23 @@ export const LogQuerySchema = z
     limit: fromDecimalString(z.int().positive().max(1_048_576))
       .optional()
       .describe("Maximum bytes of data to return, 1 to 1048576, as a decimal string."),
+    tail: fromDecimalString(z.int().positive().max(1_048_576))
+      .optional()
+      .describe(
+        "Read the end of the log instead: the last this many lines the board printed, 1 to 1048576, as a decimal string, as far as `limit` allows. Not with since.",
+      ),
   })
+  .superRefine(
+    (query, ctx) => {
+      if (query.since === undefined || query.tail === undefined) return;
+      ctx.addIssue({
+        code: "custom",
+        message: "Give at most one of since and tail: tail reads the end of the log.",
+        path: ["tail"],
+      });
+    },
+    refineDespiteOtherFields(["since", "tail"]),
+  )
   .meta({ id: "LogQuery" });
 export type LogQuery = z.infer<typeof LogQuerySchema>;
 
@@ -81,6 +97,11 @@ export const LogEntrySchema = z
   .meta({ id: "LogEntry" });
 export type LogEntry = z.infer<typeof LogEntrySchema>;
 
+const OmittedSchema = z
+  .boolean()
+  .optional()
+  .describe("True when the byte limit left out output that was read or asked for, mostly the oldest.");
+
 /** Response of `GET /leases/:id/log`, and the capture of a flash or reset. */
 export const LogReadSchema = z
   .discriminatedUnion("format", [
@@ -90,6 +111,7 @@ export const LogReadSchema = z
       entries: z.array(LogEntrySchema),
       cursor: LogCursorSchema.describe("Pass as `since` to continue after this read."),
       truncated: z.boolean().describe("True when `limit` cut the read short; continue from `cursor`."),
+      omitted: OmittedSchema,
     }),
     z.object({
       format: z.literal("raw"),
@@ -97,6 +119,7 @@ export const LogReadSchema = z
       data: z.base64().describe("Board bytes (rx only), base64."),
       cursor: LogCursorSchema,
       truncated: z.boolean(),
+      omitted: OmittedSchema,
     }),
   ])
   .meta({ id: "LogRead" });

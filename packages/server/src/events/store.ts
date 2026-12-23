@@ -3,7 +3,7 @@
 // event. Documented in docs/features/api-technical.md.
 
 import { BoardyardError, type EventList, type FarmEvent, type Owner } from "@boardyard/shared";
-import { and, asc, eq, gt, isNotNull, isNull, max, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, max, or, type SQL } from "drizzle-orm";
 import type { Queryable, Repository } from "../db/repository.ts";
 import { event, lease, ticket } from "../db/schema.ts";
 import type { EventColumns } from "../leases/scheduler.ts";
@@ -87,14 +87,19 @@ export function cursorExpired(since: string): BoardyardError {
  * has gaps, and kept notifications there would hand out a cursor the next read refuses. `cursor` is the ID of the
  * last event returned; when none is, it is `since`, or without `since` the newest stored event or the mark,
  * whichever is higher, so a viewer who sees nothing yet still starts from now next time, and a cursor this function
- * answers is never below the mark; null only while no event was ever stored.
+ * answers is never below the mark; null only while no event was ever stored. With `newest` it reads the last `limit`
+ * events above the mark instead of the first, still oldest first, so `cursor` is where the stream stands now.
  *
  * `since` is checked against `Repository.eventsPrunedThrough`, the highest ID pruning deleted: below it, events
  * after `since` may be gone, so it is `cursor_expired`; equal to it, nothing after it was deleted (pruning deletes
  * no ID above the mark), so it holds although its own row is gone; above it, it must name a stored event, since
  * IDs above the mark are never deleted, and one that names none is `cursor_expired` too.
  */
-export function readEvents(repo: Repository, viewer: EventViewer, query: { since?: string; limit: number }): EventList {
+export function readEvents(
+  repo: Repository,
+  viewer: EventViewer,
+  query: { since?: string; limit: number; newest?: boolean },
+): EventList {
   const q = repo.db;
   const prunedThrough = repo.eventsPrunedThrough(q);
   let after = prunedThrough;
@@ -113,9 +118,10 @@ export function readEvents(repo: Repository, viewer: EventViewer, query: { since
     .leftJoin(lease, eq(lease.id, event.leaseId))
     .leftJoin(ticket, eq(ticket.id, event.ticketId))
     .where(and(gt(event.id, after), visibleTo(viewer)))
-    .orderBy(asc(event.id))
+    .orderBy(query.newest ? desc(event.id) : asc(event.id))
     .limit(query.limit)
     .all();
+  if (query.newest) rows.reverse();
   const events = rows.map((row) => eventFromRow(row.event));
   const last = events.at(-1)?.id ?? query.since;
   if (last !== undefined) return { events, cursor: last };

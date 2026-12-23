@@ -25,7 +25,10 @@ export const EVENTS_CLOSE = {
 const listEvents = defineRoute("listEvents", {
   request: { query: EventListQuerySchema },
   responses: {
-    200: json(EventListSchema, "The caller's events after since, oldest first, and the cursor to continue from."),
+    200: json(
+      EventListSchema,
+      "The caller's events after since, or the newest, oldest first, and the cursor to continue from.",
+    ),
   },
 });
 
@@ -91,8 +94,9 @@ export function registerEventRoutes(app: OpenAPIHono<AppEnv>, services: () => Se
   });
 
   app.openapi(listEvents, (c) => {
-    const { since, limit } = c.req.valid("query");
+    const { since, limit, newest = false } = c.req.valid("query");
     const viewer = viewerOf(callerOf(c));
-    return c.json(readEvents(services().repo, viewer, since === undefined ? { limit } : { since, limit }), 200);
+    const query = { limit, newest, ...(since === undefined ? {} : { since }) };
+    return c.json(readEvents(services().repo, viewer, query), 200);
   });
 }

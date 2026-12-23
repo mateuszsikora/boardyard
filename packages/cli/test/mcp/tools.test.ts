@@ -12,6 +12,7 @@ import {
   BoardyardError,
   type ErrorDetail,
   ErrorDetailSchema,
+  EventListSchema,
   FlashResultSchema,
   LeaseListSchema,
   LeaseSchema,
@@ -314,16 +315,23 @@ describe("by mcp: the size of a capture", () => {
     expect(all.slice(all.indexOf(FIRST_BOOT) + 1)).toEqual(Array.from({ length: count }, () => text));
   });
 
-  it("keeps a wait for a pattern within the size of the answer", async () => {
+  it("keeps a wait for a pattern and the last lines within the size of the answer", async () => {
     const farm = await startFarm();
     const { call } = await agent(farm);
     const leaseId = await chattyLease(farm, call, `${"\n".repeat(3000)}READY\n`);
     const { logCursor } = await call("reset", { leaseId, capture: 1 }, ResetResultSchema);
     const args = { leaseId, since: logCursor, untilPattern: "READY" };
     const read = await call("read_serial", args, ReadSerialResultSchema);
-    expect(read).toMatchObject({ matched: false, log: { truncated: true } });
-    expect(JSON.stringify(read).length).toBeLessThan(4 * 8192 + 1000);
-    expect((await call("read_serial", { ...args, maxBytes: 100_000 }, ReadSerialResultSchema)).matched).toBe(true);
+    const last = await call("read_serial", { leaseId, tail: 2000 }, ReadSerialResultSchema);
+    expect(read.matched).toBe(true);
+    for (const { log } of [read, last]) {
+      expect(log).toMatchObject({ omitted: true, truncated: false });
+      expect(linesOf(log).at(-1)).toBe("READY");
+      expect(linesOf(log).length).toBeGreaterThan(100);
+      expect(JSON.stringify(log).length).toBeLessThan(4 * 8192 + 1000);
+    }
+    const whole = await call("read_serial", { ...args, maxBytes: 100_000 }, ReadSerialResultSchema);
+    expect(whole).toMatchObject({ matched: true, log: { omitted: false } });
   });
 
   it("answers in time with the start of the capture when the server does not answer the second read", async () => {
@@ -471,6 +479,33 @@ describe("by mcp: a lease from acquire to release", () => {
     const raw = await call("read_serial", { leaseId, format: "raw", maxBytes: 10 }, ReadSerialResultSchema);
     expect(raw.log.truncated).toBe(true);
     expect(raw.log.format === "raw" ? Buffer.from(raw.log.data, "base64").length : 0).toBe(10);
+  });
+
+  it("reads the last lines with tail and the newest events with newest, and refuses either with since", async () => {
+    const farm = await startFarm();
+    const { call, fail } = await agent(farm);
+    const { lease } = await call("acquire", { selector: { chip: "esp32" } }, AcquireResultSchema);
+    const leaseId = LeaseSchema.parse(lease).id;
+    await call("reset", { leaseId, capture: 1 }, ResetResultSchema);
+    const all = await call("read_serial", { leaseId }, ReadSerialResultSchema);
+    const last = await call("read_serial", { leaseId, tail: 1 }, ReadSerialResultSchema);
+    const lines = (read: typeof all) =>
+      read.log.format === "lines" ? read.log.entries.filter((e) => e.kind === "line" && e.dir === "rx") : [];
+    expect(lines(last)).toEqual(lines(all).slice(-1));
+    expect(lines(last)).toHaveLength(1);
+    expect(await fail("read_serial", { leaseId, tail: 1, since: last.log.cursor })).toMatchObject({
+      code: "invalid_request",
+      details: { field: "tail" },
+    });
+
+    await call("renew", { leaseId }, LeaseSchema);
+    const events = await call("get_events", {}, EventListSchema);
+    const newest = await call("get_events", { newest: true, limit: 1 }, EventListSchema);
+    expect(newest).toEqual({ events: events.events.slice(-1), cursor: events.cursor });
+    expect(await fail("get_events", { newest: true, since: newest.cursor })).toMatchObject({
+      code: "invalid_request",
+      details: { field: "newest" },
+    });
   });
 
   it("writes to the board through the tunnel and gives the cursor before the write", async () => {

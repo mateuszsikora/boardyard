@@ -154,6 +154,26 @@ describe("GET /events", () => {
     expect((await call("GET", "/events?limit=0")).status).toBe(400);
   });
 
+  it("lists the newest events with newest=true, oldest first, and a cursor to follow the farm from", async () => {
+    const { call, addBoard } = await apiSetup();
+    addBoard({ id: "c6-aaaaaa" });
+    const list = async (query: string, as = "alice") =>
+      EventListSchema.parse((await call("GET", `/events${query}`, { as })).body);
+    expect(await list("?newest=true")).toEqual({ events: [], cursor: null });
+
+    const lease = LeaseRequestResultSchema.parse((await call("POST", "/leases", { body: C6 })).body);
+    if (lease.kind !== "lease") throw new Error("expected a lease");
+    for (let i = 0; i < 3; i++) await call("POST", `/leases/${lease.lease.id}/renew`);
+    const all = await list("");
+    expect(all.events).toHaveLength(4);
+    expect(await list("?newest=true&limit=2")).toEqual({ events: all.events.slice(-2), cursor: all.cursor });
+    expect(await list("?newest=true")).toEqual(all);
+    expect((await list("?newest=false&limit=2")).events).toEqual(all.events.slice(0, 2));
+    // The newest event bob may see, not alice's newer ones.
+    expect((await list("?newest=true&limit=1", "bob")).events.map((event) => event.type)).toEqual(["board.status"]);
+    expect((await call("GET", `/events?newest=true&since=${all.cursor}`)).status).toBe(400);
+  });
+
   it("answers cursor_expired for a cursor this store never gave, and the read without it works", async () => {
     const { call, addBoard, clock, repo } = await apiSetup();
     addBoard({ id: "c6-aaaaaa" });
@@ -269,6 +289,7 @@ describe("cursors after pruning", () => {
     for (const as of ["alice", "owner"]) {
       const read = EventListSchema.parse((await call("GET", "/events", { as })).body);
       expect(read).toEqual({ events: [], cursor: String(ids[2]) });
+      expect((await call("GET", "/events?newest=true", { as })).body).toEqual(read);
       const next = await call("GET", `/events?since=${read.cursor}`, { as });
       expect(next.status, as).toBe(200);
     }

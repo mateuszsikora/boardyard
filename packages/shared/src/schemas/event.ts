@@ -16,6 +16,7 @@ import {
   LeaseIdSchema,
   OperationIdSchema,
   opaqueId,
+  refineDespiteOtherFields,
   SlotIdSchema,
   TagSchema,
   TicketIdSchema,
@@ -203,7 +204,24 @@ export const EventListQuerySchema = z
     limit: fromDecimalString(z.int().positive().max(1000))
       .default(100)
       .describe("Most events to return, 1 to 1000, as a decimal string; 100 by default."),
+    newest: z
+      .enum(["true", "false"])
+      .transform((value) => value === "true")
+      .pipe(z.boolean())
+      .optional()
+      .describe("true: return the newest `limit` events instead of the oldest, still oldest first. Not with since."),
   })
+  .superRefine(
+    (query, ctx) => {
+      if (query.since === undefined || query.newest !== true) return;
+      ctx.addIssue({
+        code: "custom",
+        message: "Give at most one of since and newest: newest reads the end of the events.",
+        path: ["newest"],
+      });
+    },
+    refineDespiteOtherFields(["since", "newest"]),
+  )
   .meta({ id: "EventListQuery" });
 export type EventListQuery = z.infer<typeof EventListQuerySchema>;
 

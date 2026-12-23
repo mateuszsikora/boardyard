@@ -2977,6 +2977,10 @@
               "truncated": {
                 "type": "boolean",
                 "description": "True when `limit` cut the read short; continue from `cursor`."
+              },
+              "omitted": {
+                "type": "boolean",
+                "description": "True when the byte limit left out output that was read or asked for, mostly the oldest."
               }
             },
             "required": [
@@ -3010,6 +3014,10 @@
               },
               "truncated": {
                 "type": "boolean"
+              },
+              "omitted": {
+                "type": "boolean",
+                "description": "True when the byte limit left out output that was read or asked for, mostly the oldest."
               }
             },
             "required": [
@@ -7734,11 +7742,22 @@
             "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string.",
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "description": "Read the end of the log instead: the last this many lines the board printed, 1 to 1048576, as a decimal string, as far as `limit` allows. Not with since."
+            },
+            "required": false,
+            "description": "Read the end of the log instead: the last this many lines the board printed, 1 to 1048576, as a decimal string, as far as `limit` allows. Not with since.",
+            "name": "tail",
+            "in": "query"
           }
         ],
         "responses": {
           "200": {
-            "description": "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from.",
+            "description": "The log from `since` on, or its last `tail` lines, at most `limit` bytes of data, and the cursor to continue from.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7830,11 +7849,22 @@
             "description": "Maximum bytes of data to return, 1 to 1048576, as a decimal string.",
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$",
+              "description": "Read the end of the log instead: the last this many lines the board printed, 1 to 1048576, as a decimal string, as far as `limit` allows. Not with since."
+            },
+            "required": false,
+            "description": "Read the end of the log instead: the last this many lines the board printed, 1 to 1048576, as a decimal string, as far as `limit` allows. Not with since.",
+            "name": "tail",
+            "in": "query"
           }
         ],
         "responses": {
           "200": {
-            "description": "The log from `since` on, at most `limit` bytes of data, and the cursor to continue from. Not activity.",
+            "description": "The log from `since` on, or its last `tail` lines, at most `limit` bytes of data, and the cursor to continue from. Not activity.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8095,11 +8125,25 @@
             "description": "Most events to return, 1 to 1000, as a decimal string; 100 by default.",
             "name": "limit",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "description": "true: return the newest `limit` events instead of the oldest, still oldest first. Not with since."
+            },
+            "required": false,
+            "description": "true: return the newest `limit` events instead of the oldest, still oldest first. Not with since.",
+            "name": "newest",
+            "in": "query"
           }
         ],
         "responses": {
           "200": {
-            "description": "The caller's events after since, oldest first, and the cursor to continue from.",
+            "description": "The caller's events after since, or the newest, oldest first, and the cursor to continue from.",
             "content": {
               "application/json": {
                 "schema": {

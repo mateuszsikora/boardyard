@@ -356,23 +356,29 @@ function bytesAt0x8000(part: ImagePart): Uint8Array | undefined {
 const startsWithPartitionTable = (data: Uint8Array) =>
   data.length >= PARTITION_ENTRY_BYTES && data[0] === (PARTITION_MAGIC & 0xff) && data[1] === PARTITION_MAGIC >> 8;
 
+/** The partition table `image` writes and its offset, found as partitionTableOf says; undefined when it holds none. */
+function tableBytes(image: LocalImage): { offset: number; data: Uint8Array } | undefined {
+  if (image.kind === "build" && image.partitionTable !== null) {
+    const data = image.files.get(image.partitionTable.file);
+    return data === undefined ? undefined : { offset: image.partitionTable.offset, data };
+  }
+  const parts = imageParts(image);
+  const own = parts.find((part) => startsWithPartitionTable(part.data));
+  // The table can be the start of a longer file, such as everything from 0x8000 to the end of the flash.
+  if (own !== undefined) return { offset: own.offset, data: own.data.subarray(0, PARTITION_TABLE_BYTES) };
+  const data = parts.map(bytesAt0x8000).find((found) => found !== undefined);
+  return data === undefined ? undefined : { offset: DEFAULT_PARTITION_TABLE_OFFSET, data };
+}
+
 /**
  * The partition table `image` writes: the build's partition table file, else a part that starts with a partition
  * table entry (a table given with `--part`, at whatever offset), else the bytes at 0x8000 of a part that covers it
  * (a merged image). Null when the image holds none.
  */
 export function partitionTableOf(image: LocalImage): Partition[] | null {
-  let bytes: Uint8Array | undefined;
-  if (image.kind === "build" && image.partitionTable !== null) {
-    bytes = image.files.get(image.partitionTable.file);
-  } else {
-    const parts = imageParts(image);
-    bytes =
-      parts.find((part) => startsWithPartitionTable(part.data))?.data ??
-      parts.map(bytesAt0x8000).find((found) => found !== undefined);
-  }
-  if (bytes === undefined) return null;
-  const partitions = parsePartitionTable(bytes);
+  const table = tableBytes(image);
+  if (table === undefined) return null;
+  const partitions = parsePartitionTable(table.data);
   return partitions.length === 0 ? null : partitions;
 }
 
@@ -442,13 +448,14 @@ function freshPartitions(partitions: readonly Partition[], parts: readonly Image
 /**
  * The data partitions as they were after the first flash of `image`, for the rounds after the first: one file per
  * partition, 0xFF where the image writes nothing there. One upload, so the board resets once, into the next round.
+ * When a partition starts with an ESP image, such as a coprocessor's firmware, the image's partition table goes with
+ * it: the server takes firmware for another chip only in a data partition of the upload's own table.
  */
 export function coldImage(image: LocalImage, partitions: readonly Partition[]): LocalImage {
-  return syntheticBuild(
-    freshPartitions(partitions, imageParts(image)),
-    image.kind === "build" ? image.chip : null,
-    buildArgs(image),
-  );
+  const files = freshPartitions(partitions, imageParts(image));
+  const table = files.some((file) => file.data[0] === 0xe9) ? tableBytes(image) : undefined;
+  if (table !== undefined) files.push({ ...table, name: "by-cold/partition-table.bin" });
+  return syntheticBuild(files, image.kind === "build" ? image.chip : null, buildArgs(image));
 }
 
 /**

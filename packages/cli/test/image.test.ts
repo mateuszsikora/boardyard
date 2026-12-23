@@ -16,7 +16,7 @@ import {
   partitionTableOf,
 } from "../src/image.ts";
 import { NVS_OFFSET, tempDir } from "./helpers.ts";
-import { appImage, buildDir, PARTITIONS, partitionTable } from "./images.ts";
+import { appFile, appImage, buildDir, PARTITIONS, partitionTable } from "./images.ts";
 
 describe("defaultOffset", () => {
   it("puts an application image at 0x10000", () => {
@@ -222,6 +222,30 @@ describe("partition tables", () => {
     expect(nvs[0x1100]).toBe(0xff);
     const args = JSON.parse(Buffer.from(image.files.get("flasher_args.json") ?? []).toString());
     expect(Object.keys(args.flash_files)).toEqual(["0x9000", "0xf000", "0x110000"]);
+  });
+
+  it("sends the table along when the image writes firmware into an erased partition", async () => {
+    const cold = coldPartitions(PARTITIONS);
+    const build = buildDir();
+    const parts = [{ offset: 0x110000, path: appFile() }];
+    const merged = Buffer.alloc(0x111000, 0xff);
+    Buffer.from(partitionTable()).copy(merged, 0x8000);
+    Buffer.from(appImage()).copy(merged, 0x110000);
+    for (const image of [
+      await loadImageWithParts(build, ".", undefined, parts),
+      { kind: "bin", name: "merged.bin", offset: 0, data: merged } as const,
+      { kind: "bin", name: "from-table.bin", offset: 0x8000, data: merged.subarray(0x8000) } as const,
+    ]) {
+      const erase = coldImage(image, cold);
+      if (erase.kind !== "build") throw new Error("expected a build");
+      expect(erase.parts.map((part) => part.offset)).toEqual([0x8000, 0x9000, 0xf000, 0x110000]);
+      expect(erase.parts[0]?.name).toBe("by-cold/partition-table.bin");
+      expect(erase.parts[0]?.data.length).toBe(0xc00);
+      expect(parsePartitionTable(erase.parts[0]?.data ?? new Uint8Array())).toEqual(PARTITIONS);
+      expect(erase.parts[3]?.data[0]).toBe(0xe9);
+    }
+    const plain = coldImage(await loadImageWithParts(build, ".", undefined, []), cold);
+    expect(plain.kind === "build" && plain.parts.map((part) => part.offset)).toEqual([0x9000, 0xf000, 0x110000]);
   });
 });
 

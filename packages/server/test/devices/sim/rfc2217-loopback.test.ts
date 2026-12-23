@@ -96,7 +96,7 @@ async function connected() {
   const socket = connect(Number(server.path.split(":").at(-1)), "127.0.0.1");
   let received = Buffer.alloc(0);
   socket.on("data", (bytes) => {
-    received = Buffer.concat([received, bytes]);
+    received = Buffer.concat([received, bytes as Buffer]);
   });
   // The server subscribes and sends its first Telnet options in one step.
   await once(socket, "data");

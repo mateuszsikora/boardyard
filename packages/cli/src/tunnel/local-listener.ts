@@ -144,7 +144,8 @@ export async function openTunnel(options: TunnelOptions): Promise<Tunnel> {
       });
       const current = { socket, pipe };
       active = current;
-      socket.on("data", (bytes) => pipe.send(bytes));
+      // Without setEncoding() the chunks are Buffers, never strings.
+      socket.on("data", (bytes) => pipe.send(bytes as Buffer));
       socket.on("close", () => {
         pipe.close();
         if (active === current) active = undefined;

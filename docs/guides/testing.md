@@ -34,7 +34,7 @@ It needs no boards: detecting a plugged board in the container without `privileg
 
 ## Repository tooling
 
-Run with `pnpm test:docs` or `node --test "scripts/test/**/*.test.ts"`. They use Node's built-in test runner (`node:test`) and need Node 24 and git on `PATH`; nothing is installed. Vitest does not run them.
+Run with `pnpm test:docs` or `node --test "scripts/test/**/*.test.ts"`. They use Node's built-in test runner (`node:test`) and need Node 26 and git on `PATH`; nothing is installed. Vitest does not run them.
 
 | Test file | What it covers |
 |---|---|

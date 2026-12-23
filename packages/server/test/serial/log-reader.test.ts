@@ -2,12 +2,12 @@
 // rotation, restart markers, the disk guard's gap markers, the SQLite segment index, and the cap of a long lease's
 // log (plan U27).
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type FileHandle, open as openFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LogEntry, LogRead } from "@boardyard/shared";
 import { BoardyardError } from "@boardyard/shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeClock } from "../../src/clock.ts";
 import { openDatabase } from "../../src/db/client.ts";
 import { lease } from "../../src/db/schema.ts";
@@ -19,6 +19,7 @@ import {
   openSessionLog,
   RESTART_DETAIL,
   type SessionLogOptions,
+  type SessionLogWriter,
   segmentFileName,
 } from "../../src/serial/log-writer.ts";
 import { MemorySegmentIndex, type SegmentIndex, SqliteSegmentIndex } from "../../src/serial/segment-index.ts";
@@ -26,6 +27,13 @@ import { tempDir } from "../db/helpers.ts";
 
 const LEASE = "l_1";
 const BOARD = "c6-a1b2c3";
+
+const opened: SessionLogWriter[] = [];
+
+// Node 26 throws an uncaught error for a FileHandle that is garbage-collected open. Closing twice is harmless.
+afterEach(async () => {
+  for (const log of opened.splice(0)) await log.close().catch(() => {});
+});
 
 function setup(options: Partial<SessionLogOptions> = {}) {
   const dataDir = options.dataDir ?? tempDir("boardyard-log-");
@@ -39,7 +47,11 @@ function setup(options: Partial<SessionLogOptions> = {}) {
     index,
     clock,
     base,
-    open: (more: Partial<SessionLogOptions> = {}) => openSessionLog({ ...base, ...more }),
+    open: async (more: Partial<SessionLogOptions> = {}) => {
+      const log = await openSessionLog({ ...base, ...more });
+      opened.push(log);
+      return log;
+    },
     read,
   };
 }
@@ -95,6 +107,49 @@ describe("session log", () => {
     });
     await log.close();
     expect(texts(lines(await read()))).toEqual(["rx:one", "rx:two", "rx:three"]);
+  });
+
+  it("writes and closes the files of the queued segments when the index keeps failing during the close", async () => {
+    const { index, open, read } = setup({ segmentBytes: 52 });
+    const openFiles = () => readdirSync("/dev/fd").length;
+    const before = openFiles();
+    const log = await open();
+    const finish = vi.spyOn(index, "finish").mockImplementation(() => {
+      throw new Error("SQLITE_BUSY");
+    });
+    log.write("rx", text("one\n"));
+    log.write("rx", text("two\n"));
+    await expect(log.close()).rejects.toThrow("SQLITE_BUSY");
+    expect(index.list(LEASE, BOARD).map((s) => s.endedAt)).toEqual([null, null]);
+    expect(openFiles()).toBe(before);
+    expect(texts(lines(await read()))).toEqual(["rx:one", "rx:two"]);
+    finish.mockRestore();
+    await log.close();
+    expect(index.list(LEASE, BOARD).map((s) => s.endedAt)).toEqual([expect.any(Date), expect.any(Date)]);
+    expect(texts(lines(await read()))).toEqual(["rx:one", "rx:two"]);
+  });
+
+  it("does not write queued records twice when a flush starts while a failed close writes them", async () => {
+    const { index, open, read } = setup({ segmentBytes: 52 });
+    const log = await open();
+    const flushed = Promise.withResolvers<void>();
+    let failures = 0;
+    const finish = vi.spyOn(index, "finish").mockImplementation(() => {
+      failures += 1;
+      // The flush of the rotation, the one of close() and its retry.
+      if (failures === 3) {
+        finish.mockRestore();
+        // By then close() is writing the second segment.
+        setImmediate(() => log.flush().then(flushed.resolve, flushed.reject));
+      }
+      throw new Error("SQLITE_BUSY");
+    });
+    log.write("rx", text("one\n"));
+    log.write("rx", text("two\n"));
+    await expect(log.close()).rejects.toThrow("SQLITE_BUSY");
+    await flushed.promise;
+    expect(index.list(LEASE, BOARD).map((s) => s.sizeBytes)).toEqual([52, 52]);
+    expect(texts(lines(await read()))).toEqual(["rx:one", "rx:two"]);
   });
 
   it("recovers every unfinished index row at its last complete record on restart", async () => {

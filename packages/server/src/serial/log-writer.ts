@@ -272,7 +272,38 @@ export class SessionLogWriter {
       this.#current.done = true;
     }
     // Lease end may be the last call on this writer. Retry a transient index failure once here.
-    await this.flush().catch(() => this.flush());
+    try {
+      await this.flush().catch(() => this.flush());
+    } finally {
+      // In the chain, so a flush() meanwhile does not write the same records again.
+      this.#chain = this.#chain.then(() => this.#releaseFiles());
+      await this.#chain;
+    }
+  }
+
+  /**
+   * Writes and closes the files the last drain left open: an index that failed twice stops it before the segments after
+   * the refused one. Nobody else closes them, and Node 26 throws an uncaught error, which ends the server, when it
+   * garbage-collects an open FileHandle. Their index rows stay unfinished until another flush, or until the log is
+   * opened again; a read of an unfinished segment goes by the size of its file.
+   */
+  async #releaseFiles(): Promise<void> {
+    for (const segment of this.#open) {
+      if (segment.closedAt !== undefined) continue;
+      const handle = await segment.handle.catch(() => null);
+      if (handle === null) continue;
+      try {
+        const data = Buffer.concat(segment.pending);
+        await handle.appendFile(data);
+        segment.written += data.byteLength;
+        segment.pending = [];
+        segment.pendingBytes = 0;
+      } catch (error) {
+        this.#options.onError?.(error);
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }
   }
 
   #startSegment(seq: number, startUs: number): OpenSegment {

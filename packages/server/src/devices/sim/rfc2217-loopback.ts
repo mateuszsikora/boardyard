@@ -51,7 +51,8 @@ export async function loopback(endpoint: SerialEndpoint) {
     const unsubscribe = endpoint.subscribe((bytes) => output.push(bytes));
     socket.on("data", (bytes) => {
       try {
-        protocol.receive(bytes);
+        // Without setEncoding() the chunks are Buffers, never strings.
+        protocol.receive(bytes as Buffer);
       } catch {
         socket.destroy();
       }

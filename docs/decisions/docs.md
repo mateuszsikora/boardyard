@@ -10,11 +10,11 @@ The documents say what a feature is for, what users see, and why it works the wa
 
 **Rejected:** generating documentation from the code, because generated text describes structure (signatures, files) rather than behaviour and intent, and it cannot record rejected alternatives.
 
-## The documentation tooling is TypeScript run directly by Node 24, with no dependencies
+## The documentation tooling is TypeScript run directly by Node 26, with no dependencies
 
 Status: decided
 
-The scripts in `scripts/` use only `node:` built-ins and TypeScript that Node 24 runs by stripping types. They run on a fresh clone and in CI with `node` alone, before and without `pnpm install`, and they are written in the language of the rest of the repository.
+The scripts in `scripts/` use only `node:` built-ins and TypeScript that Node 26 runs by stripping types. They run on a fresh clone and in CI with `node` alone, before and without `pnpm install`, and they are written in the language of the rest of the repository.
 
 **Rejected:** Python scripts, because they would add a second toolchain to a TypeScript repository. **Rejected:** scripts that import workspace packages or npm dependencies, because the check would then need an install step and could not run before the workspace exists.
 

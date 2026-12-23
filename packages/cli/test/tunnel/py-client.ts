@@ -29,7 +29,7 @@ export class PyClient {
   private constructor(socket: Socket) {
     this.socket = socket;
     socket.on("data", (bytes) => {
-      for (const unit of this.#splitter.push(bytes)) {
+      for (const unit of this.#splitter.push(bytes as Buffer)) {
         if (unit.kind === "data") this.data += Buffer.from(unit.data).toString("latin1");
         else if (unit.kind === "sub" && unit.payload[0] === COM_PORT_OPTION)
           this.answers.push([...unit.payload.slice(1)]);

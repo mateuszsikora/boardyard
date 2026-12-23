@@ -7,7 +7,7 @@ import { MAX_FLASH_IMAGE_BYTES } from "@boardyard/shared";
 import { NVS_OFFSET, tempDir } from "./helpers.ts";
 
 /** An application image: the image header's magic, then esp_app_desc_t's magic word at byte 32. */
-export function appImage(size = 4096): Uint8Array {
+export function appImage(size = 4096): Uint8Array<ArrayBuffer> {
   const data = Buffer.alloc(size, 0x5a);
   data[0] = 0xe9;
   data.writeUInt32LE(0xabcd5432, 32);
@@ -24,7 +24,7 @@ export const PARTITIONS: PartitionSpec[] = [
 ];
 
 /** A partition table as ESP-IDF's gen_esp32part.py writes it, without the MD5 entry, padded with 0xFF. */
-export function partitionTable(partitions: PartitionSpec[] = PARTITIONS): Uint8Array {
+export function partitionTable(partitions: PartitionSpec[] = PARTITIONS): Uint8Array<ArrayBuffer> {
   const data = Buffer.alloc(0xc00, 0xff);
   partitions.forEach((partition, i) => {
     const at = i * 32;

@@ -48,15 +48,15 @@ export const COLD_SUBTYPES: ReadonlyMap<number, string> = new Map([
 ]);
 
 /** One region the image writes. */
-export type ImagePart = { offset: number; name: string; data: Uint8Array };
+export type ImagePart = { offset: number; name: string; data: Uint8Array<ArrayBuffer> };
 
 /** An image to upload: a single `.bin` at an offset, or a build directory (synthesized ones included). */
 export type LocalImage =
-  | { kind: "bin"; name: string; offset: number; data: Uint8Array }
+  | { kind: "bin"; name: string; offset: number; data: Uint8Array<ArrayBuffer> }
   | {
       kind: "build";
       /** Every file to upload, by its path inside the build directory, `flasher_args.json` among them. */
-      files: Map<string, Uint8Array>;
+      files: Map<string, Uint8Array<ArrayBuffer>>;
       /** What `flash_files` writes where, ordered by offset. */
       parts: ImagePart[];
       /** `extra_esptool_args.chip`, when the build names it. */
@@ -130,7 +130,7 @@ const PIPE_READ_BYTES = 64 * 1024;
  * size before it is read and may never end, so reading it stops with `payload_too_large` once it alone is over
  * MAX_FLASH_IMAGE_BYTES, without the size, which is then not known.
  */
-async function readImageFile(path: string, unreadable: (cause: Error) => string): Promise<Uint8Array> {
+async function readImageFile(path: string, unreadable: (cause: Error) => string): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Buffer[] = [];
   let size = 0;
   try {
@@ -179,7 +179,7 @@ async function readBuild(dir: string, partBytes: number): Promise<LocalImage> {
   if (typeof flashFiles !== "object" || flashFiles === null || Array.isArray(flashFiles)) {
     throw usage(`${argsPath} has no flash_files object.`);
   }
-  const files = new Map<string, Uint8Array>([[FLASHER_ARGS, Buffer.from(text)]]);
+  const files = new Map<string, Uint8Array<ArrayBuffer>>([[FLASHER_ARGS, Buffer.from(text)]]);
   const entries: { key: string; offset: number; name: string }[] = [];
   for (const [key, value] of Object.entries(flashFiles)) {
     if (typeof value !== "string") throw usage(`${argsPath} lists no file name at ${key}.`);
@@ -425,7 +425,7 @@ export function parsePartitionTable(data: Uint8Array): Partition[] {
 }
 
 /** The bytes a part writes from 0x8000 on, when it covers 0x8000. */
-function bytesAt0x8000(part: ImagePart): Uint8Array | undefined {
+function bytesAt0x8000(part: ImagePart): Uint8Array<ArrayBuffer> | undefined {
   const start = DEFAULT_PARTITION_TABLE_OFFSET - part.offset;
   if (start < 0 || start + PARTITION_ENTRY_BYTES > part.data.length) return undefined;
   return part.data.subarray(start, start + PARTITION_TABLE_BYTES);
@@ -439,7 +439,7 @@ const startsWithPartitionTable = (data: Uint8Array) =>
  * The partition table `image` writes and its offset, found as partitionTableOf says; undefined when it holds none. Cut
  * to the table: its file can go on, for example with everything from 0x8000 to the end of the flash.
  */
-function tableBytes(image: LocalImage): { offset: number; data: Uint8Array } | undefined {
+function tableBytes(image: LocalImage): { offset: number; data: Uint8Array<ArrayBuffer> } | undefined {
   if (image.kind === "build" && image.partitionTable !== null) {
     const data = image.files.get(image.partitionTable.file);
     return data === undefined
@@ -478,7 +478,7 @@ export function describePartition(partition: Partition): string {
 }
 
 /** The contents of `partition` right after the first flash: 0xFF, except where `parts` write. */
-function freshContents(partition: Partition, parts: readonly ImagePart[]): Uint8Array {
+function freshContents(partition: Partition, parts: readonly ImagePart[]): Uint8Array<ArrayBuffer> {
   const data = new Uint8Array(partition.size).fill(0xff);
   const end = partition.offset + partition.size;
   for (const part of parts) {
@@ -505,7 +505,7 @@ function syntheticBuild(
     flash_files: Object.fromEntries(sorted.map((entry) => [hex(entry.offset), entry.name])),
     ...(chip === null || base.extra_esptool_args !== undefined ? {} : { extra_esptool_args: { chip } }),
   };
-  const files = new Map<string, Uint8Array>([[FLASHER_ARGS, Buffer.from(JSON.stringify(args, null, 2))]]);
+  const files = new Map<string, Uint8Array<ArrayBuffer>>([[FLASHER_ARGS, Buffer.from(JSON.stringify(args, null, 2))]]);
   for (const entry of sorted) files.set(entry.name, entry.data);
   return { kind: "build", files, parts: sorted, chip, partitionTable: null };
 }

@@ -419,7 +419,7 @@ Node.js + TypeScript on the server, React on the frontend, TypeScript in the CLI
 
 | Layer | Choice | Notes |
 |---|---|---|
-| Server runtime | Node.js 24 LTS | Not Bun: native modules (serialport, udev) |
+| Server runtime | Node.js 26 LTS | Not Bun: native modules (serialport, udev) |
 | HTTP and WebSocket | Hono + zod-openapi | Validation and OpenAPI from the same schemas |
 | Database | SQLite + Drizzle ORM | Better Auth adapter, migrations from Drizzle |
 | Auth | Better Auth | Email + password, API keys |

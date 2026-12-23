@@ -20,7 +20,7 @@
  *      (each problem is printed)
  *   2  usage error, or no base could be found
  *
- * Only `node:` built-ins are used, so this runs with a plain Node 24 and no install.
+ * Only `node:` built-ins are used, so this runs with a plain Node 26 and no install.
  */
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";

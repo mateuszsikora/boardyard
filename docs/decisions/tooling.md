@@ -48,7 +48,7 @@ Each package has its own `tsconfig.json` (the web package adds DOM and JSX setti
 
 Status: decided
 
-`scripts/check-commits.ts` checks every commit subject of a pull request and its title against [the commit rules](../../CONTRIBUTING.md#commits), with Node alone, like the documentation tooling ([the decision](docs.md#the-documentation-tooling-is-typescript-run-directly-by-node-24-with-no-dependencies)). It also checks the rules that are specific to this repository's squash settings: with one commit the title must equal that commit's subject, and with several the title has at most 66 characters.
+`scripts/check-commits.ts` checks every commit subject of a pull request and its title against [the commit rules](../../CONTRIBUTING.md#commits), with Node alone, like the documentation tooling ([the decision](docs.md#the-documentation-tooling-is-typescript-run-directly-by-node-26-with-no-dependencies)). It also checks the rules that are specific to this repository's squash settings: with one commit the title must equal that commit's subject, and with several the title has at most 66 characters.
 
 **Rejected:** commitlint, because it needs an install and a configuration that restates `CONTRIBUTING.md`, and it cannot compare the title with the commits. **Rejected:** a Marketplace action that checks the pull request title, because the title alone is not what reaches `main` when a pull request has one commit, and it would run third-party code on the self-hosted runner.
 
@@ -70,11 +70,29 @@ Before finishing a change or pushing it, a contributor or an agent runs only the
 
 ## CI installs pnpm with Corepack
 
-Status: decided
+Status: superseded
+
+Replaced by [CI installs the pinned pnpm with npm](#ci-installs-the-pinned-pnpm-with-npm), when the workspace moved to Node 26, which ships no Corepack.
 
 `ci.yml` runs `corepack enable` after `actions/setup-node`, and Corepack installs the pnpm version that `packageManager` in `package.json` pins. Corepack ships with Node 24, so the only actions the workflows use are GitHub's own `actions/checkout` and `actions/setup-node`, and no third-party code runs in CI.
 
 **Rejected:** `pnpm/action-setup`, because it is third-party code in CI for a job Node already does. Revisit when the workspace moves past Node 24: Node 25 and later no longer ship Corepack.
+
+## CI installs the pinned pnpm with npm
+
+Status: decided
+
+The jobs of `ci.yml` and `release.yml` that install the workspace, and `docker/Dockerfile`, run `npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"`. The value of `packageManager` in `package.json` (`pnpm@<version>`) is also a package npm can install, so the version stays pinned in that one place. npm comes with Node, so the workflows still need no action beyond GitHub's own for it. `--allow-scripts=pnpm` names the package whose install scripts may run, because npm warns about any other.
+
+**Rejected:** installing Corepack from npm, because it is one more package to pin, only to download pnpm. **Rejected:** `pnpm/action-setup`, because it is third-party code in CI for a job npm already does, and the Dockerfile could not use it.
+
+## by supports Node 24 while the workspace runs on Node 26
+
+Status: decided
+
+The workspace and the server need Node 26 (`engines.node` is `^26`), but the npm package of `by` keeps `>=24` in `packages/cli/package.json`, because it runs on the machines of its users, and Node 24 is still a supported LTS release. The type check uses the typings of Node 26 and would let through an API that Node 24 lacks, so the job `checks` of `ci.yml` also runs the CLI's tests on Node 24. The dependencies are those the job installed on Node 26, because `pnpm install` refuses a Node outside the workspace's `engines` (`engineStrict`). Vitest is started with `node`, so the step does not depend on the pnpm installed for Node 26.
+
+**Rejected:** raising the CLI to `>=26`, because it would make users upgrade Node for nothing the CLI needs. **Rejected:** keeping `>=24` without the test, because only a user of the npm package would find a break.
 
 ## Install scripts stay off unless a package needs one
 
@@ -204,6 +222,6 @@ A pull request or push whose only change raises the version, by the rule `releas
 
 Status: decided (#187)
 
-`.github/dependabot.yml` keeps two ecosystems current: the npm packages of the pnpm workspace and the GitHub Actions of the workflows. Their bumps change only version lines, which the documentation check already treats as needing no documentation (`BUMPS` in `scripts/check-docs.ts`), so a Dependabot pull request passes every required check when the update itself works and its subject fits in 72 characters; the few that do not are reworded by hand ([the development guide](../guides/development.md#dependabot)). Minor and patch updates of npm come grouped in one weekly pull request and each major in its own, so a breaking release is reviewed alone; all Actions come in one. A version is proposed only 7 days after its release (`cooldown`), so a compromised or broken release has time to be pulled before it reaches the lockfile; security updates ignore the cooldown. The commit prefix is `build` or `ci` without a scope, because `scripts/check-commits.ts` knows no `deps` scope. The group names are short (`npm`, `actions`), because Dependabot titles a group with one update `<prefix>: bump <package> from <old> to <new> in the <group> group`, which has to fit in the 72 characters of the subject. Major updates of `@types/node` are ignored while the runtime is Node 24. In the generated release notes Dependabot's pull requests, which carry the label `dependencies`, come in a section `Dependencies` after the other changes (`.github/release.yml`), so the weekly bumps do not bury what changed for the users.
+`.github/dependabot.yml` keeps two ecosystems current: the npm packages of the pnpm workspace and the GitHub Actions of the workflows. Their bumps change only version lines, which the documentation check already treats as needing no documentation (`BUMPS` in `scripts/check-docs.ts`), so a Dependabot pull request passes every required check when the update itself works and its subject fits in 72 characters; the few that do not are reworded by hand ([the development guide](../guides/development.md#dependabot)). Minor and patch updates of npm come grouped in one weekly pull request and each major in its own, so a breaking release is reviewed alone; all Actions come in one. A version is proposed only 7 days after its release (`cooldown`), so a compromised or broken release has time to be pulled before it reaches the lockfile; security updates ignore the cooldown. The commit prefix is `build` or `ci` without a scope, because `scripts/check-commits.ts` knows no `deps` scope. The group names are short (`npm`, `actions`), because Dependabot titles a group with one update `<prefix>: bump <package> from <old> to <new> in the <group> group`, which has to fit in the 72 characters of the subject. Major updates of `@types/node` are ignored while the runtime is Node 26. In the generated release notes Dependabot's pull requests, which carry the label `dependencies`, come in a section `Dependencies` after the other changes (`.github/release.yml`), so the weekly bumps do not bury what changed for the users.
 
 **Rejected:** the `docker` ecosystem for the Node image of `docker/Dockerfile`, because the image is named through the `NODE_IMAGE` argument rather than in its `FROM` lines, and its tag is stated in `docs/guides/install.md`, so each bump would fail the documentation check without an edit by hand. **Rejected:** the `pip` ecosystem for `docker/esptool-requirements.txt` and `docker/esptool-build-requirements.txt`, because they pin hashes for linux/amd64 and linux/arm64 only, esptool's hash is pinned in `sim-e2e` too, and moving esptool follows the steps of the release guide. **Rejected:** letting `scripts/check-commits.ts` accept longer subjects from `dependabot[bot]`, because the subjects are the history of `main` and the rule holds for everyone; the rare package name too long for it gets its commit reworded by hand. **Rejected:** leaving Dependabot's pull requests out of the release notes, because a dependency update, a security one above all, is part of what a release changes. **Rejected:** Renovate, because it needs an app or a workflow of its own, while Dependabot comes with the repository and also opens its security updates.

@@ -25,7 +25,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
-          # before Corepack has enabled it, and fail.
+          # which this job does not install, and fail.
           package-manager-cache: false
 
       - name: Commit messages and title

@@ -19,7 +19,7 @@
  * Environment:
  *   SKIP_DOCS_CHECK=1  skip the check locally, for work in progress. Ignored when CI is set.
  *
- * Only `node:` built-ins are used, so this runs with a plain Node 24 and no install.
+ * Only `node:` built-ins are used, so this runs with a plain Node 26 and no install.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";

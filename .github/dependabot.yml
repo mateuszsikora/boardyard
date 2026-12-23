@@ -24,7 +24,7 @@ updates:
           - minor
           - patch
     ignore:
-      # The runtime is Node 24 (.nvmrc, engines), so its typings stay on 24.
+      # The runtime is Node 26 (.nvmrc, engines), so its typings stay on 26.
       - dependency-name: "@types/node"
         update-types:
           - version-update:semver-major

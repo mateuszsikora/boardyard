@@ -1,7 +1,7 @@
 /**
  * Markdown helpers shared by scripts/check-docs.ts and scripts/decisions-index.ts.
  *
- * Only `node:` built-ins are used, so the scripts run with a plain Node 24 and no install.
+ * Only `node:` built-ins are used, so the scripts run with a plain Node 26 and no install.
  * The helpers work line by line and are deliberately small: they understand ATX and setext
  * headings, fenced code blocks, inline code spans, YAML front matter, and inline or reference
  * links. That is the subset the documentation in this repository uses.

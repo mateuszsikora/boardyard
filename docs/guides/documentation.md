@@ -88,6 +88,7 @@ To add a rule: add it to `RULES`, add the same row to the table, add a row to th
 `node scripts/check-docs.ts` (or `pnpm docs:check`) compares the branch with the merge base of `HEAD` and the base ref.
 
 - Base: `--base REF` if given, else `origin/main`, else `main`. With none of them, it exits 2. It never falls back to another branch.
+- Runtime: Node 26 alone; the scripts use only `node:` built-ins, so nothing is installed first.
 - Changed set: the commits since the merge base, unstaged and staged changes, and untracked files that git does not ignore. Renames count as a deletion plus an addition, so moving or deleting an owned file still needs its documentation.
 - Filters, applied to the source side only:
   - test files (any `test/`, `tests/` or `__tests__/` directory, `*.test.*`, `*.spec.*`), because they describe behaviour rather than change it. This repository keeps tests in separate files, so the filter sees all of them;

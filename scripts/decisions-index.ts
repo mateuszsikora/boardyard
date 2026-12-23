@@ -12,7 +12,7 @@
  * followed by ` (#PR-or-issue)`. DOMAINS lists every domain, in index order; a decision file
  * that DOMAINS does not list, or a listed domain without a file, fails --check.
  *
- * Only `node:` built-ins are used, so this runs with a plain Node 24 and no install.
+ * Only `node:` built-ins are used, so this runs with a plain Node 26 and no install.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";

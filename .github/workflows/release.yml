@@ -123,7 +123,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: |
+          npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
 
       # Each architecture is built in the builder that publishes below, loaded into Docker and smoke-tested, the arm64
       # one under QEMU; the push then reuses the builder's cache, so what is published is what was tested.
@@ -176,7 +178,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: |
+          npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
 
       - name: Install Bun
         working-directory: ${{ runner.temp }}

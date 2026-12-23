@@ -3,10 +3,9 @@
 // a running one, `boardyard openapi` prints or writes the OpenAPI document. Documented in
 // docs/features/server-user.md and docs/features/server-technical.md.
 
-import { realpathSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
 import { EXIT_CODES, InterfaceTypeSchema, SIM_FAMILY } from "@boardyard/shared";
 import { createAdaptorServer } from "@hono/node-server";
 import { eq } from "drizzle-orm";
@@ -942,23 +941,7 @@ export async function main(args: readonly string[]): Promise<number> {
   });
 }
 
-/**
- * True when this file is the program Node runs. `import.meta.main` exists from Node 24.2; on 24.0 and 24.1 the
- * path of the entry script (through the bin shim's symlinks) is compared with this module's instead.
- */
-function isEntryPoint(): boolean {
-  const main = (import.meta as { main?: boolean }).main;
-  if (main !== undefined) return main;
-  const entry = process.argv[1];
-  if (entry === undefined) return false;
-  try {
-    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isEntryPoint()) {
+if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

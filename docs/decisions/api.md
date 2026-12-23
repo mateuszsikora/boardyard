@@ -6,7 +6,7 @@ Decisions taken while building the wire contract in `packages/shared` (plan U2):
 
 Status: decided
 
-`@boardyard/shared` exports `./src/index.ts` directly. Node 24 strips types when the server imports it, Vitest and Vite compile it, and `bun build --compile` bundles it into the CLI binary (plan KTD18), so no consumer needs JavaScript output. TypeScript 7 only type-checks ([the decision](tooling.md#typescript-7-type-checks-the-workspace)). Node refuses to strip types inside `node_modules`, but pnpm links workspace packages by symlink and Node resolves the real path under `packages/shared`, so the import works.
+`@boardyard/shared` exports `./src/index.ts` directly. Node 26 strips types when the server imports it, Vitest and Vite compile it, and `bun build --compile` bundles it into the CLI binary (plan KTD18), so no consumer needs JavaScript output. TypeScript 7 only type-checks ([the decision](tooling.md#typescript-7-type-checks-the-workspace)). Node refuses to strip types inside `node_modules`, but pnpm links workspace packages by symlink and Node resolves the real path under `packages/shared`, so the import works.
 
 This holds only while `@boardyard/shared` stays a workspace link, which puts two requirements on the units that package the code. The npm package of the CLI (plan KTD18) is bundled, with `bun build` without `--compile`, so it carries the shared code inside and has no dependency on the private `@boardyard/shared`, which could not be installed from npm. The server's Docker image (plan U20) keeps the workspace layout, or bundles the server; it does not use `pnpm deploy` or injected packages, which would copy `shared` into `node_modules`, where Node refuses to strip types (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`).
 

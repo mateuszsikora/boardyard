@@ -500,7 +500,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - Create: `packages/{shared,server,web,cli}/package.json` and `tsconfig.json` stubs
 
 **Approach:**
-- Node 24 LTS pinned via `engines` and `.nvmrc`; pnpm pinned via `packageManager`.
+- Node 26 LTS pinned via `engines` and `.nvmrc`; pnpm pinned via `packageManager`.
 - Conventional Commits enforced in CI on the PR title and on every commit subject of the branch, which release-please consumes in U20: a squash merge of one commit carries that commit's subject, not the title.
 - `.context/` stays gitignored.
 

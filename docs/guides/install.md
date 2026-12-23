@@ -97,7 +97,7 @@ The new server migrates the database at startup, after copying it into `backups/
 
 ## The image
 
-`docker/Dockerfile` builds it on `node:24.23.0-trixie-slim` (Debian 13):
+`docker/Dockerfile` builds it on `node:26.15.1-trixie-slim` (Debian 13):
 
 | Path in the image | What it is |
 |---|---|

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The boardyard server image (plan U20, U24): Node 24, esptool and espefuse in a Python venv, udevadm, uhubctl, the idle
+# The boardyard server image (plan U20, U24): Node 26, esptool and espefuse in a Python venv, udevadm, uhubctl, the idle
 # firmware images, the server and the web UI, on Debian 13. Built from the repository root, after the idle images are in
 # firmware/idle/dist (firmware/idle/build.sh, or the idle-firmware artifact of CI):
 #
@@ -8,7 +8,7 @@
 # What the image holds and how to run it: docs/guides/install.md. How CI and releases build it:
 # docs/guides/development.md.
 
-ARG NODE_IMAGE=node:24.23.0-trixie-slim
+ARG NODE_IMAGE=node:26.15.1-trixie-slim
 
 # The workspace install runs on the build machine's architecture, also for an image of the other one: the server's
 # native dependencies (better-sqlite3, @serialport/bindings-cpp) ship prebuilt binaries for every platform inside
@@ -18,9 +18,9 @@ ARG NODE_IMAGE=node:24.23.0-trixie-slim
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS server
 ARG TARGETARCH
 WORKDIR /app
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+# The pnpm version packageManager pins; Node 26 ships no Corepack.
+RUN npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/
@@ -46,9 +46,9 @@ RUN for chip in esp32 esp32s3 esp32c3 esp32c6; do \
 # plain files. Only dist/ goes into the image; Vite and the web package's dependencies stay in this stage.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
 WORKDIR /app
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+# The pnpm version packageManager pins; Node 26 ships no Corepack.
+RUN npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/

@@ -79,15 +79,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           # setup-node would otherwise look for pnpm (packageManager in package.json) to cache its store,
-          # before Corepack has enabled it, and fail.
+          # before the next step has installed it, and fail.
           package-manager-cache: false
 
-      # Corepack ships with Node 24 and installs the pnpm version pinned by packageManager in package.json.
-      - name: Enable pnpm
-        env:
-          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # npm installs the pnpm version pinned by packageManager in package.json; Node 26 ships no Corepack.
+      - name: Install pnpm
         run: |
-          corepack enable
+          npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
           pnpm --version
 
       - name: Install
@@ -111,6 +109,18 @@ jobs:
       - name: Parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node --test test/e2e/parity.test.ts
+
+      # The npm package of `by` promises Node 24 (engines in packages/cli/package.json), older than the workspace's Node.
+      # The dependencies are those installed above: `pnpm install` refuses Node 24 (engineStrict). Vitest is started with
+      # node, so the step does not need the pnpm installed for Node 26. Last, because it changes the Node.
+      - uses: actions/setup-node@v7
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test the CLI on Node 24
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node node_modules/vitest/vitest.mjs run --project @boardyard/cli
 
   # The idle firmware images (docs/features/cleanup-technical.md), built in the pinned ESP-IDF container for every
   # chip and cached by a hash of firmware/, so the build runs only when the firmware changes. Later jobs of this
@@ -171,7 +181,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: |
+          npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
           name: idle-firmware
@@ -224,7 +236,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: |
+          npm install -g --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
           name: idle-firmware

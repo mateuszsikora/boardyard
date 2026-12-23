@@ -15,7 +15,7 @@
  *
  * Exit codes: 0 done, 1 the files disagree or the version is not allowed (message on stderr), 2 usage error.
  *
- * Only `node:` built-ins are used, so this runs with a plain Node 24 and no install.
+ * Only `node:` built-ins are used, so this runs with a plain Node 26 and no install.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";

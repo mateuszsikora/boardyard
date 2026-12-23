@@ -6,7 +6,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 
 | Module | What it holds |
 |---|---|
-| `src/main.ts` | The `boardyard` command (`main(args)`, run when the file is the entry point: `import.meta.main`, or on Node 24.0 and 24.1, which lack it, the real path of `process.argv[1]` equal to this module's), `startServer(config, options)`, `StartupError`, and the types `StartOptions` and `RunningServer`. |
+| `src/main.ts` | The `boardyard` command (`main(args)`, run when the file is the entry point, `import.meta.main`), `startServer(config, options)`, `StartupError`, and the types `StartOptions` and `RunningServer`. |
 | `src/config.ts` | `loadConfig(env)`, `dataDirFrom(env)`, `ConfigError`, `CONFIG_DEFAULTS`, `ENV` (the variable names), `ADMIN_SOCKET_FILE`, `AUTH_SECRET_FILE`, and the `Config` type. |
 | `src/app.ts` | `createApp(options)`, the HTTP app, and the types `AppEnv`, `Services` and `AppOptions`. |
 | `src/web.ts` | `webUi(options)`, the middleware that serves the built web UI, `DEFAULT_WEB_DIR`, `fileOf`, `notModified`, `webNotBuilt`, and the `WebOptions` type (see [The web UI](#the-web-ui)). |
@@ -22,7 +22,7 @@ How `packages/server` (`@boardyard/server`) runs and stores its state: the entry
 
 ### The boardyard command
 
-`packages/server/package.json` declares `src/main.ts` as the `bin` `boardyard`; Node 24 runs it directly, stripping the types, and the `start` script is `node src/main.ts`. `main(args)` resolves to the exit code (`EXIT_CODES` of `@boardyard/shared`):
+`packages/server/package.json` declares `src/main.ts` as the `bin` `boardyard`; Node 26 runs it directly, stripping the types, and the `start` script is `node src/main.ts`. `main(args)` resolves to the exit code (`EXIT_CODES` of `@boardyard/shared`):
 
 | Arguments | What runs |
 |---|---|
@@ -250,7 +250,7 @@ Startup failures of the runtime:
 
 `startServer` itself is exercised by the tests of [the auth](auth-technical.md#tests) and [admin CLI](admin-cli-technical.md#tests) technical documents (accounts, tokens and the request guard, the admin socket, a second server on the same data directory) and of [the boards technical document](boards-technical.md#tests) (a device source, `recordHub` at startup, the source stopped by `close`, `GET /boards` listing the plugged boards), and the app by those of [the API technical document](api-technical.md#tests) (security headers, error format, the lease, ticket and event routes over HTTP, `WS /events` and its `1001` close at shutdown). `test/helpers.ts` starts a server on `127.0.0.1` and port 0 in a temporary data directory, with a `MemoryLogger` that keeps what it logged, and closes it after each test; its every caller is `TEST_PRINCIPAL` unless the test asks for real accounts (`realAuth: true`), and `env` adds `BOARDYARD_*` variables; its cleanup is `resetOnlyCleanup()` unless the test asks for the pipeline (`pipeline: true`, as `test/cleanup/admin.test.ts` does).
 
-Not covered: the signal handling of `boardyard serve` (the tests call `startServer` and `close` directly); a port already in use; the entry-point check on Node 24.0 and 24.1 (the tests run a Node with `import.meta.main`). Also not covered: the fsyncs of `backups/` and its parent (their effect shows only on a power loss), and the deletion of the backup when that fsync fails (it needs an `EIO`); an unclean shutdown in the middle of a migration (SQLite's rollback is relied on) or of a backup (the test plants the `.partial` file instead of killing a process); a really full disk (the backup failure is provoked with a file in place of `backups/`); and two processes migrating the same database at once, where the applied set read again under the write lock is relied on, because a test of the race would be flaky.
+Not covered: the signal handling of `boardyard serve` (the tests call `startServer` and `close` directly); a port already in use. Also not covered: the fsyncs of `backups/` and its parent (their effect shows only on a power loss), and the deletion of the backup when that fsync fails (it needs an `EIO`); an unclean shutdown in the middle of a migration (SQLite's rollback is relied on) or of a backup (the test plants the `.partial` file instead of killing a process); a really full disk (the backup failure is provoked with a file in place of `backups/`); and two processes migrating the same database at once, where the applied set read again under the write lock is relied on, because a test of the race would be flaky.
 
 ## See also
 

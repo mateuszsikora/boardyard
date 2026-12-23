@@ -64,7 +64,7 @@ const ports = new Map<number, Port>();
 const buffer = Buffer.alloc(READ_BUFFER_BYTES);
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function post(event: ReaderEvent, transfer?: ArrayBuffer[]): void {
+function post(event: ReaderEvent, transfer: ArrayBuffer[] = []): void {
   parentPort?.postMessage(event, transfer);
 }
 

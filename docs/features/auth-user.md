@@ -165,6 +165,8 @@ The farm makes a key of its own on the first start (`farm-key` in the data direc
 
 The server counts sign-in attempts, and shows the address of a sign-in of a client through the browser, by the address that connects to it. Behind a reverse proxy (for example Caddy serving HTTPS; the farm itself serves plain HTTP) that would be the proxy's, so list the proxy's IP address in `BOARDYARD_TRUSTED_PROXY`; the server then believes its `X-Forwarded-For` and `X-Forwarded-Proto`, and marks the session cookie `Secure` when the proxy says the browser used HTTPS. From anyone else those headers are ignored; the Authorize page then shows the address that connected and says that proxy headers from it were ignored, which behind an unlisted proxy is the proxy's address.
 
+A flash uploads up to 16 MiB of image plus 64 KiB of form framing in one request, so the proxy's body limit must allow that: nginx refuses more than 1 MB unless `client_max_body_size` is raised, for example to `17m`. What `by` says when the proxy refuses an upload is in [the CLI](cli-user.md#point-by-at-the-farm).
+
 ## The owner's commands
 
 `boardyard admin`, run where the server runs, always acts as the owner, through a socket only the server's user can open. See [the admin CLI](admin-cli-user.md).

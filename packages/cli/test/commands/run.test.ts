@@ -19,7 +19,7 @@ import {
   tempDir,
   WARM_BOOT,
 } from "../helpers.ts";
-import { appFile, buildDir, mergedFile, PARTITIONS } from "../images.ts";
+import { appFile, buildDir, mergedFile, oversizedFile, PARTITIONS } from "../images.ts";
 
 const captureLines = (round: { capture: { log: unknown } | null }) => {
   const log = round.capture?.log as { format: string; entries: { kind: string; text?: string; marker?: string }[] };
@@ -240,6 +240,14 @@ describe("by run", () => {
     const result = await by(farm, ["run", "--chip", "esp32", buildDir(huge), "--capture", "5s", "--cold"]);
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("more than the 16777216 bytes the server accepts");
+    expect(requestsTo(result, "POST", "/api/v1/leases")).toEqual([]);
+  });
+
+  it("refuses an image over the server's limit before leasing", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["run", "--chip", "esp32", oversizedFile(), "--offset", "0x10000"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("The image is 16777217 bytes, more than the 16777216 bytes the server accepts.");
     expect(requestsTo(result, "POST", "/api/v1/leases")).toEqual([]);
   });
 

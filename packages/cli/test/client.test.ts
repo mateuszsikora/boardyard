@@ -1,3 +1,4 @@
+import { MAX_UPLOAD_BYTES } from "@boardyard/server/src/api/flash.ts";
 import { BoardListSchema, type BoardyardError, IDEMPOTENCY_KEY_HEADER, type RouteId } from "@boardyard/shared";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   type FetchLike,
   FILE_TOKEN_HINT,
   PROXY_DOWN_HINT,
+  PROXY_TOO_LARGE_HINT,
   RESEND_DELAYS_MS,
 } from "../src/client.ts";
 import { jsonResponse } from "./helpers.ts";
@@ -276,6 +278,46 @@ describe("Client and an answer without a boardyard error", () => {
       retryable: false,
       status: 404,
     });
+  });
+
+  it("says a proxy refused the upload for its size on a 413 page, and names the limit it must allow", async () => {
+    const { sent, seen } = await errorOf(
+      "flashBoard",
+      html(413, "<html><h1>413 Request Entity Too Large</h1></html>"),
+      { params: { id: "lease_1" } },
+    );
+    expect(sent).toBe(1);
+    expect(seen).toMatchObject({
+      code: "payload_too_large",
+      message:
+        "The address answered /api/v1/leases/lease_1/flash with HTTP 413 and no boardyard error: something in front of the boardyard server, such as a reverse proxy, refused the upload for its size.",
+      hint: PROXY_TOO_LARGE_HINT,
+      retryable: false,
+      status: 413,
+    });
+    expect(seen.hint).toBe(
+      "The body limit of the proxy in front of the farm must allow the server's own: 16 MiB of image plus 64 KiB for the form around it. Its owner can raise it, for nginx with client_max_body_size 17m.",
+    );
+  });
+
+  it("names a proxy limit that lets the largest upload the server reads through", () => {
+    // PROXY_TOO_LARGE_HINT and the documents say 16 MiB plus 64 KiB, and 17m for nginx: change them with the limit.
+    expect(MAX_UPLOAD_BYTES).toBe(16 * 1024 * 1024 + 64 * 1024);
+    expect(MAX_UPLOAD_BYTES).toBeLessThanOrEqual(17 * 1024 * 1024);
+  });
+
+  it("keeps the server's own error on a 413 with a boardyard error", async () => {
+    const body = {
+      error: {
+        code: "payload_too_large",
+        message: "The upload is larger than the 16842752 bytes the server reads.",
+        retryable: false,
+        hint: "details.limit gives the limit in bytes; flash a smaller image.",
+        details: { limit: 16_842_752 },
+      },
+    };
+    const { seen } = await errorOf("flashBoard", () => jsonResponse(413, body), { params: { id: "lease_1" } });
+    expect(seen).toMatchObject({ ...body.error, status: 413 });
   });
 
   it("keeps the hint to check the address for a 500 without a boardyard error", async () => {

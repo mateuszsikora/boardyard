@@ -58,7 +58,7 @@ export const LEASE_FIELDS: SettingField[] = [
     key: "leaseLimitPerToken",
     label: "Leases and tickets per token",
     unit: "",
-    help: "How many active leases and waiting tickets one token may hold at once; the owner's are not counted.",
+    help: "How many active leases and waiting tickets one token may hold at once, all agent sessions that share it together; the owner's are not counted.",
     describe: (value) => `${value} at once`,
   },
   {

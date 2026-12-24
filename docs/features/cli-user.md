@@ -198,6 +198,13 @@ A wait ends in one of these ways:
 
 Whenever `by` gives up, it cancels its ticket, and if a board was granted while it was cancelling, it releases that lease too and says `Released lease <lease>, granted while the ticket was being cancelled.`, so nothing is left behind. Ctrl+C that arrives before the server's answer to the lease request is covered too: `by` sends the request again with the same idempotency key, gets the lease or ticket the first one created, and gives it back (`Released lease <lease>, granted to the interrupted request.`). `by acquire` releases its lease with the same note when it is interrupted, or cannot write to stdout or stderr, before it has printed the lease ID.
 
+A token at its limit of active leases and waiting tickets (16 together by default, [`leaseLimitPerToken`](admin-cli-user.md#changing-the-lease-settings)) gets no place in the queue: `by` exits 1 at once, also with `--wait` and when a matching board is free. Agent sessions that share the token share the limit, so some of the leases may be another session's:
+
+```text
+by: This token holds 14 leases and 2 queued tickets; the limit is 16.
+hint: Other sessions may share this token: release only leases you took, or try again when one ends.
+```
+
 When nothing in the farm could ever match, `by` exits 3 at once and shows the chips, families, tags and interfaces of the boards that can be leased (a board that is unplugged or out of the pool is not among them, and neither is an `efuse_writable` board unless the request allows one) and the boards that came closest, for example:
 
 ```text

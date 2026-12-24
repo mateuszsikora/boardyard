@@ -594,7 +594,7 @@ M1 is U1 to U21 plus U36, M2 is U22 to U31 without U29, M3 is U32 to U35. U29 is
 - `boardyard admin status` lists active leases, long leases, and holds, which is what the install guide's update procedure asks the owner to check before `docker compose pull` (the spec's "UI shows running leases before an update" cannot intercept a compose pull).
 - Every route is registered with its operation id and scope from U2; the scope check runs in M1 too, so the registry is complete when U22 turns enforcement on.
 - The admin socket from KTD23 lives here; `boardyard admin` commands go through it as the owner principal.
-- Security headers and the per-principal concurrent lease limit (default 4, configurable; a multi-item lease counts once and owner holds do not count) are wired here; the limit is enforced in U9.
+- Security headers and the per-principal concurrent lease limit (default 16, configurable; a multi-item lease counts once and owner holds do not count) are wired here; the limit is enforced in U9.
 - OpenAPI is generated from the route schemas and also written to the repo by a script so changes show in PRs.
 
 **Test scenarios:**

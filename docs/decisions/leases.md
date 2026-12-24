@@ -22,9 +22,19 @@ Ending a lease is one transaction: the lease row ends, its boards get `needs_cle
 
 Status: decided
 
-Plan U4 sets a per-principal limit on concurrent leases (default 4) that the engine enforces. A request is refused with `lease_limit` when the token's active leases plus its queued tickets reach the limit, instead of counting leases alone. Every queued ticket may turn into a lease at any moment, so counting leases alone would let a token queue any number of tickets and exceed the limit as they are granted; refusing at grant time instead would leave a ticket waiting forever in a queue that shows it as next. A multi-item lease counts once, holds are not counted (plan U4), and the owner is not limited: the spec limits leases per token.
+Plan U4 sets a per-principal limit on concurrent leases ([16 by default](#a-token-may-hold-16-leases-and-tickets-by-default-and-a-saved-limit-stays)) that the engine enforces. A request is refused with `lease_limit` when the token's active leases plus its queued tickets reach the limit, instead of counting leases alone. Every queued ticket may turn into a lease at any moment, so counting leases alone would let a token queue any number of tickets and exceed the limit as they are granted; refusing at grant time instead would leave a ticket waiting forever in a queue that shows it as next. A multi-item lease counts once, holds are not counted (plan U4), and the owner is not limited: the spec limits leases per token.
 
 **Rejected:** counting leases only and skipping a token's tickets at grant time while it is at its limit, because such a ticket keeps its position without ever being served.
+
+## A token may hold 16 leases and tickets by default, and a saved limit stays
+
+Status: decided (#226)
+
+`leaseLimitPerToken` is 16 by default; plan U4 had set 4. The agent sessions of one machine usually share a token, so they share the limit too: on a farm with five boards, four sessions with a lease each had a fifth refused although a board was free, and it could not even join the queue. The limit is there to stop an agent that requests leases in a loop, not to share the boards out: a lease of several boards counts once, and a forgotten normal lease ends after its `idleTimeout`. 16 is above the boards of a farm of 5 to 8 plus a few waiting sessions, and still stops a loop early. The cost is that one token can now hold every board of such a farm with leases of one board each, as an agent in a loop would, and with long leases until their `until`; an owner who minds sets `longLeaseLimitPerChip` or a lower limit. Because the leases that fill the limit may belong to other sessions, the hint of `lease_limit` tells the agent to release only leases it took, and the agent instructions name the limit.
+
+The default applies where the `setting` table has no value. A farm whose owner saved a limit, 4 included, keeps it, because a stored 4 may be a choice and nothing tells it from the old default. A backup holds the settings in force, so one exported while the default was 4 brings 4 with it; the restore shows that row before it writes.
+
+**Rejected:** a default that follows the number of boards, because it is harder to explain and changes as boards are plugged in, for no gain over a fixed number above the farm's size. **Rejected:** a migration that removes a stored 4, because it would undo an owner's choice. **Rejected:** letting `by acquire --wait` wait at the limit, because with 16 it is mostly an agent in a loop that gets there, and a quick refusal stops it.
 
 ## A lease granted at once is claimed by its request
 

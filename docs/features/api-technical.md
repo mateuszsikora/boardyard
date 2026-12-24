@@ -524,7 +524,7 @@ The error body (`ErrorBodySchema`, its inner object `ErrorDetailSchema`) is `{"e
 | `ticket_cancelled` | 410 | 4 | no | `The ticket was cancelled.` | `It was deleted by its client, removed by the owner, or its token was revoked or expired; request again with a valid token if still needed.` |
 | `no_matching_board` | 409 | 3 | no | `No board matches the selector.` | `details lists the families, chips, tags, and interfaces of the boards that can be leased and the closest boards; relax the selector.` (the lease engine answers its own hint when `details.unavailable` is not empty) |
 | `long_lease_limit` | 409 | 1 | yes | `The limit on long leases for this chip is reached.` | `Request a normal lease, or try again when a long lease ends.` |
-| `lease_limit` | 429 | 1 | yes | `This token holds as many leases as it may.` | `Release a lease you no longer need, then request again.` |
+| `lease_limit` | 429 | 1 | yes | `This token holds as many leases as it may.` | `Other sessions may share this token: release only leases you took, or try again when one ends.` |
 | `board_required` | 400 | 2 | no | `The lease holds several boards; name one with the board parameter.` | `Pass board=BOARD_ID (--board in the CLI); the lease's items list its boards.` |
 | `board_not_in_lease` | 400 | 2 | no | `The board is not part of this lease.` | `Pass the ID of one of the boards in the lease's items.` |
 | `capability_missing` | 409 | 6 | no | `The board cannot do this.` | `Check the board's capabilities first; details.capability names the missing one.` |

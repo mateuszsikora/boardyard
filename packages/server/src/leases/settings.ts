@@ -9,8 +9,8 @@ export const LEASE_SETTINGS = {
   maxDuration: { key: "maxDuration", default: 7200 },
   /** A ticket without a heartbeat for this long leaves the queue: 60 s. */
   ticketTtl: { key: "ticketTtl", default: 60 },
-  /** Leases plus waiting tickets one token may hold at once: 4. */
-  leaseLimitPerToken: { key: "leaseLimitPerToken", default: 4 },
+  /** Leases plus waiting tickets one token may hold at once: 16, above the boards of a farm of 5 to 8 (docs/decisions/leases.md). */
+  leaseLimitPerToken: { key: "leaseLimitPerToken", default: 16 },
   /** A multi-item ticket waiting this long starts starving, and free boards it can use are reserved for it: 5 min. */
   starvationTimeout: { key: "starvationTimeout", default: 300 },
   /** A long lease's `until` is at most this long after its grant: 7 days (docs/spec.md, "Long lease"; plan U27). */

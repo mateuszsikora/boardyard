@@ -40,7 +40,7 @@ The tokens of the backup work at once: an agent whose `~/.config/boardyard/confi
 
 What an import does:
 
-- The lease, log and host settings take the backup's values.
+- The lease, log and host settings take the backup's values. A backup also holds the settings the owner never changed, with the defaults of the version that wrote it, and a restore on a new install takes them too: one exported by 0.6.1 or earlier with the default lease limit sets `leaseLimitPerToken` to 4, where the default is now 16. Raise it afterwards under **Settings**, **Lease defaults**, **Leases and tickets per token**.
 - A board the farm knows (by its fingerprint) takes the backup's settings; its odometer keeps, for each counter, the higher of the two counts, and the newest of each test result. A board the farm does not know is added `offline`, as on a restore.
 - A board's settings change as they would on its **Settings** ([boards](boards-user.md)), with the same two exceptions, each left out with a row of its own while the rest is imported: the eFuse protection of a board under an agent's lease, or whose cleanup after a lease is still due (for example unplugged before it ran), stays as it is (import the file again once the board has been cleaned); and an LED pin the board's chip refuses stays as it is.
 - A board known only by the slot it sits in (a generic-serial board without a unique USB serial number) is left out when this farm has no hub at that slot's place: plugged in here, it is a new board.

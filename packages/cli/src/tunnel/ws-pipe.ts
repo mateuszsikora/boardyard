@@ -7,6 +7,7 @@
 
 import { BoardyardError, LeaseEndSchema } from "@boardyard/shared";
 import type { RawData, WebSocket } from "ws";
+import { limitOpening } from "../client.ts";
 import { comCommandOf, LocalResponder, TelnetSplitter, type TelnetUnit } from "./rfc2217.ts";
 
 /** The pauses before reopening a dropped tunnel WebSocket: they grow to the last value and stay there. */
@@ -46,6 +47,8 @@ export type PipeOptions = {
   answerLocally?: boolean;
   delays?: readonly number[];
   firstConnectMs?: number;
+  /** How long each WebSocket may take to open before the next try; CONNECT_TIMEOUT_MS (src/http.ts) by default. */
+  connectTimeoutMs?: number;
 };
 
 type State = "connecting" | "open" | "gap" | "closed";
@@ -188,6 +191,7 @@ export class WsPipe {
       return;
     }
     this.#socket = socket;
+    limitOpening(socket, this.#options.connectTimeoutMs);
     let settled = false;
     const current = () => this.#socket === socket && this.#state !== "closed";
     socket.binaryType = "nodebuffer";

@@ -108,7 +108,11 @@ function keepRenewed(ctx: Context, lease: Lease, onEnded: (error: BoardyardError
   const renew = async () => {
     let idleTimeout = lease.idleTimeout;
     try {
-      const renewed = await ctx.client.call("renewLease", LeaseSchema, { params: { id: lease.id }, json: {} });
+      const renewed = await ctx.client.call("renewLease", LeaseSchema, {
+        params: { id: lease.id },
+        json: {},
+        quiet: true,
+      });
       idleTimeout = renewed.idleTimeout;
       if (warned) ctx.out.note(`Lease ${lease.id} renewed again.`);
       warned = false;

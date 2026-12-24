@@ -187,6 +187,7 @@ export function watchLease(client: Client, leaseId: string, onEnded: (error: Boa
       void client
         .call("listLeases", LeaseListSchema, {
           query: { owner: "me", active: "false", limit: String(MAX_LEASE_LIST) },
+          quiet: true,
         })
         .then(
           (list) => {

@@ -223,6 +223,7 @@ export class McpSession {
         try {
           const answer = await this.ctx.client.call("heartbeatTicket", TicketSchema, {
             params: { id: ticket.id },
+            quiet: true,
             signal: AbortSignal.timeout(this.ctx.cleanupTimeoutMs),
           });
           if (answer.state === "granted") ticket.leaseId = answer.leaseId;

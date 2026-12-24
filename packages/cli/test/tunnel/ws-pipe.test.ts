@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
-import { type AddressInfo, createServer as createSilentServer } from "node:net";
+import { type AddressInfo, createServer as createSilentServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { BoardyardError } from "@boardyard/shared";
 import { afterEach, describe, expect, it } from "vitest";
@@ -174,19 +174,20 @@ describe("watchLease", () => {
 
 describe("WsPipe", () => {
   it("gives up on a WebSocket that does not open in time, and opens another", async () => {
-    let connections = 0;
+    const sockets: Socket[] = [];
     // Accepts TCP and never answers the upgrade.
     const silent = createSilentServer((socket) => {
-      connections++;
       socket.on("error", () => {});
+      sockets.push(socket);
     });
     silent.listen(0, "127.0.0.1");
     await once(silent, "listening");
     closers.push(async () => {
+      for (const socket of sockets) socket.destroy();
       silent.close();
     });
     const { notices } = pipeTo(`ws://127.0.0.1:${(silent.address() as AddressInfo).port}/tunnel`, 200, 50);
-    await eventually(() => connections >= 3);
+    await eventually(() => sockets.length >= 3);
     await eventually(() => notices.length > 0);
     expect(notices[0]).toContain("The tunnel to board-1 is not open yet (could not connect)");
   });

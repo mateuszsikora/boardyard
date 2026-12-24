@@ -232,7 +232,7 @@ Lease parameters are rows of the `setting` table (`LEASE_SETTINGS`), read at eac
 |---|---|---|
 | `maxDuration` | `7200` (2 h) | Seconds from the grant after which a normal lease ends `expired_max`. Stored on the lease (`max_duration`) when it is created. |
 | `ticketTtl` | `60` | Seconds without a heartbeat after which a token's ticket ends `expired`. |
-| `leaseLimitPerToken` | `4` | Active leases plus queued tickets one token may hold; a multi-item lease counts once, holds and the owner are not counted. |
+| `leaseLimitPerToken` | `16` | Active leases plus queued tickets one token may hold; a multi-item lease counts once, holds and the owner are not counted. |
 | `starvationTimeout` | `300` (5 min) | Seconds after its creation that a multi-item ticket starts starving and the free boards it can use are reserved for it (see Starvation). Read when a ticket is created and when the engine starts. |
 | `longLeaseMaxDuration` | `604800` (7 days) | Seconds after the grant (after the request, for a request) that a long lease's `until` may be at most. |
 | `longLeaseLimitPerChip` | absent (no cap) | Most boards of one chip that long leases may hold at once (`LONG_LEASE_LIMIT_KEY`). `PATCH /settings` with null deletes the row. A raised or removed cap re-evaluates the queue (`boardsChanged`). |

@@ -104,7 +104,7 @@ export const ERRORS = {
     exit: "error",
     retryable: true,
     message: "This token holds as many leases as it may.",
-    hint: "Release a lease you no longer need, then request again.",
+    hint: "Other sessions may share this token: release only leases you took, or try again when one ends.",
   },
   board_required: {
     status: 400,

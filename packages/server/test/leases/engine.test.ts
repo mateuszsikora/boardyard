@@ -181,6 +181,20 @@ describe("requesting a lease", () => {
     for (let i = 0; i < 3; i++) ticketOf(t.engine.requestLease(OWNER, C6));
   });
 
+  it("lets a token hold 16 leases and tickets by default, and keeps a limit the owner saved", async () => {
+    const t = await setup();
+    t.addBoard({ id: "c6-000001" });
+    leaseOf(t.engine.requestLease(AGENT, C6));
+    for (let i = 0; i < 15; i++) ticketOf(t.engine.requestLease(AGENT, C6));
+    const error = caught(() => t.engine.requestLease(AGENT, C6));
+    expect(error.code).toBe("lease_limit");
+    expect(error.details).toEqual({ limit: 16, leases: 1, tickets: 15 });
+    // The leases may belong to other sessions of the token, so the hint must not invite releasing any of them.
+    expect(error.hint).toContain("release only leases you took");
+    t.repo.setSetting("leaseLimitPerToken", 4, t.clock.now());
+    expect(caught(() => t.engine.requestLease(AGENT, C6)).details).toMatchObject({ limit: 4 });
+  });
+
   it("refuses an invalid request with invalid_request", async () => {
     const t = await setup();
     const error = caught(() => t.engine.requestLease(AGENT, { selector: { chip: "esp32c6" }, idleTimeout: 1 }));

@@ -1,16 +1,21 @@
 import { once } from "node:events";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import https from "node:https";
+import net, { type AddressInfo } from "node:net";
+import tls from "node:tls";
 import { type BoardyardError, VersionResponseSchema } from "@boardyard/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Client, type ClientOptions, redirectedServer } from "../src/client.ts";
 import { httpFetch } from "../src/http.ts";
+import { TEST_CERT, TEST_KEY } from "./tls.ts";
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: Buffer };
 
 const servers: http.Server[] = [];
+const closers: (() => void)[] = [];
 afterEach(async () => {
+  for (const close of closers.splice(0)) close();
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     if (server.listening) server.close();
@@ -27,11 +32,17 @@ type Served = {
   close: () => Promise<void>;
 };
 
-/** A raw HTTP server: `answer` writes the answer to each request, after the request's body has arrived. */
-async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Promise<Served> {
+/**
+ * A raw HTTP server, or HTTPS with the certificate of test/tls.ts: `answer` writes the answer to each request, after
+ * the request's body has arrived.
+ */
+async function serve(
+  answer: (seen: Seen, res: http.ServerResponse) => void,
+  protocol: "http" | "https" = "http",
+): Promise<Served> {
   const seen: Seen[] = [];
   const started = { count: 0 };
-  const server = http.createServer((req, res) => {
+  const onRequest: http.RequestListener = (req, res) => {
     started.count++;
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -45,7 +56,11 @@ async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Pr
       seen.push(request);
       answer(request, res);
     });
-  });
+  };
+  const server =
+    protocol === "https"
+      ? https.createServer({ cert: TEST_CERT, key: TEST_KEY }, onRequest)
+      : http.createServer(onRequest);
   servers.push(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -54,7 +69,7 @@ async function serve(answer: (seen: Seen, res: http.ServerResponse) => void): Pr
     server.closeAllConnections();
     await closed;
   };
-  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), seen, started, close };
+  return { url: new URL(`${protocol}://127.0.0.1:${(server.address() as AddressInfo).port}/`), seen, started, close };
 }
 
 const json = (res: http.ServerResponse, status: number, body: unknown) => {
@@ -148,10 +163,91 @@ describe("httpFetch", () => {
   });
 });
 
-describe("Client's wait for an answer (issue #160)", () => {
-  const client = (url: URL, options: Partial<ClientOptions> = {}) =>
-    new Client({ server: url, token: "t", version: "0.4.0", signal: new AbortController().signal, ...options });
+const client = (url: URL, options: Partial<ClientOptions> = {}) =>
+  new Client({ server: url, token: "t", version: "0.4.0", signal: new AbortController().signal, ...options });
 
+describe("The limit for making a connection (issue #229)", () => {
+  /**
+   * A server that accepts TCP and then says nothing, so a TLS handshake or a WebSocket upgrade with it never ends: a
+   * connection that is never made, without an address outside this machine that drops packets.
+   */
+  async function silent() {
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      // Read, so that the client's close is seen.
+      socket.resume();
+      sockets.push(socket);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    closers.push(() => {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    });
+    return { host: `127.0.0.1:${(server.address() as AddressInfo).port}`, sockets };
+  }
+
+  it("fails a connection that is not made in time, and closes its socket", async () => {
+    const { host, sockets } = await silent();
+    const error = await httpFetch(new URL(`https://${host}/`), { method: "GET" }, 100).catch((caught) => caught);
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as TypeError).cause).toMatchObject({ message: "it did not accept a connection within 0.1 s" });
+    await expect.poll(() => sockets.map((socket) => socket.destroyed)).toEqual([true]);
+  });
+
+  it.each(["http", "https"] as const)(
+    "does not limit the answer once an %s connection is made, nor a request on a kept connection",
+    async (protocol) => {
+      const trusted = tls.getCACertificates("default");
+      closers.push(() => tls.setDefaultCACertificates(trusted));
+      tls.setDefaultCACertificates([...trusted, TEST_CERT]);
+      const farm = await serve((_, res) => setTimeout(() => json(res, 200, {}), 700), protocol);
+      expect((await httpFetch(farm.url, { method: "GET" }, 300)).status).toBe(200);
+      expect((await httpFetch(farm.url, { method: "GET" }, 300)).status).toBe(200);
+    },
+  );
+
+  it("sends a safe request three times, notes each repeat, and ends in server_unreachable", async () => {
+    const { host } = await silent();
+    const notes: string[] = [];
+    const tries = { count: 0 };
+    const made = client(new URL(`https://${host}/`), { connectTimeoutMs: 100, onNote: (text) => notes.push(text) });
+    const error = await failure(made.call("getVersion", VersionResponseSchema, { tries }));
+    const problem = `The server at https://${host} could not be reached: it did not accept a connection within 0.1 s`;
+    expect(error).toMatchObject({ code: "server_unreachable", exitCode: 1, retryable: true });
+    expect(error.message).toBe(`${problem}.`);
+    expect(error.hint).toContain("Check the server address");
+    expect(notes).toEqual([`${problem}; trying again (2 of 3).`, `${problem}; trying again (3 of 3).`]);
+    expect(tries.count).toBe(3);
+  });
+
+  it("sends a reset once, without a note", async () => {
+    const { host } = await silent();
+    const notes: string[] = [];
+    const tries = { count: 0 };
+    const made = client(new URL(`https://${host}/`), { connectTimeoutMs: 100, onNote: (text) => notes.push(text) });
+    const error = await failure(made.call("resetBoard", z.unknown(), { params: { id: "lease_1" }, tries }));
+    expect(error.code).toBe("server_unreachable");
+    expect(notes).toEqual([]);
+    expect(tries.count).toBe(1);
+  });
+
+  it("gives up on an event stream that does not open, and tries again", async () => {
+    const { host, sockets } = await silent();
+    const drops: string[] = [];
+    const events = client(new URL(`http://${host}/`), { connectTimeoutMs: 100 }).subscribe({
+      onEvent: () => {},
+      onDrop: (reason) => drops.push(reason),
+    });
+    closers.push(events.close);
+    await events.ready;
+    expect(drops).toEqual(["could not connect"]);
+    await expect.poll(() => sockets.length).toBe(2);
+  });
+});
+
+describe("Client's wait for an answer (issue #160)", () => {
   it("waits past its usual wait by the time the call adds, with its own transport", async () => {
     // Answers after 600 ms, longer than the 200 ms this client waits by default.
     const farm = await serve((_, res) => setTimeout(() => json(res, 200, { boards: [] }), 600));

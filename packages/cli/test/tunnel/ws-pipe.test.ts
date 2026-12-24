@@ -1,10 +1,12 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
+import { type AddressInfo, createServer as createSilentServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { BoardyardError } from "@boardyard/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { isLoopback, listenLocal } from "../../src/tunnel/local-listener.ts";
+import { Client } from "../../src/client.ts";
+import { isLoopback, listenLocal, watchLease } from "../../src/tunnel/local-listener.ts";
 import {
   baudCommand,
   COM_PORT_OPTION,
@@ -70,7 +72,7 @@ afterEach(async () => {
   for (const close of closers.splice(0)) await close();
 });
 
-function pipeTo(url: string, firstConnectMs = 1500) {
+function pipeTo(url: string, firstConnectMs = 1500, connectTimeoutMs?: number) {
   const delivered: Buffer[] = [];
   const notices: string[] = [];
   let ended: BoardyardError | undefined;
@@ -85,6 +87,7 @@ function pipeTo(url: string, firstConnectMs = 1500) {
     },
     delays: [20, 40],
     firstConnectMs,
+    ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs }),
   });
   closers.push(async () => pipe.close());
   return { pipe, delivered: () => Buffer.concat(delivered), notices, ended: () => ended };
@@ -146,7 +149,49 @@ describe("LocalResponder", () => {
   });
 });
 
+describe("watchLease", () => {
+  it("notes nothing while its lease list fails and is sent again, in the background of a tunnel", async () => {
+    const server = await fakeServer();
+    const notes: string[] = [];
+    let tries = 0;
+    const client = new Client({
+      server: new URL("/", server.url.replace(/^ws/, "http")),
+      token: "t",
+      version: "0.7.0",
+      signal: new AbortController().signal,
+      onNote: (text) => notes.push(text),
+      fetch: async () => {
+        tries++;
+        throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+      },
+    });
+    const watch = watchLease(client, "l_1", () => {});
+    closers.push(async () => watch.close());
+    await eventually(() => tries === 3, 5000);
+    expect(notes).toEqual([]);
+  });
+});
+
 describe("WsPipe", () => {
+  it("gives up on a WebSocket that does not open in time, and opens another", async () => {
+    const sockets: Socket[] = [];
+    // Accepts TCP and never answers the upgrade.
+    const silent = createSilentServer((socket) => {
+      socket.on("error", () => {});
+      sockets.push(socket);
+    });
+    silent.listen(0, "127.0.0.1");
+    await once(silent, "listening");
+    closers.push(async () => {
+      for (const socket of sockets) socket.destroy();
+      silent.close();
+    });
+    const { notices } = pipeTo(`ws://127.0.0.1:${(silent.address() as AddressInfo).port}/tunnel`, 200, 50);
+    await eventually(() => sockets.length >= 3);
+    await eventually(() => notices.length > 0);
+    expect(notices[0]).toContain("The tunnel to board-1 is not open yet (could not connect)");
+  });
+
   it("never forwards a subnegotiation cut by a drop: it is answered locally and replayed whole", async () => {
     const server = await fakeServer();
     const { pipe, delivered, notices } = pipeTo(server.url);

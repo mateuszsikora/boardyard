@@ -22,7 +22,7 @@ import {
 import { WebSocket } from "ws";
 import type { z } from "zod";
 import { CONFIG_SHOWN, type TokenSource } from "./config.ts";
-import { httpFetch } from "./http.ts";
+import { CONNECT_TIMEOUT_MS, formatMs, httpFetch } from "./http.ts";
 
 /** What to do without a token: step 4 of docs/guides/getting-started.md. */
 export const NO_TOKEN_HINT =
@@ -70,8 +70,12 @@ export type ClientOptions = {
   agentSession?: string | null;
   /** Aborts every request that does not pass a signal of its own (Ctrl+C). */
   signal: AbortSignal;
-  /** The transport; `httpFetch` (src/http.ts), which has no timeout of its own, by default. */
+  /** The transport; `httpFetch` (src/http.ts), which limits only the making of a connection, by default. */
   fetch?: FetchLike;
+  /** How long `httpFetch` and the event stream wait for a connection; CONNECT_TIMEOUT_MS by default (tests). */
+  connectTimeoutMs?: number;
+  /** Gets a line for stderr each time a request that failed is about to be sent again, unless the call is `quiet`. */
+  onNote?: (text: string) => void;
   /** How long a request waits for its answer when the call does not say; ANSWER_TIMEOUT_MS by default (tests). */
   answerTimeoutMs?: number;
   /**
@@ -104,6 +108,8 @@ export type CallOptions = {
   extraAnswerMs?: number;
   /** Counts the times the request was sent, resends included, so a caller can tell an answer to a resend. */
   tries?: { count: number };
+  /** Sends the request again without a line to `onNote`: for work in the background, which reports its failures itself. */
+  quiet?: boolean;
 };
 
 /** True when `error` is the abort of `signal`, which callers rethrow as it is. */
@@ -126,6 +132,21 @@ export const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
+/**
+ * Ends the attempt to open `socket` after `ms`, so that its `close` handler reconnects: a WebSocket to an address that
+ * drops packets otherwise waits as long as the operating system does. Not the `handshakeTimeout` of `ws`, which Bun's
+ * own `ws` ignores. It covers the upgrade's answer too, since Bun does not say when the connection is made.
+ */
+export function limitOpening(socket: WebSocket, ms: number = CONNECT_TIMEOUT_MS): void {
+  const timer = setTimeout(() => {
+    if (socket.readyState === socket.CONNECTING) socket.terminate();
+  }, ms);
+  // A caller that gives up first removes its listeners, these too; the timer must not keep the process alive then.
+  timer.unref();
+  socket.on("open", () => clearTimeout(timer));
+  socket.on("close", () => clearTimeout(timer));
+}
+
 export class Client {
   readonly server: URL;
   /** The agent session this client names in every request with its token; null when it names none. */
@@ -135,6 +156,8 @@ export class Client {
   readonly #signal: AbortSignal;
   readonly #fetch: FetchLike;
   readonly #answerTimeoutMs: number;
+  readonly #connectTimeoutMs: number;
+  readonly #onNote: (text: string) => void;
   #tokenSource: ClientOptions["tokenSource"];
   #withheldFor: string | undefined;
   readonly #reloadToken: (() => Promise<string | null>) | undefined;
@@ -148,7 +171,10 @@ export class Client {
     this.#token = options.token;
     this.#version = options.version;
     this.#signal = options.signal;
-    this.#fetch = options.fetch ?? httpFetch;
+    const connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+    this.#connectTimeoutMs = connectTimeoutMs;
+    this.#fetch = options.fetch ?? ((input, init) => httpFetch(input, init, connectTimeoutMs));
+    this.#onNote = options.onNote ?? (() => {});
     this.#answerTimeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS;
     this.#tokenSource = options.tokenSource ?? null;
     this.#withheldFor = options.withheldFor;
@@ -236,8 +262,9 @@ export class Client {
    * BoardyardError, an unreachable server `server_unreachable`, an answer that does not arrive within the client's
    * `answerTimeoutMs` (ANSWER_TIMEOUT_MS) plus `extraAnswerMs` `server_timeout`, and an abort the signal's reason. A
    * route whose `resend` is `safe`, or `with-idempotency-key` with that header set, is sent again after a network
-   * failure or a retryable 5xx answer, RESEND_DELAYS_MS apart. An `unauthorized` answer is sent once more when `refreshToken`
-   * finds another token, whatever the route's `resend`: the server refuses a token before the route does anything.
+   * failure or a retryable 5xx answer, RESEND_DELAYS_MS apart, each time after a line to `onNote` unless `quiet`. An
+   * `unauthorized` answer is sent once more when `refreshToken` finds another token, whatever the route's `resend`: the
+   * server refuses a token before the route does anything.
    */
   async call<S extends z.ZodType>(id: RouteId, schema: S, options: CallOptions = {}): Promise<z.output<S>> {
     const { body } = await this.request(id, schema, options);
@@ -270,7 +297,7 @@ export class Client {
     for (let attempt = 0; ; attempt++) {
       const sentAt = this.#generation;
       if (options.tries !== undefined) options.tries.count++;
-      // The client's own deadline for the answer: the transport has none (src/http.ts).
+      // The client's own deadline for the answer: the transport limits only the connection (src/http.ts).
       const deadline = AbortSignal.timeout(answerTimeoutMs);
       const init: RequestInit = {
         method: operation.method,
@@ -311,7 +338,7 @@ export class Client {
         // The request went out and no answer came in time: not a server that cannot be reached, and not sent again.
         if (deadline.aborted) {
           throw new BoardyardError("server_timeout", {
-            message: `The server at ${this.server.origin} did not answer ${url.pathname} within ${formatSeconds(answerTimeoutMs)}.`,
+            message: `The server at ${this.server.origin} did not answer ${url.pathname} within ${formatMs(answerTimeoutMs)}.`,
             cause: caught,
           });
         }
@@ -323,6 +350,10 @@ export class Client {
       }
       const delay = delays[attempt];
       if (delay === undefined) throw error;
+      if (!options.quiet) {
+        const next = `${attempt + 2} of ${delays.length + 1}`;
+        this.#onNote(`${error.message.replace(/\.$/, "")}; trying again (${next}).`);
+      }
       await sleep(delay, signal).catch(() => {
         throw this.#aborted(signal, url);
       });
@@ -442,6 +473,7 @@ export class Client {
       const sentAt = this.#generation;
       const current = this.webSocket("subscribeEvents");
       socket = current;
+      limitOpening(current, this.#connectTimeoutMs);
       let opened = false;
       current.on("open", () => {
         opened = true;
@@ -508,11 +540,6 @@ export function redirectedServer(server: URL, url: URL, location: string): strin
   // A match inside a segment (`/xapi/version` for `api/version`) is no prefix.
   if (!prefix.endsWith("/")) return resolved.origin;
   return prefix === "/" ? resolved.origin : `${resolved.origin}${prefix}`;
-}
-
-/** `300 s`, or `1.5 s` for a test's short deadline. */
-function formatSeconds(ms: number): string {
-  return `${Number((ms / 1000).toFixed(3))} s`;
 }
 
 function parseAnswer<S extends z.ZodType>(schema: S, text: string, url: URL): z.output<S> {

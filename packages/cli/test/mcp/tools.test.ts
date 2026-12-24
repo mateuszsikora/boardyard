@@ -29,6 +29,7 @@ import { z } from "zod";
 import { Client, type FetchLike } from "../../src/client.ts";
 import { CONFIG_PATH, readConfigFile } from "../../src/config.ts";
 import { type Context, Interrupted } from "../../src/context.ts";
+import { httpFetch } from "../../src/http.ts";
 import { CLIENT_VERSION } from "../../src/main.ts";
 import { type BoardyardMcp, createMcpServer, TOOLS } from "../../src/mcp/server.ts";
 import { AcquireResultSchema, MyLeasesSchema } from "../../src/mcp/tools/leases.ts";
@@ -88,6 +89,7 @@ async function agent(
       version: CLIENT_VERSION,
       agentSession: session,
       signal: controller.signal,
+      onNote: (text) => notes.push(text),
       ...(fetch === undefined ? {} : { fetch }),
       ...(home === undefined
         ? {}
@@ -801,6 +803,26 @@ describe("by mcp: a long lease with until", () => {
 });
 
 describe("by mcp: review cases", () => {
+  it("notes nothing while its ticket heartbeats fail, and notes a tool call's request it sends again", async () => {
+    const farm = await startFarm();
+    await farm.lease("bob", { chip: "esp32c6" });
+    let away = false;
+    let heartbeats = 0;
+    const { call, fail, notes } = await agent(farm, "alice", async (url, init) => {
+      if (url.pathname.endsWith("/heartbeat")) heartbeats++;
+      if (away) throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+      return httpFetch(url, init);
+    });
+    await call("acquire", { selector: { chip: "esp32c6" }, wait: 0 }, AcquireResultSchema);
+    away = true;
+    heartbeats = 0;
+    // More than one round, each of three tries.
+    await until(() => heartbeats > 3 || undefined, 5000);
+    expect(notes.filter((note) => note.includes("trying again"))).toEqual([]);
+    expect((await fail("list_boards", {})).code).toBe("server_unreachable");
+    expect(notes.filter((note) => note.includes("trying again"))).toHaveLength(2);
+  });
+
   it("keeps heartbeating a granted ticket after a call that failed before reaching the server", async () => {
     const farm = await startFarm();
     const held = await farm.lease("bob", { chip: "esp32c6" });

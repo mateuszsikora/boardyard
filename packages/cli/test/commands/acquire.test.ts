@@ -213,10 +213,16 @@ describe("by acquire", () => {
     expect(result.stderr).toContain("boards that match but cannot be leased now:");
   });
 
-  it("exits 1 with server_unreachable when nothing answers", async () => {
-    const result = await by({ server: { url: "http://127.0.0.1:9" } }, ["acquire", "--chip", "esp32"]);
+  it("exits 1 with server_unreachable when nothing answers, saying on stderr that it tries again", async () => {
+    const result = await by({ server: { url: "http://127.0.0.1:9" } }, ["acquire", "--chip", "esp32", "--json"]);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("could not be reached");
+    const problem = "The server at http://127.0.0.1:9 could not be reached: connect ECONNREFUSED 127.0.0.1:9";
+    expect(result.stderr.split("\n").slice(0, 3)).toEqual([
+      `${problem}; trying again (2 of 3).`,
+      `${problem}; trying again (3 of 3).`,
+      `by: ${problem}.`,
+    ]);
+    expect(ErrorBodySchema.parse(JSON.parse(result.stdout)).error.code).toBe("server_unreachable");
   });
 });
 

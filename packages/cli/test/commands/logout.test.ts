@@ -186,7 +186,7 @@ describe("by logout", () => {
     });
     expect(fromEnv.code).toBe(1);
     expect(fromEnv.stderr).toBe(
-      `by: The token from BOARDYARD_TOKEN is not valid on ${address}; an earlier try whose answer was lost may have revoked it.\n`,
+      `The server at ${new URL(address).origin} could not be reached: socket hang up; trying again (2 of 3).\nby: The token from BOARDYARD_TOKEN is not valid on ${address}; an earlier try whose answer was lost may have revoked it.\n`,
     );
     expect((await call(server, "/api/v1/boards", { token: other })).status).toBe(401);
   });

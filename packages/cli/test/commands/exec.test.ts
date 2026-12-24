@@ -361,6 +361,23 @@ describe("by exec", () => {
     ).toBeGreaterThan(2);
   });
 
+  it("says once that the lease cannot be renewed while the farm is away, however often it tries", async () => {
+    const farm = await startFarm();
+    const result = await by(farm, ["exec", "--chip", "esp32c6", "--", ...node("setTimeout(() => {}, 3500)")], {
+      intercept: (request) => {
+        if (request.path.endsWith("/renew"))
+          throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+        return undefined;
+      },
+    });
+    expect(result.code, result.stderr).toBe(0);
+    // Two renewals at least, each sent three times.
+    const renewals = requestsTo(result, "POST", "/api/v1/leases/").filter((r) => r.path.endsWith("/renew"));
+    expect(renewals.length).toBeGreaterThan(3);
+    expect(result.stderr.match(/Could not renew lease/g)).toHaveLength(1);
+    expect(result.stderr).not.toContain("trying again (");
+  });
+
   it("on Ctrl+C passes the signal on, releases the lease before it exits, and exits 130 (AE7)", async () => {
     const farm = await startFarm();
     const controller = new AbortController();

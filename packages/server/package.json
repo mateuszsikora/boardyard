@@ -14,17 +14,17 @@
     "openapi": "node src/main.ts openapi --out openapi.json"
   },
   "dependencies": {
-    "@better-auth/api-key": "1.7.30",
+    "@better-auth/api-key": "1.7.31",
     "@boardyard/shared": "workspace:*",
     "@fastify/busboy": "3.2.7",
     "@hono/node-server": "2.1.13",
-    "@hono/zod-openapi": "1.6.4",
+    "@hono/zod-openapi": "1.6.5",
     "@serialport/bindings-cpp": "13.0.1",
-    "better-auth": "1.7.30",
+    "better-auth": "1.7.31",
     "better-sqlite3": "13.2.0",
     "drizzle-orm": "0.45.4",
-    "hono": "5.0.3",
-    "ws": "8.23.3",
+    "hono": "5.0.4",
+    "ws": "8.23.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
